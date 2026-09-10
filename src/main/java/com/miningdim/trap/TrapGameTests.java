@@ -1,6 +1,7 @@
 package com.miningdim.trap;
 
 import com.miningdim.core.MiningConstants;
+import com.miningdim.core.MiningServices;
 import com.miningdim.job.miner.ChainMiningEngine;
 import com.miningdim.job.miner.MinerSurvival;
 import com.miningdim.job.miner.TrapScanService;
@@ -23,6 +24,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.fml.LogicalSide;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -35,7 +38,8 @@ import java.util.UUID;
  * 静态陷阱协议级伪装契约 GameTest。用户裁决后世界里已无可被识破的 trap_ore —— 陷阱身份只存 {@link TrapRegistry},
  * 触发/探测/连锁一律查注册表。断言具体业务结果 (删被测逻辑必挂, 禁弱校验): 注册表 CRUD + 序列化往返 + 分 chunk
  * nearby / 触发取消并调度且幽灵条目守卫 / 探测按等级揭示且只揭示下发的 / 连锁对已揭示跳过对未揭示触发且不计产出 /
- * damageTypeFor 与矿脉抗性联动。纯逻辑 + 真实 ServerLevel 直读, 不依赖外部 mod。真实爆炸/岩浆/落石世界写属 vanilla
+ * damageTypeFor 与矿脉抗性联动 / 动态陷阱首次评估门经 onLevelTick 真入口验。纯逻辑 + 真实 ServerLevel 直读,
+ * 不依赖外部 mod。真实爆炸/岩浆/落石世界写属 vanilla
  * 机制, 需 runClient/真服观测, 不在 dev GameTest 断言范围。
  */
 @GameTestHolder(MiningConstants.MODID)
@@ -353,6 +357,64 @@ public final class TrapGameTests {
         helper.succeed();
     }
 
+    // ============================================================
+    // 动态陷阱首次评估门: 进程内第一个 LevelTick 必须放行, 放行后 DG-4 降频仍生效。
+    // 必须走 onLevelTick 真入口: 内层 DynamicTrapEngine.cooldownAllows 的纯函数用例锁不住这道外层门。
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH, timeoutTicks = 600)
+    public static void dynamicTrapFirstLevelTickPassesEvalGate(GameTestHelper helper) {
+        ServerLevel miningLevel = requireMiningLevel(helper);
+        int evalInterval = MiningServices.config().dangerEvalIntervalTicks();
+        helper.assertTrue(evalInterval >= 2,
+                "前提校验: dangerEvalIntervalTicks 必须 >= 2 才能观测降频窗口, 当前 " + evalInterval);
+        // 生产单例自开服起每 tick 都在跑, lastEvalTick 早已推进; "首次评估"只能在一个全新生命周期的实例上观测。
+        TrapSystem fresh = new TrapSystem();
+        helper.assertTrue(fresh.lastEvalTick() == Long.MIN_VALUE, "全新 TrapSystem 的 lastEvalTick 是未评估哨兵");
+
+        long firstTick = miningLevel.getGameTime();
+        fresh.onLevelTick(levelTickEnd(miningLevel));
+        helper.assertTrue(fresh.lastEvalTick() == firstTick,
+                "首次 LevelTick 必须放行并写下时间戳 (期望 " + firstTick + ", 实际 " + fresh.lastEvalTick() + ")");
+
+        helper.startSequence()
+                .thenIdle(evalInterval / 2)
+                .thenExecute(() -> {
+                    long inWindow = miningLevel.getGameTime();
+                    helper.assertTrue(inWindow - firstTick < evalInterval,
+                            "前提校验: 本步必须仍在评估周期内, 已过 " + (inWindow - firstTick) + " tick");
+                    fresh.onLevelTick(levelTickEnd(miningLevel));
+                    helper.assertTrue(fresh.lastEvalTick() == firstTick,
+                            "周期内的 tick 必须被 DG-4 降频挡住, 时间戳不得推进");
+                })
+                .thenIdle(evalInterval)
+                .thenExecute(() -> {
+                    long dueTick = miningLevel.getGameTime();
+                    helper.assertTrue(dueTick - firstTick >= evalInterval,
+                            "前提校验: 本步必须已过一个评估周期, 已过 " + (dueTick - firstTick) + " tick");
+                    fresh.onLevelTick(levelTickEnd(miningLevel));
+                    helper.assertTrue(fresh.lastEvalTick() == dueTick,
+                            "到期后必须再次放行并把时间戳推到当前 tick (期望 " + dueTick
+                                    + ", 实际 " + fresh.lastEvalTick() + ")");
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void trapInvalidateKeepsGlobalEvalClock(GameTestHelper helper) {
+        ServerLevel miningLevel = requireMiningLevel(helper);
+        TrapSystem fresh = new TrapSystem();
+        long firstTick = miningLevel.getGameTime();
+        fresh.onLevelTick(levelTickEnd(miningLevel));
+        helper.assertTrue(fresh.lastEvalTick() == firstTick, "首次 LevelTick 放行并写下时间戳");
+
+        // 滑动重置/实例释放只清引擎节流状态; 降频时钟是维度级的, 回写哨兵等于重置即可绕过 DG-4。
+        fresh.invalidate(4321L);
+        helper.assertTrue(fresh.lastEvalTick() == firstTick,
+                "实例失效不得把全局降频时钟拨回哨兵 (期望 " + firstTick + ", 实际 " + fresh.lastEvalTick() + ")");
+        helper.succeed();
+    }
+
     // ---- 测试辅助 ----
 
     /** 把 nearby 返回的 Entry 列表投影成坐标列表 (断言收集内容)。 */
@@ -373,6 +435,20 @@ public final class TrapGameTests {
             }
         }
         return out;
+    }
+
+    /** 矿山维度未加载直接 helper.fail 报出来, 不静默跳过。 */
+    private static ServerLevel requireMiningLevel(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        if (miningLevel == null) {
+            helper.fail("前提校验: 矿山维度 " + MiningConstants.MINING_LEVEL.location() + " 必须已加载");
+        }
+        return miningLevel;
+    }
+
+    /** 构造一个 SERVER/END 相位、矿山维度的 LevelTickEvent (走 TrapSystem 的真实订阅入口, 不绕过端/相位/维度三道门)。 */
+    private static TickEvent.LevelTickEvent levelTickEnd(ServerLevel level) {
+        return new TickEvent.LevelTickEvent(LogicalSide.SERVER, TickEvent.Phase.END, level, () -> true);
     }
 
     /** 由 DamageType 键构造一个该类型的 DamageSource (供断言 isTrapSource 分类; 从伤害类型注册表取 Holder)。 */

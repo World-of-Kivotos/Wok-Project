@@ -62,6 +62,14 @@ public final class EntryGateway {
     private static final int CHUNK_WAIT_TIMEOUT_TICKS = 200;
     /** spawn 周边强加载半径 (区块, 14.3 取 3x3 起步; 至少覆盖中心列所在区块)。 */
     private static final int SPAWN_FORCE_RADIUS_CHUNKS = 1;
+    /**
+     * 等 allocate 兑现的在途意图上限 (7200 = 6 分钟)。这段窗口的量级不是区块等待而是整场实例重置:
+     * 目标实例处于 RESETTING 期间 allocate 会挂进 InstanceManager 的等待表 (InstanceManager 第 554 行注释
+     * 记的就是这条刻意设计的兑现路径), 要等 slideRegion 置回 READY 才兑现, 而 ResetJob 给 REGEN 阶段的上限
+     * 本身就是 6000 tick。所以这个上限兜的不是"重置慢", 而是 future 永不兑现的病态情形 —— 例如 ResetJob
+     * 超时收尾只把 genState 置 FAILED, 并不排空那张等待表。取 REGEN 上限再留两成余量。
+     */
+    private static final int ALLOCATE_WAIT_TIMEOUT_TICKS = 7200;
 
     // ---- 11.7 出生冻结 ----
     private static final int SPAWN_FREEZE_TICKS = 200;
@@ -252,8 +260,10 @@ public final class EntryGateway {
     }
 
     /**
-     * 清理迟迟等不到 allocate 兑现的在途意图。目标实例仍在生成时 allocate 的 future 会被挂进 InstanceManager
-     * 的等待表, 生成一直不完成就永不兑现; 不给这段窗口设上限, 互斥本身会把玩家永久挡在门外。
+     * 清理迟迟等不到 allocate 兑现的在途意图。目标实例仍在生成或重置时 allocate 的 future 会被挂进
+     * InstanceManager 的等待表, 那张表一直不排空就永不兑现; 不给这段窗口设上限, 互斥本身会把玩家永久挡在
+     * 门外。上限取 {@link #ALLOCATE_WAIT_TIMEOUT_TICKS} 而不是区块等待那个: 正常重置期间的挂起是合法排队,
+     * 必须等得起, 用 10 秒封顶会把"排队等兑现"退化成必然失败。
      * 已登记进相位机的那一段不在此列, 它有自己的 CHUNK_WAIT_TIMEOUT_TICKS 计时。
      */
     private void expireStaleClaims() {
@@ -262,7 +272,7 @@ public final class EntryGateway {
         while (it.hasNext()) {
             Map.Entry<UUID, EnterClaim> entry = it.next();
             EnterClaim claim = entry.getValue();
-            if (claim.registered || now - claim.claimedAtTick <= CHUNK_WAIT_TIMEOUT_TICKS) {
+            if (claim.registered || now - claim.claimedAtTick <= ALLOCATE_WAIT_TIMEOUT_TICKS) {
                 continue;
             }
             it.remove();

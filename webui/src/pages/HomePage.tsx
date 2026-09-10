@@ -1044,7 +1044,9 @@ export function HomePage(): ReactElement {
                 ? '信用点余额不足, 无法支付本次入场费'
                 : result.reasonCode === 'ALREADY_INSIDE'
                   ? '你已经在矿洞里了'
-                  : '进入被拒绝, 但服务端没有给出原因码',
+                  : result.reasonCode === 'ALREADY_ENTERING'
+                    ? '上一次入场还在准备中, 等这次进去或失败之后再试'
+                    : '进入被拒绝, 但服务端没有给出原因码',
           )
         }
         reloadMiningStatus()

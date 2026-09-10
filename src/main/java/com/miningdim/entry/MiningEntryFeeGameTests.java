@@ -475,6 +475,8 @@ public final class MiningEntryFeeGameTests {
         };
         MiningYieldProbe.clear();
         // 上一批用例成功入场留下的 ticket 会按 TTL 悬留, 先清干净, 转相对照才有意义。
+        // 注意这撤的是该常驻实例上的全部 ticket, 不只是本用例申请的那批 —— GameTest 批次串行执行, 此刻
+        // 没有别的用例持有它, 但换成并行跑就是跨用例副作用。
         ChunkServices.ticketService().releaseAll(target.instanceId());
         boolean ticketsBeforeEntry = ChunkServices.ticketService().hasTickets(target.instanceId());
 
@@ -490,12 +492,16 @@ public final class MiningEntryFeeGameTests {
         }
 
         boolean[] awaitChunksRequestSent = { false };
+        boolean[] stillOutsideWhenSent = { false };
         Runnable advance = () -> withEconomyService(economy, () -> {
             gateway.tick();
             if (!awaitChunksRequestSent[0] && ChunkServices.ticketService().hasTickets(target.instanceId())) {
                 // 在途相位二: 申请 force ticket 是 AWAIT_READY -> AWAIT_CHUNKS 转相唯一的可观察副作用,
                 // 而转相那一 tick 必定不传送, 所以此刻发出的请求稳定落在 AWAIT_CHUNKS 窗口内。
+                // ticket 是按 instanceId 记的、并非本任务独占, 所以再取一条正交的事实同时记下来: 玩家此刻
+                // 还在原维度。两条合起来才排得掉"其实早已传送完成、这次拒绝来自 already_inside"的可能。
                 awaitChunksRequestSent[0] = true;
+                stillOutsideWhenSent[0] = !MiningConstants.MINING_LEVEL.equals(player.level().dimension());
                 gateway.requestEnter(player, Difficulty.EASY, false);
             }
         });
@@ -534,10 +540,12 @@ public final class MiningEntryFeeGameTests {
                             .count();
                     TeleportResultS2C rejection = findTeleportResult(allResults, ALREADY_ENTERING_KEY);
 
-                    helper.assertTrue(!ticketsBeforeEntry && awaitChunksRequestSent[0],
-                            "前提校验: 第二次重复请求必须真的发在 AWAIT_CHUNKS 窗口内, 否则本用例只盖了一个"
-                                    + "相位; ticketsBefore=" + ticketsBeforeEntry
-                                    + " awaitChunksRequestSent=" + awaitChunksRequestSent[0]);
+                    helper.assertTrue(!ticketsBeforeEntry && awaitChunksRequestSent[0]
+                                    && stillOutsideWhenSent[0],
+                            "前提校验: 第二次重复请求必须真的发在 AWAIT_CHUNKS 窗口内 (转相已申请 ticket 且"
+                                    + "玩家尚未被传送), 否则本用例只盖了一个相位; ticketsBefore="
+                                    + ticketsBeforeEntry + " awaitChunksRequestSent=" + awaitChunksRequestSent[0]
+                                    + " stillOutsideWhenSent=" + stillOutsideWhenSent[0]);
                     helper.assertTrue(rejections == 2L,
                             "AWAIT_READY 与 AWAIT_CHUNKS 两个在途相位各有一次重复请求, 必须各回一条 "
                                     + ALREADY_ENTERING_KEY + " 的拒绝, 实得 " + rejections + " 条; observed="
@@ -567,11 +575,17 @@ public final class MiningEntryFeeGameTests {
      * 这条链就已经过期, 必须在扣费与 refCount++ 之前中止。
      *
      * 用例把"别的路径"压缩成直接改写 capability 的实例指针 —— 那正是完成侧唯一能观察到的事实。删掉
-     * completeEnter 开头的复验, 这条链会照常扣费并把指针改写成目标实例, 于是等不到 stale_request 而超时挂掉。
+     * completeEnter 开头对 currentInstanceId 的复验, 这条链会照常扣费并把指针改写成目标实例, 于是等不到
+     * stale_request 而超时挂掉。
+     *
+     * 复验的另一半 (代次 claimId 是否仍是当代) 本用例覆盖不到, 且按当前释放点构造上不可达: 已 registered
+     * 的 claim 只在 tick 的任务终结出口释放, expireStaleClaims 明确跳过 registered, onAllocateComplete 的
+     * 两条早退都发生在 registered 之前 —— PendingEnter 存活期间 inFlight 里必然是它自己的代次。它是按 C-88
+     * 硬约束保留的纵深防御, 不是已被覆盖的分支, 不要据此以为代次逻辑有用例护着。
      */
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = INFLIGHT_STALE_BATCH,
             timeoutTicks = ASYNC_TIMEOUT_TICKS)
-    public static void completionAbortsWhenTheClaimGenerationNoLongerHolds(GameTestHelper helper) {
+    public static void completionAbortsWhenThePlayerAlreadyLandedInAnotherInstance(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
         EmbeddedChannel channel = channelOf(player);
         drainSystemMessages(channel);

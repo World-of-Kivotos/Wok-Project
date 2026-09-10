@@ -2953,8 +2953,17 @@ export interface MiningEnterPayload {
   difficulty: MiningDifficulty
 }
 
-/** mining.enter 的同步拒绝码 (两个门控码逐字取自 GateResult 枚举名)。 */
-export type MiningEnterReasonCode = 'LEVEL_TOO_LOW' | 'INSUFFICIENT_FUNDS' | 'ALREADY_INSIDE'
+/**
+ * mining.enter 的同步拒绝码 (两个门控码逐字取自 GateResult 枚举名)。
+ *
+ * ALREADY_ENTERING 是入场链的在途互斥: 从上一次请求过门到真正传送完成之间隔着若干 tick, 这段窗口里
+ * currentInstanceId 还没写, 所以 ALREADY_INSIDE 挡不住第二次点击, 由网关按 UUID 的在途意图挡。
+ */
+export type MiningEnterReasonCode =
+  | 'LEVEL_TOO_LOW'
+  | 'INSUFFICIENT_FUNDS'
+  | 'ALREADY_INSIDE'
+  | 'ALREADY_ENTERING'
 
 /**
  * mining.enter 回执 (MiningWebUiActions.ENTER)。
@@ -2972,7 +2981,7 @@ export interface MiningEnterResult {
   instanceId: number | null
   accepted: boolean
   reasonCode: MiningEnterReasonCode | null
-  /** 等级、余额或已在矿洞的翻译键; accepted=true 时 null。 */
+  /** 等级、余额、已在矿洞或正在入场的翻译键; accepted=true 时 null。 */
   reasonKey: string | null
 }
 

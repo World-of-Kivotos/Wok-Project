@@ -26,9 +26,17 @@ import net.minecraft.world.item.ItemStack;
  * 损失资产的欺诈通道, 不是"买到手效果打折"。未绑定的包不在此列: 它在首次右键时才把 owner 盖给使用者, 买家拿到
  * 手真能开, 放行才是对的。判据故意是"有没有 OwnerUUID"而不是"是不是卡包"。
  *
+ * 放行分支的现实口径 (别误读成"市场上还流通着合法卡包"): {@link TarotPackItem#create} 强制 owner 非空, 而生产侧
+ * 两条获取路径 (购买 {@code TarotPackService}、掉落 {@code TarotPackDropHandler}) 都传玩家 UUID, 生存态造不出
+ * 无主包 —— 规则二的现实效果等同"卡包一律挂不上去", 放行只在创造模式 /give 的裸包上可达。留着它是防止把修法做成
+ * 粗暴全禁的反向闸 (判据一旦滑成"是不是卡包", 未绑定包也会被误杀)。
+ *
  * 为什么规则二不顺手覆盖 R 牌: R 牌同样带 owner 且买家打不出效果, 但"R 牌可交易"是用户已拍板的现行决策, 白名单
- * 层无权推翻; 所有权迁移契约 (让买家真能用) 属产品决策, 亦不在本层。本轮对 R 牌只补披露 —— 见
- * {@code WebUiItemDetailJson} 的 {@code tarot.bound} 标签, 让玩家在掏钱前看得见绑定。
+ * 层无权推翻; 所有权迁移契约 (让买家真能用) 属产品决策, 亦不在本层。据此 <b>C-03 的 R 牌半边本轮未闭合</b>, 且
+ * 披露没有补上这个缺口: 本轮加的 {@code WebUiItemDetailJson} 的 {@code tarot.bound} 标签唯一出口是
+ * {@code player.itemDetail}, 而该 action 只读调用者自己背包里的那一件; 买家成交前看到的挂单行由
+ * {@code MarketActions.LIST} 产出, 字段里没有任何绑定信息。即"买家花钱买到打不出效果的 R 牌、事前毫不知情"依旧
+ * 成立, 留待所有权迁移契约拍板 —— 不要据本类认定 C-03 已整体收口。
  *
  * 规则三 (成就点商店规则, Achievement_System_DesignSpec 8.4 经济隔离硬约束): 成就点兑换出的物品一律不能上架。识别的是成就
  * 模块兑换时盖的商品 id 键 {@value #POINT_SHOP_GOODS_TAG} (同时还盖了 OwnerUUID), 而不是泛泛地按 OwnerUUID 拦截 ——

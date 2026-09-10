@@ -54,7 +54,8 @@ public final class WebUiItemDetailJson {
 
     /**
      * 绑定原主标签。牌与卡包共用一个码 (两处都是"这东西认原主, 换手即废"), 前端一条文案覆盖两类;
-     * 写成常量是因为它同时是市场挂单被拒时玩家要对上的那句话, 两边散抄字面量迟早分叉。
+     * 写成常量是因为两个分支都要发它, 各自散抄字面量迟早分叉成两个码、前端文案跟着裂开。
+     * (它与市场拒挂那句话无关: 那边是规则名 {@code TAROT_PACK_OWNER_BOUND} 配另一条中文 reason。)
      */
     private static final String TAG_BOUND = "tarot.bound";
 

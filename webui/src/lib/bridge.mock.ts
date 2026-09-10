@@ -12,10 +12,11 @@
  *      对 V0 的偏离度算, 量级可以差好几倍; 前端任何时候都以回执里的 listFee 为准, 不得照这个比例自己算。
  *   2. case.open 的中奖皮肤按 openingId 哈希在皮肤表里均匀取, 不按 weights 抽。于是回执里的
  *      weights 是线上真值, 而 reel 与中奖结果的稀有度分布不是 —— 拿这一页评估"金色出现得多不多"必然错。
- *   3. market.tradable / market.place 的可交易判定是服务端 MarketTradeWhitelist 的等价复刻 (塔罗牌只有
- *      最低品质 R 可挂)。它比前两条更接近真值 (规则本身只有三条分支), 但仍是第二份实现: 服务端改白名单时
- *      本文件必须跟着改, 否则设计评审会照着一套过期规则做界面。白名单另有一条"成就点商店兑换的绑定物一律
- *      不可挂"(rule=POINT_SHOP_BOUND), 假背包里没有这类物品 (商品目录本身就是空的), 故这条分支不复刻。
+ *   3. market.tradable / market.place 的可交易判定只复刻了服务端 MarketTradeWhitelist 中 mock 背包造得出的
+ *      那部分 (塔罗牌只有最低品质 R 可挂), 服务端的"绑定卡包禁挂" (rule=TAROT_PACK_OWNER_BOUND)、"成就点商店
+ *      兑换的绑定物一律不可挂" (rule=POINT_SHOP_BOUND) 与容器下钻都没有对应实现 —— 假背包里既没有卡包槽位也
+ *      没有成就点商店物品 (商品目录本身就是空的), 但它们是缺口不是等价。服务端改白名单时本文件必须跟着核一遍,
+ *      否则设计评审会照着一套残缺规则做界面。
  *   4. economy.today / economy.priceTable 的 creditFaucetNextFactor 是**固定占位系数**, 不是衰减主闸那条
  *      按档递减的几何主项。它只保证落在 (0.01, 1.0) 内 (即"已衰减未触底"), 拿这一页反推主闸曲线必然错。
  *   5. economy.status 的 afkFrozen 只按挖掘侧一条判据算, 而真服要求"无挖掘 && 无显著位移"两条同时成立
@@ -1236,7 +1237,10 @@ type TradableVerdict =
   | { tradable: false; rule: string; reason: string }
 
 /**
- * 可交易判定 (MarketTradeWhitelist.judge 的等价复刻, 见文件头第 3 条)。
+ * 可交易判定 (只复刻 MarketTradeWhitelist.judge 里 mock 背包实际造得出的标的, 见文件头第 3 条)。
+ *
+ * 服务端的 TAROT_PACK_OWNER_BOUND (绑定卡包禁挂) 这里没有对应分支, 是因为 mock 背包里根本没有卡包槽位,
+ * 复刻了也永远走不到 —— 不是服务端没有这条规则。往 mock 背包里加卡包时必须同步补上。
  *
  * 青辉石不写分支: 它是纯账本货币 (Currency.AZURE), 全库没有对应的注册物品, 按 itemId 写的规则永远
  * 匹配不到真实 ItemStack —— 这一条已由后端确认, 不是前端漏了。

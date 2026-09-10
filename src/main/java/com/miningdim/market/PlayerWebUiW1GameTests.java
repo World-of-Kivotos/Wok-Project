@@ -248,7 +248,8 @@ public final class PlayerWebUiW1GameTests {
 
     /**
      * C-03 披露侧: 绑定的卡包换手后永远开不了 (TarotPackItem.use 对已有 owner 的包只比对 UUID 不重绑)。
-     * 市场已从源头拒挂, 但包还能经共享背包/掉落/管理员发放易手 —— 那些通道上玩家只有详情这一行能看出
+     * 市场已从源头拒挂, 婚姻共享背包也早被 {@code SharedBackpackWhitelist.isBoundEquipment} 挡住, 但包还能
+     * 经掉落/管理员发放易手 —— 那些通道上玩家只有详情这一行能看出
      * 手里的包是不是废纸, 故绑定包必须发 tarot.bound, 未绑定包必须<b>不</b>发 (两个方向都验, 只验一半的
      * 实现可以无条件加标签照样绿)。
      */

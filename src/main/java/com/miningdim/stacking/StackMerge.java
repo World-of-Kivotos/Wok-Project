@@ -293,6 +293,10 @@ public final class StackMerge {
                 } else {
                     // other 仅部分并入 (锚封顶), 其余留在 other 上成为新堆叠 (FR-1.3)。
                     StackData.setStackSize(other, otherSize - moved);
+                    // 残堆必须立刻重打标签 (C-14): isSelfAppliedLabel 以 "标签里的 xN 恰等于当前 StackSize" 判定
+                    // 这是不是本系统自己打的标记, 残堆若留着并入前的旧 xN, 下一次 canSettleOnDeath/canStack 会把它
+                    // 当成玩家命名实体永久排除 —— 从此不再合并, 也不再结算被动产出/死亡倍增/拆分。
+                    applyLabel(other);
                 }
             }
             if (anchorChanged) {

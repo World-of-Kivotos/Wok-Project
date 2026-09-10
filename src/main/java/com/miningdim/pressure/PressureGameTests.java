@@ -15,6 +15,7 @@ import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 动态压力子系统 GameTest。聚焦 Major 缺陷四 (耐压 danger 时间项接线) 的回归断言:
@@ -206,6 +207,57 @@ public final class PressureGameTests {
                 "within cooldown (299 < 300) must NOT pass");
         helper.assertTrue(DynamicTrapEngine.cooldownAllows(24000L, 24000L + 300L, 300L),
                 "at cooldown boundary (300 >= 300) must pass");
+        helper.succeed();
+    }
+
+    // ============================================================
+    // 身后刷怪冷却: 从未刷过身后怪的玩家首次必放行 (9.7)
+    //
+    // 断的是 spawnWave 真正调用的那个判据本体 (InstanceSpawnState.behindAllows) 与它自己的冷却表, 不是
+    // 旁边另写一份的纯函数 —— 调用方已无自己的减法, 判据与状态是同一处, 故不会重演"内层锁死外层门无人看"。
+    // ============================================================
+
+    /**
+     * 冷却表里没有该玩家条目时哨兵为 Long.MIN_VALUE, 若判据写成 now - last < 冷却 会整数溢出成大负数,
+     * 首次身后刷永远被跳过, 时间戳也就永远写不进表 -> 身后刷怪永久死锁, 苦力怕 (必走身后约束) 零产出。
+     * 删掉 behindAllows 的 {@code last == Long.MIN_VALUE} 哨兵判等, 本条三个 gameTime 全挂。
+     */
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void behindSpawnFirstAttemptNotBlockedByCooldown(GameTestHelper helper) {
+        MobPressureSystem.InstanceSpawnState state = new MobPressureSystem.InstanceSpawnState();
+        UUID player = UUID.randomUUID();
+
+        helper.assertTrue(state.behindAllows(player, 0L),
+                "从未刷过身后怪的玩家在 gameTime 0 必须放行");
+        helper.assertTrue(state.behindAllows(player, 24_000L),
+                "从未刷过身后怪的玩家在 gameTime 24000 必须放行 (哨兵不得参与减法)");
+        helper.assertTrue(state.behindAllows(player, 100_000_000L),
+                "从未刷过身后怪的玩家在大 gameTime 仍须放行 (now - Long.MIN_VALUE 溢出面)");
+
+        helper.succeed();
+    }
+
+    /**
+     * 首次放行不得把冷却本身放掉: 落地记账后 99 tick 内必须挡, 满 100 tick 放行; 且冷却按玩家分账,
+     * 同实例另一名玩家不受牵连。删掉 recordBehind 的记账或把冷却判据改成恒真, 本条挂。
+     */
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void behindSpawnCooldownHoldsPerPlayerAfterSpawn(GameTestHelper helper) {
+        MobPressureSystem.InstanceSpawnState state = new MobPressureSystem.InstanceSpawnState();
+        UUID spawned = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        long now = 24_000L;
+
+        state.recordBehind(spawned, now);
+        helper.assertFalse(state.behindAllows(spawned, now),
+                "同 tick 再刷身后怪必须被冷却挡住");
+        helper.assertFalse(state.behindAllows(spawned, now + 99L),
+                "冷却未满 (99 < 100) 必须挡住");
+        helper.assertTrue(state.behindAllows(spawned, now + 100L),
+                "冷却边界 (100 >= 100) 必须放行");
+        helper.assertTrue(state.behindAllows(other, now),
+                "冷却按玩家分账: 另一名玩家的首次身后刷不受牵连");
+
         helper.succeed();
     }
 

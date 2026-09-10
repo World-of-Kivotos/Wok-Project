@@ -232,12 +232,9 @@ public final class MobPressureSystem {
             // creeper 必须走身后约束 (9.7); 其余按 behindChance 决定是否身后刷。
             boolean behind = type == EntityType.CREEPER || (behindEnabled && rng.nextDouble() < behindChance);
 
-            if (behind) {
-                // 身后刷怪同玩家冷却 (9.7: >= 100 tick)。冷却内不刷身后怪, 本只跳过。
-                long last = ss.behindCooldown.getOrDefault(player.getUUID(), Long.MIN_VALUE);
-                if (now - last < BEHIND_COOLDOWN_TICKS) {
-                    continue;
-                }
+            // 身后刷怪同玩家冷却 (9.7: >= 100 tick)。冷却内不刷身后怪, 本只跳过。
+            if (behind && !ss.behindAllows(player.getUUID(), now)) {
+                continue;
             }
 
             BlockPos point = behind
@@ -253,7 +250,7 @@ public final class MobPressureSystem {
             }
 
             if (behind) {
-                ss.behindCooldown.put(player.getUUID(), now);
+                ss.recordBehind(player.getUUID(), now);
                 // 方位提示音 (9.7 必须有提示音 / TR-1): 从生成点播声给玩家听声辨位。
                 mining.playSound(null, point.getX() + 0.5, point.getY() + 0.5, point.getZ() + 0.5,
                         SoundEvents.CREEPER_PRIMED, SoundSource.HOSTILE, 1.0f, 1.0f);
@@ -472,10 +469,29 @@ public final class MobPressureSystem {
 
     // ---- 每实例刷怪调度态 ----
 
-    private static final class InstanceSpawnState {
+    static final class InstanceSpawnState {
         /** 下次允许刷怪的 tick (按 tier 间隔推进)。 */
         long nextSpawnTick = Long.MIN_VALUE;
-        /** 各玩家身后刷怪上次落地 tick (9.7 同玩家冷却)。 */
-        final Map<UUID, Long> behindCooldown = new HashMap<>();
+        /** 各玩家身后刷怪上次落地 tick (9.7 同玩家冷却); 无条目即该玩家从未刷过身后怪。 */
+        private final Map<UUID, Long> behindCooldown = new HashMap<>();
+
+        /**
+         * 身后刷怪冷却放行判据 (9.7 同玩家 >= 100 tick)。判据与冷却表在同一处, 调用方不得另写一份减法。
+         *
+         * 【关键】必须先判"从未刷过身后怪"这个哨兵再做减法: 缺条目时 last 是 Long.MIN_VALUE,
+         * 直接写 {@code now - last < BEHIND_COOLDOWN_TICKS} 会在任何现实正 gameTime 上整数溢出成大负数,
+         * 恒小于冷却 -> 首次必被跳过 -> 冷却时间戳永远写不进表 -> 该玩家身后刷怪永久死锁。后果是
+         * spawnWave 里被无条件判为身后刷的苦力怕 (creeper 必走 9.7) 在压力刷怪波中零产出。
+         * 范式同 {@code DynamicTrapEngine.cooldownAllows} 的哨兵先判等。
+         */
+        boolean behindAllows(UUID playerId, long now) {
+            long last = behindCooldown.getOrDefault(playerId, Long.MIN_VALUE);
+            return last == Long.MIN_VALUE || now - last >= BEHIND_COOLDOWN_TICKS;
+        }
+
+        /** 记录该玩家本次身后刷怪落地 tick (冷却起算点), 仅在怪真正落地后调用。 */
+        void recordBehind(UUID playerId, long now) {
+            behindCooldown.put(playerId, now);
+        }
     }
 }

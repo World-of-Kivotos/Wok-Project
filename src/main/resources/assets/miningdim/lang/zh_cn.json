@@ -111,6 +111,8 @@
   "message.miningdim.enter.hard_death_drops": "警告：本区死亡掉落全部物品。",
   "message.miningdim.enter.requested": "正在准备你的矿洞实例（%s）……",
   "message.miningdim.enter.already_inside": "你已经身处一个矿洞实例中。",
+  "message.miningdim.enter.already_entering": "上一次进入请求还在处理中，请等它结束。",
+  "message.miningdim.enter.stale_request": "本次进入请求已失效，请重试。",
   "message.miningdim.enter.bad_difficulty": "未知难度：%s（可用 easy、medium 或 hard）。",
   "message.miningdim.enter.alloc_failed": "无法分配矿洞实例，请稍后重试。",
   "message.miningdim.enter.instance_gone": "该矿洞实例已不存在。",

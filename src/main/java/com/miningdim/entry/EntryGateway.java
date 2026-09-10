@@ -24,8 +24,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -39,6 +41,10 @@ import java.util.UUID;
  *
  * 步骤 4-6 是防掉虚空核心: 绝不在 genState 非 READY 或区块未 FULL 时传送。等待与轮询经 {@link #tick}
  * 每服务端 tick 推进, 不阻塞主线程; 超时/竞态 (RESETTING/断线) 回滚 force ticket 并提示。
+ *
+ * 在途互斥 (C-88): 步骤 1-12 跨若干 tick, 而"我在哪个实例"要到步骤 9 才写进 Capability, 所以那个字段
+ * 挡不住同一玩家在完成前发出的第二个请求。互斥的真值是本类按 UUID 持有的 {@link EnterClaim} 在途意图,
+ * 从步骤 1 通过后一直持到该请求终结 (成功 / 回滚 / 超时) 为止。
  *
  * 异常契约 (C9): allocate 超上限抛 {@link InstanceLimitException}, 在本类 requestEnter 的 future 回调里
  * 兜底转玩家提示 (本类即入口层之一)。其余世界写异常自然冒泡。
@@ -66,9 +72,10 @@ public final class EntryGateway {
         AWAIT_CHUNKS
     }
 
-    /** 一次进行中的入场任务 (玩家 + 目标实例 + 阶段 + 计时)。 */
+    /** 一次进行中的入场任务 (玩家 + 代次 + 目标实例 + 阶段 + 计时)。 */
     private static final class PendingEnter {
         final UUID playerId;
+        final long claimId;
         final long instanceId;
         final Difficulty difficulty;
         final long entryFee;
@@ -76,8 +83,9 @@ public final class EntryGateway {
         int waitedTicks;
         Set<Long> forcedChunks;
 
-        PendingEnter(UUID playerId, long instanceId, Difficulty difficulty, long entryFee) {
+        PendingEnter(UUID playerId, long claimId, long instanceId, Difficulty difficulty, long entryFee) {
             this.playerId = playerId;
+            this.claimId = claimId;
             this.instanceId = instanceId;
             this.difficulty = difficulty;
             this.entryFee = entryFee;
@@ -86,8 +94,27 @@ public final class EntryGateway {
         }
     }
 
+    /**
+     * 一名玩家的在途入场意图。{@code claimId} 是单调递增的代次号: 完成侧拿它与当前持有者比对, 就能分辨
+     * "这条链还是我"与"我这条已经被超时清理、现在的是另一次请求"。{@code registered} 区分两段窗口 ——
+     * false 表示还在等 allocate 兑现 (无 PendingEnter, 由 {@link #expireStaleClaims} 兜底), true 表示已交给
+     * 相位机, 释放由 {@link #tick} 在任务终结时负责。
+     */
+    private static final class EnterClaim {
+        final long claimId;
+        final long claimedAtTick;
+        boolean registered;
+
+        EnterClaim(long claimId, long claimedAtTick) {
+            this.claimId = claimId;
+            this.claimedAtTick = claimedAtTick;
+        }
+    }
+
     private final MinecraftServer server;
     private final List<PendingEnter> pending = new ArrayList<>();
+    private final Map<UUID, EnterClaim> inFlight = new HashMap<>();
+    private long nextClaimId = 1L;
 
     public EntryGateway(MinecraftServer server) {
         if (server == null) {
@@ -128,22 +155,41 @@ public final class EntryGateway {
             return;
         }
 
+        // 上面那道门读的 currentInstanceId 要到 completeEnter 才写, 两者之间隔着 allocate 与至少两个相位
+        // tick。第二个请求在这段窗口里同样看到 NO_INSTANCE, 于是会走完整条链: 再扣一次入场费、再 refCount++、
+        // 再 MiningYieldProbe.start —— 最后那句的重复断言会从无捕获的 onServerTick 逃逸, 与本文件 completeEnter
+        // 注释记录的那次崩溃同形状 (tick 崩 -> 关服 -> 看门狗)。故按 UUID 在这里就把在途意图锁住。
+        UUID playerId = player.getUUID();
+        if (inFlight.containsKey(playerId)) {
+            MiningServices.network().sendTeleportResult(
+                    player, com.miningdim.core.IMiningNetwork.TeleportResult.ERROR,
+                    -1L, -1, "message.miningdim.enter.already_entering");
+            return;
+        }
+        long claimId = nextClaimId++;
+        inFlight.put(playerId, new EnterClaim(claimId, server.getTickCount()));
+
         // 14.2 步骤 2: 记录进入前现场到 Capability。
         data.snapshotFallback(player.level().dimension(), player.blockPosition(),
                 player.gameMode.getGameModeForPlayer());
 
         // 14.2 步骤 3: 分配实例。allocate 可能立即异常完成 (REJECT 超上限) 或入队 (QUEUE)。
-        UUID playerId = player.getUUID();
         MiningServices.instanceManager().allocate(player, difficulty).whenComplete((inst, err) ->
                 // 回到主线程登记 (CompletableFuture 可能在工作线程兑现)。
-                server.execute(() -> onAllocateComplete(playerId, difficulty, entryFee, reseed, inst, err)));
+                server.execute(() -> onAllocateComplete(playerId, claimId, difficulty, entryFee, reseed, inst, err)));
+    }
+
+    /** 该玩家是否有一次尚未终结的入场请求 (面板受理回执据此与权威路径给出同一个拒绝原因)。 */
+    boolean isEnterInFlight(ServerPlayer player) {
+        return inFlight.containsKey(player.getUUID());
     }
 
     /** allocate 兑现回调 (主线程): 异常 -> 提示; 成功 -> 登记 PendingEnter 进入 force-load 推进。 */
-    private void onAllocateComplete(UUID playerId, Difficulty difficulty, long entryFee, boolean reseed,
+    private void onAllocateComplete(UUID playerId, long claimId, Difficulty difficulty, long entryFee, boolean reseed,
                                     InstanceState inst, Throwable err) {
         ServerPlayer player = server.getPlayerList().getPlayer(playerId);
         if (err != null) {
+            releaseClaim(playerId, claimId);
             // C9: 入口层兜底捕获 allocate 异常转提示, 不让其逃逸吞没。
             Throwable cause = (err instanceof java.util.concurrent.CompletionException && err.getCause() != null)
                     ? err.getCause() : err;
@@ -166,15 +212,23 @@ public final class EntryGateway {
         }
         if (player == null) {
             // 玩家在分配期间断线 (14.3 竞态): 不登记, 不改 playerSet。
+            releaseClaim(playerId, claimId);
             return;
         }
+        EnterClaim claim = inFlight.get(playerId);
+        if (claim == null || claim.claimId != claimId) {
+            // 本次请求的在途代次已被超时清理 (allocate 迟兑现), 现在的持有者是另一次请求: 再登记就又成了两条链。
+            LOGGER.debug("[miningdim] dropping stale allocate result for {} (claim {})", playerId, claimId);
+            return;
+        }
+        claim.registered = true;
         LOGGER.debug("[miningdim] player {} allocated instance {} (reseed={})", playerId, inst.instanceId(), reseed);
-        pending.add(new PendingEnter(playerId, inst.instanceId(), difficulty, entryFee));
+        pending.add(new PendingEnter(playerId, claimId, inst.instanceId(), difficulty, entryFee));
     }
 
     /** 每服务端 tick 推进所有进行中的入场 (14.2 步骤 4-8)。主线程。 */
     public void tick() {
-        if (pending.isEmpty()) {
+        if (pending.isEmpty() && inFlight.isEmpty()) {
             return;
         }
         Iterator<PendingEnter> it = pending.iterator();
@@ -182,6 +236,42 @@ public final class EntryGateway {
             PendingEnter pe = it.next();
             if (advance(pe)) {
                 it.remove();
+                // 任务终结的唯一出口都汇聚在这里, 所以互斥的释放也只写这一处, 不散落进各条回滚分支。
+                releaseClaim(pe.playerId, pe.claimId);
+            }
+        }
+        expireStaleClaims();
+    }
+
+    /** 按代次释放在途互斥; 代次不符说明该请求早已终结, 不得误删现任持有者。 */
+    private void releaseClaim(UUID playerId, long claimId) {
+        EnterClaim claim = inFlight.get(playerId);
+        if (claim != null && claim.claimId == claimId) {
+            inFlight.remove(playerId);
+        }
+    }
+
+    /**
+     * 清理迟迟等不到 allocate 兑现的在途意图。目标实例仍在生成时 allocate 的 future 会被挂进 InstanceManager
+     * 的等待表, 生成一直不完成就永不兑现; 不给这段窗口设上限, 互斥本身会把玩家永久挡在门外。
+     * 已登记进相位机的那一段不在此列, 它有自己的 CHUNK_WAIT_TIMEOUT_TICKS 计时。
+     */
+    private void expireStaleClaims() {
+        long now = server.getTickCount();
+        Iterator<Map.Entry<UUID, EnterClaim>> it = inFlight.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, EnterClaim> entry = it.next();
+            EnterClaim claim = entry.getValue();
+            if (claim.registered || now - claim.claimedAtTick <= CHUNK_WAIT_TIMEOUT_TICKS) {
+                continue;
+            }
+            it.remove();
+            ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+            if (player != null) {
+                MiningServices.network().sendTeleportResult(player,
+                        com.miningdim.core.IMiningNetwork.TeleportResult.REJECTED_GENERATING,
+                        -1L, -1, "message.miningdim.enter.gen_timeout");
+                player.sendSystemMessage(Component.translatable("message.miningdim.enter.gen_timeout"));
             }
         }
     }
@@ -258,6 +348,27 @@ public final class EntryGateway {
 
     /** 14.2 步骤 7-12: resolveSpawn 后扣费, 再写 Capability/refCount 并传送。 */
     private void completeEnter(PendingEnter pe, ServerPlayer player, InstanceState inst) {
+        // 必须在传送【之前】取写 Capability: 跨维度 teleportTo 会令 Forge 在同 tick 内暂时失效玩家 capability 的
+        // LazyOptional (实测崩因: 传送后立刻 get() 返 empty -> orElseThrow 抛 IllegalStateException -> 逃逸 onServerTick
+        // 令主线程 tick 崩 -> 触发关服 -> 关服又卡死 60s 被 ServerHangWatchdog 判崩, 同时是僵尸进程根因)。
+        // 故 currentInstanceId/danger/spawnFreeze 在传送前写 (cap 此刻有效), 传送置于最后。
+        IMiningPlayerData data = MiningCapabilities.get(player).orElseThrow(
+                () -> new IllegalStateException("player lost mining capability mid-enter: " + pe.playerId));
+
+        // 完成侧复验代次: 登记到此处隔了至少两个 tick, 期间在途意图可能已被换代 (超时清理后玩家重新申请),
+        // 或玩家已由别的路径落进某个实例。这一步之后就是扣费、refCount++、传送与探针启动这些不可回退的副作用,
+        // 所以必须在这里而不是更晚判断该链是否仍然当代。
+        EnterClaim claim = inFlight.get(pe.playerId);
+        if (claim == null || claim.claimId != pe.claimId
+                || data.currentInstanceId() != IMiningPlayerData.NO_INSTANCE) {
+            LOGGER.warn("[miningdim] dropping stale enter for {} (claim {}, currentInstance {})",
+                    pe.playerId, pe.claimId, data.currentInstanceId());
+            notifyAndRollback(pe, player,
+                    com.miningdim.core.IMiningNetwork.TeleportResult.ERROR,
+                    "message.miningdim.enter.stale_request");
+            return;
+        }
+
         ServerLevel miningLevel = ChunkServices.ticketService().level();
         BlockPos spawn = MiningServices.spawnService().findSpawn(miningLevel, inst);
 
@@ -269,12 +380,6 @@ public final class EntryGateway {
             return;
         }
 
-        // 必须在传送【之前】取写 Capability: 跨维度 teleportTo 会令 Forge 在同 tick 内暂时失效玩家 capability 的
-        // LazyOptional (实测崩因: 传送后立刻 get() 返 empty -> orElseThrow 抛 IllegalStateException -> 逃逸 onServerTick
-        // 令主线程 tick 崩 -> 触发关服 -> 关服又卡死 60s 被 ServerHangWatchdog 判崩, 同时是僵尸进程根因)。
-        // 故 currentInstanceId/danger/spawnFreeze 在传送前写 (cap 此刻有效), 传送置于最后。
-        IMiningPlayerData data = MiningCapabilities.get(player).orElseThrow(
-                () -> new IllegalStateException("player lost mining capability mid-enter: " + pe.playerId));
         data.setCurrentInstanceId(inst.instanceId());
         // 11.7 出生冻结 + danger 初始化 (entry 仅置初值, 第十章评估据此钳制)。
         data.setDanger(0.0f);

@@ -111,6 +111,8 @@
   "message.miningdim.enter.hard_death_drops": "Warning: dying in this area drops every item in your inventory.",
   "message.miningdim.enter.requested": "Preparing your mining instance (%s)...",
   "message.miningdim.enter.already_inside": "You are already inside a mining instance.",
+  "message.miningdim.enter.already_entering": "Your previous entry request is still in progress. Wait for it to finish.",
+  "message.miningdim.enter.stale_request": "This entry request is no longer valid. Please try again.",
   "message.miningdim.enter.bad_difficulty": "Unknown difficulty: %s (use easy, medium or hard).",
   "message.miningdim.enter.alloc_failed": "Could not allocate a mining instance. Please try again.",
   "message.miningdim.enter.instance_gone": "The mining instance no longer exists.",

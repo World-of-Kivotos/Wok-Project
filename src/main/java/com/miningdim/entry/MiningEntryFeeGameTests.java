@@ -61,10 +61,16 @@ public final class MiningEntryFeeGameTests {
     private static final String PAID_BATCH = "entry_fee_paid";
     private static final String RESETTING_BATCH = "entry_fee_resetting";
     private static final String BALANCE_DRIFT_BATCH = "entry_fee_balance_drift";
+    private static final String INFLIGHT_MUTEX_BATCH = "entry_inflight_mutex";
+    private static final String INFLIGHT_STALE_BATCH = "entry_inflight_stale";
     private static final int ASYNC_TIMEOUT_TICKS = 400;
     private static final int MAX_PUMP_ATTEMPTS = 300;
     private static final String ENTERED_MESSAGE_KEY = "message.miningdim.enter.entered_hint";
     private static final String RESETTING_MESSAGE_KEY = "message.miningdim.enter.resetting";
+    private static final String ALREADY_ENTERING_KEY = "message.miningdim.enter.already_entering";
+    private static final String STALE_REQUEST_KEY = "message.miningdim.enter.stale_request";
+    /** 首次入场完成后再空转的 tick 数: 足够让一条本不该存在的第二个 PendingEnter 走完两个相位并露馅。 */
+    private static final int SETTLE_TICKS = 5;
     private static final String INSUFFICIENT_ACTIONBAR_KEY =
             "message.miningdim.gate.insufficient_funds_actionbar";
     private static final ResourceLocation MAIN_CHANNEL = new ResourceLocation(MiningConstants.MODID, "main");
@@ -432,6 +438,200 @@ public final class MiningEntryFeeGameTests {
                             "completion-time insufficient funds must send REJECTED_FULL with the target instance, "
                                     + "queuePos=-1, and the dedicated no-argument actionbar key; observed="
                                     + teleportResults);
+                    helper.succeed();
+                }, cleanup);
+    }
+
+    /**
+     * C-88: 首次入场完成之前, 同一 UUID 的第二个有效请求必须被拒绝, 且两个在途相位都要覆盖。
+     *
+     * 相位落点是确定的, 不靠运气: GameTest 跑在服务端主线程上, 而 {@code BlockableEventLoop.execute} 在同线程
+     * 调用时直接内联执行, 所以 allocate 的回调在 requestEnter 返回之前就登记好了 PendingEnter。于是
+     * "requestEnter 后未 tick" = AWAIT_READY, "恰好一次 tick 之后" = AWAIT_CHUNKS (该次转相唯一的可观察副作用
+     * 就是申请了 force ticket, 用它做前后对照)。这条在途窗口至少两 tick, 正是缺陷可利用的那段。
+     *
+     * 断言不看 gateway 内部结构, 只看业务结果: 两次重复请求各回一条 already_entering 的传送结果, 入场费只扣
+     * 一次, refCount 只加一。删掉 requestEnter 里的按 UUID 互斥, 这两条拒绝就不会存在, 本用例立刻挂。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = INFLIGHT_MUTEX_BATCH,
+            timeoutTicks = ASYNC_TIMEOUT_TICKS)
+    public static void duplicateEnterIsRejectedInBothInFlightPhases(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        EmbeddedChannel channel = channelOf(player);
+        drainSystemMessages(channel);
+        setMaximumMinerLevel(player);
+        EconomyService economy = newTestEconomy();
+        economy.grant(player, Currency.CREDIT, 250L);
+
+        long fee = 75L;
+        long balanceBefore = economy.creditBalance(player);
+        InstanceState target = requireFixedInstance(helper, Difficulty.EASY);
+        int refsBefore = target.refCount();
+        PlayerOrigin origin = PlayerOrigin.capture(player);
+        EntryGateway gateway = new EntryGateway(helper.getLevel().getServer());
+        Runnable cleanup = () -> {
+            clearEntryFeeOverride(Difficulty.EASY);
+            withEconomyService(economy, () -> cleanupPlayer(player, gateway, origin));
+        };
+        MiningYieldProbe.clear();
+        // 上一批用例成功入场留下的 ticket 会按 TTL 悬留, 先清干净, 转相对照才有意义。
+        ChunkServices.ticketService().releaseAll(target.instanceId());
+        boolean ticketsBeforeEntry = ChunkServices.ticketService().hasTickets(target.instanceId());
+
+        // 入场费覆盖全程保持: 两次重复请求也要按真实报价过一遍余额门, 才算"有效请求"。
+        overrideEntryFee(Difficulty.EASY, fee);
+        try {
+            withEconomyService(economy, () -> gateway.requestEnter(player, Difficulty.EASY, false));
+            // 在途相位一: AWAIT_READY (尚未推进任何 tick, 相位字段就是构造时的初值)。
+            withEconomyService(economy, () -> gateway.requestEnter(player, Difficulty.EASY, false));
+        } catch (RuntimeException | Error failure) {
+            cleanup.run();
+            throw failure;
+        }
+
+        boolean[] awaitChunksRequestSent = { false };
+        Runnable advance = () -> withEconomyService(economy, () -> {
+            gateway.tick();
+            if (!awaitChunksRequestSent[0] && ChunkServices.ticketService().hasTickets(target.instanceId())) {
+                // 在途相位二: 申请 force ticket 是 AWAIT_READY -> AWAIT_CHUNKS 转相唯一的可观察副作用,
+                // 而转相那一 tick 必定不传送, 所以此刻发出的请求稳定落在 AWAIT_CHUNKS 窗口内。
+                awaitChunksRequestSent[0] = true;
+                gateway.requestEnter(player, Difficulty.EASY, false);
+            }
+        });
+
+        pumpUntilMessage(helper, channel, ENTERED_MESSAGE_KEY, MAX_PUMP_ATTEMPTS,
+                advance, (message, teleportResults) -> {
+                    long balanceAfterEntry;
+                    int refsAfterEntry;
+                    long instanceAfterEntry;
+                    ResourceKey<Level> dimensionAfterEntry;
+                    List<TeleportResultS2C> tailResults;
+                    try {
+                        // 若互斥失守而多出一条 PendingEnter, 它会在这几 tick 内完成: 再扣一次费、再 refCount++,
+                        // 并让 MiningYieldProbe.start 的重复断言逃逸出 tick。
+                        for (int i = 0; i < SETTLE_TICKS; i++) {
+                            withEconomyService(economy, gateway::tick);
+                        }
+                        balanceAfterEntry = economy.creditBalance(player);
+                        refsAfterEntry = target.refCount();
+                        instanceAfterEntry = dataOf(player).currentInstanceId();
+                        dimensionAfterEntry = player.level().dimension();
+                        tailResults = drainFeedbackPackets(channel).teleportResults();
+                    } catch (RuntimeException | Error failure) {
+                        cleanup.run();
+                        throw failure;
+                    }
+                    cleanup.run();
+                    int refsAfterCleanup = target.refCount();
+                    MiningYieldProbe.YieldSample sample = MiningYieldProbe.finish(player).orElse(null);
+                    MiningYieldProbe.clear();
+
+                    List<TeleportResultS2C> allResults = new ArrayList<>(teleportResults);
+                    allResults.addAll(tailResults);
+                    long rejections = allResults.stream()
+                            .filter(result -> ALREADY_ENTERING_KEY.equals(result.reasonKey()))
+                            .count();
+                    TeleportResultS2C rejection = findTeleportResult(allResults, ALREADY_ENTERING_KEY);
+
+                    helper.assertTrue(!ticketsBeforeEntry && awaitChunksRequestSent[0],
+                            "前提校验: 第二次重复请求必须真的发在 AWAIT_CHUNKS 窗口内, 否则本用例只盖了一个"
+                                    + "相位; ticketsBefore=" + ticketsBeforeEntry
+                                    + " awaitChunksRequestSent=" + awaitChunksRequestSent[0]);
+                    helper.assertTrue(rejections == 2L,
+                            "AWAIT_READY 与 AWAIT_CHUNKS 两个在途相位各有一次重复请求, 必须各回一条 "
+                                    + ALREADY_ENTERING_KEY + " 的拒绝, 实得 " + rejections + " 条; observed="
+                                    + allResults);
+                    helper.assertTrue(rejection.resultEnum() == IMiningNetwork.TeleportResult.ERROR
+                                    && rejection.instanceId() == -1L
+                                    && rejection.queuePos() == -1,
+                            "在途拒绝必须是 ERROR + instanceId=-1 + queuePos=-1 (此刻还没有属于该玩家的实例), 实得 "
+                                    + rejection);
+                    helper.assertTrue(balanceAfterEntry == balanceBefore - fee,
+                            "三次请求只应结算一次入场费: 期望 " + (balanceBefore - fee) + ", 实得 "
+                                    + balanceAfterEntry);
+                    helper.assertTrue(refsAfterEntry == refsBefore + 1 && refsAfterCleanup == refsBefore,
+                            "三次请求只应让目标实例 refCount 加一: before=" + refsBefore + " after="
+                                    + refsAfterEntry + " cleanup=" + refsAfterCleanup);
+                    helper.assertTrue(instanceAfterEntry == target.instanceId()
+                                    && MiningConstants.MINING_LEVEL.equals(dimensionAfterEntry),
+                            "被拒的两次不得妨碍第一次入场真正落地");
+                    helper.assertTrue(sample == null,
+                            "离开时唯一那次采样已被结算, 不得残留第二个采样会话");
+                    helper.succeed();
+                }, cleanup);
+    }
+
+    /**
+     * C-88 完成侧: 从登记 PendingEnter 到真正传送隔着至少两 tick, 期间玩家若已由别的路径落进某个实例,
+     * 这条链就已经过期, 必须在扣费与 refCount++ 之前中止。
+     *
+     * 用例把"别的路径"压缩成直接改写 capability 的实例指针 —— 那正是完成侧唯一能观察到的事实。删掉
+     * completeEnter 开头的复验, 这条链会照常扣费并把指针改写成目标实例, 于是等不到 stale_request 而超时挂掉。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = INFLIGHT_STALE_BATCH,
+            timeoutTicks = ASYNC_TIMEOUT_TICKS)
+    public static void completionAbortsWhenTheClaimGenerationNoLongerHolds(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        EmbeddedChannel channel = channelOf(player);
+        drainSystemMessages(channel);
+        setMaximumMinerLevel(player);
+        EconomyService economy = newTestEconomy();
+        economy.grant(player, Currency.CREDIT, 200L);
+
+        long fee = 60L;
+        long foreignInstanceId = 77L;
+        long balanceBefore = economy.creditBalance(player);
+        InstanceState target = requireFixedInstance(helper, Difficulty.EASY);
+        int refsBefore = target.refCount();
+        PlayerOrigin origin = PlayerOrigin.capture(player);
+        EntryGateway gateway = new EntryGateway(helper.getLevel().getServer());
+        Runnable cleanup = () -> {
+            clearEntryFeeOverride(Difficulty.EASY);
+            dataOf(player).clearMiningState();
+            withEconomyService(economy, () -> cleanupPlayer(player, gateway, origin));
+        };
+        MiningYieldProbe.clear();
+
+        overrideEntryFee(Difficulty.EASY, fee);
+        try {
+            withEconomyService(economy, () -> gateway.requestEnter(player, Difficulty.EASY, false));
+            withEconomyService(economy, gateway::tick);
+            // 相位已到 AWAIT_CHUNKS, 传送尚未发生: 此刻玩家由别的路径进了另一个实例。
+            dataOf(player).setCurrentInstanceId(foreignInstanceId);
+        } catch (RuntimeException | Error failure) {
+            cleanup.run();
+            throw failure;
+        }
+
+        pumpUntilMessage(helper, channel, STALE_REQUEST_KEY, MAX_PUMP_ATTEMPTS,
+                () -> withEconomyService(economy, gateway::tick), (message, teleportResults) -> {
+                    long balanceAfter = economy.creditBalance(player);
+                    long instanceAfter = dataOf(player).currentInstanceId();
+                    ResourceKey<Level> dimensionAfter = player.level().dimension();
+                    int refsAfter = target.refCount();
+                    boolean ticketsRemain = ChunkServices.ticketService().hasTickets(target.instanceId());
+                    TeleportResultS2C staleResult = findTeleportResult(teleportResults, STALE_REQUEST_KEY);
+                    cleanup.run();
+                    MiningYieldProbe.YieldSample unexpectedProbe = MiningYieldProbe.finish(player).orElse(null);
+                    MiningYieldProbe.clear();
+
+                    helper.assertTrue(balanceAfter == balanceBefore,
+                            "过期的入场链一分钱都不许扣: 期望 " + balanceBefore + ", 实得 " + balanceAfter);
+                    helper.assertTrue(instanceAfter == foreignInstanceId
+                                    && origin.dimension().equals(dimensionAfter),
+                            "过期的入场链不得改写实例指针或传送玩家; instanceId=" + instanceAfter
+                                    + " dimension=" + dimensionAfter.location());
+                    helper.assertTrue(refsAfter == refsBefore,
+                            "过期的入场链不得改动目标实例 refCount; before=" + refsBefore + " after=" + refsAfter);
+                    helper.assertTrue(!ticketsRemain,
+                            "过期的入场链必须回滚它申请的全部 force ticket, 实例 " + target.instanceId());
+                    helper.assertTrue(staleResult != null
+                                    && staleResult.resultEnum() == IMiningNetwork.TeleportResult.ERROR
+                                    && staleResult.instanceId() == target.instanceId(),
+                            "完成侧中止必须回一条带目标实例号的 ERROR 传送结果; observed=" + teleportResults);
+                    helper.assertTrue(unexpectedProbe == null,
+                            "过期的入场链不得启动收益探针");
                     helper.succeed();
                 }, cleanup);
     }

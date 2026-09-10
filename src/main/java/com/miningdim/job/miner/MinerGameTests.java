@@ -2,6 +2,7 @@ package com.miningdim.job.miner;
 
 import com.miningdim.core.Difficulty;
 import com.miningdim.core.MiningConstants;
+import com.miningdim.core.RegionBox;
 import com.miningdim.economy.AbuseGuard;
 import com.miningdim.economy.Currency;
 import com.miningdim.economy.EconomyConstants;
@@ -969,6 +970,129 @@ public final class MinerGameTests {
         helper.assertTrue(state.chainHeldActive(205L), "held-active before release");
         state.clearChainHeld();
         helper.assertFalse(state.chainHeldActive(205L), "release clears held immediately, before natural expiry");
+        helper.succeed();
+    }
+
+    // ============================================================
+    // 连锁预览目标局部性 (C-23): 客户端上报的裸坐标必须先过 距离 / 同 region / 已加载 三道判据才允许读世界。
+    // 三条用例分别钉死一道判据 + 一条"越界坐标一格区块都不许加载"的整体断言。
+    //
+    // 为何用例直接调 resolveChainPreview 而不走 handleChainPreview: 后者第一道门是"玩家本人在矿洞维度的 region 内",
+    // 而 GameTest 跑在主世界, 走整条路径会在读世界之前就被维度门拦掉 —— 那样写出来的用例无论守卫在不在都恒绿 (假绿)。
+    // resolveChainPreview 是"校验 + 读世界"这一段的完整生产实现, 用例喂真 ServerLevel / 真玩家 / 真 RegionBox。
+    // ============================================================
+
+    /**
+     * 判据一 距离上限: 8 格内 (dist^2 <= 64) 照常出预览, 9 格 (81) 拒。region 给一个覆盖全图的大盒, 使距离是唯一
+     * 可能拒绝的判据 —— 删掉距离判据则 9 格目标也会出预览, 本用例必挂。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewRejectsTargetBeyondDistanceCap(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NETHERITE_PICKAXE));
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        player.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+
+        // 正上方相邻两块 coal: up8 距玩家 8 格 (64, 恰在上限上), up9 距 9 格 (81, 越界)。用竖直方向摆是为了不去踩
+        // 同批次相邻 GameTest 竞技场的水平地盘。
+        BlockPos up8 = origin.above(8);
+        BlockPos up9 = origin.above(9);
+        level.setBlock(up8, Blocks.COAL_ORE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(up9, Blocks.COAL_ORE.defaultBlockState(), Block.UPDATE_ALL);
+        RegionBox wholeMap = new RegionBox(origin.getX() - 512, -64, origin.getZ() - 512, 1024, 384, 1024);
+
+        java.util.Optional<List<BlockPos>> atCap =
+                MinerActions.resolveChainPreview(level, player, wholeMap, up8, 16);
+        helper.assertTrue(atCap.isPresent(), "target at exactly the 8-block cap (dist^2 = 64) is accepted");
+        helper.assertTrue(atCap.get().equals(List.of(up9)),
+                "accepted preview still returns the normal plan (the adjacent coal at up9), got " + atCap.get());
+
+        java.util.Optional<List<BlockPos>> beyondCap =
+                MinerActions.resolveChainPreview(level, player, wholeMap, up9, 16);
+        helper.assertFalse(beyondCap.isPresent(),
+                "target one block past the cap (dist^2 = 81) is rejected before any world read");
+
+        level.setBlock(up8, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(up9, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        helper.succeed();
+    }
+
+    /**
+     * 判据二 目标必须落在玩家所在 region: 同一个近距目标, 换一个不含它的 regionBox 即拒。
+     * 玩家自己站在矿区里不代表他上报的坐标也在矿区里 —— 删掉 region 判据则两个盒子都会出预览, 本用例必挂。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewRejectsTargetOutsidePlayerRegion(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NETHERITE_PICKAXE));
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        player.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+
+        BlockPos target = origin.above(4); // 4 格, 距离判据必过。
+        level.setBlock(target, Blocks.COAL_ORE.defaultBlockState(), Block.UPDATE_ALL);
+
+        // 含目标的盒: 受理。
+        RegionBox covering = new RegionBox(origin.getX() - 8, origin.getY() - 8, origin.getZ() - 8, 16, 32, 16);
+        helper.assertTrue(MinerActions.resolveChainPreview(level, player, covering, target, 16).isPresent(),
+                "target inside the player's own region box is accepted");
+
+        // 同一目标, 但 region 的 Y 段只到玩家脚下 +2 (目标在 +4): containsWorld 连 Y 都比, 故拒。
+        RegionBox tooShort = new RegionBox(origin.getX() - 8, origin.getY() - 8, origin.getZ() - 8, 16, 10, 16);
+        helper.assertFalse(MinerActions.resolveChainPreview(level, player, tooShort, target, 16).isPresent(),
+                "same target outside the player's region box is rejected (region membership is judged on the target, "
+                        + "not on the player)");
+
+        level.setBlock(target, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        helper.succeed();
+    }
+
+    /**
+     * 整体不变量: 越界坐标不得引发任何区块加载/生成 (C-23 的实害就在这里 —— getBlockState 会同步生成区块并永久落盘)。
+     * 目标取 200 万格外的未加载坐标, region 盒特意造得把它也包进去, 使 region 判据不参与, 断言调用前后该处区块始终未加载。
+     * 把守卫挪到 getBlockState 之后 (或删掉距离判据) 则该区块会被现场生成, 调用后 hasChunkAt 转 true, 本用例必挂。
+     *
+     * 说明: 第三道判据 hasChunkAt 本身没有独立用例 —— 它要求"目标既在 8 格内又落在未加载区块", 而 mock 玩家是真登记进
+     * PlayerList 的活玩家, 其周围 8 格恒被自己的区块票按住, GameTest 里造不出这个组合。它在此作为距离判据的兜底被整体覆盖。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewNeverLoadsChunkForOutOfBoundsTarget(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NETHERITE_PICKAXE));
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        player.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+
+        BlockPos farAway = origin.offset(2_000_000, 0, 0);
+        helper.assertFalse(level.hasChunkAt(farAway), "the far-away chunk is not loaded before the request");
+
+        RegionBox absurdlyWide = new RegionBox(origin.getX() - 512, -64, origin.getZ() - 512, 3_000_000, 384, 1024);
+        helper.assertTrue(absurdlyWide.containsWorld(farAway.getX(), farAway.getY(), farAway.getZ()),
+                "the fixture region box does contain the far target (so the region judgement cannot be what rejects it)");
+
+        helper.assertFalse(MinerActions.resolveChainPreview(level, player, absurdlyWide, farAway, 16).isPresent(),
+                "a far-away forged target yields no preview");
+        helper.assertFalse(level.hasChunkAt(farAway),
+                "rejecting the target must not have loaded or generated its chunk (the whole point of C-23)");
+        helper.succeed();
+    }
+
+    /**
+     * 服务端每玩家预览受理闸: 每 tick 至多一次, 且"从未受理过"的首个请求必须放行
+     * (lastChainPreviewTick 初值是 Long.MIN_VALUE, 写成 now - last >= interval 会溢出成负数把首请求吞掉)。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewThrottleOnePerTick(GameTestHelper helper) {
+        MinerChargeState state = new MinerChargeState();
+        helper.assertTrue(state.chainPreviewReady(100L), "the first request after state creation is always accepted");
+
+        state.markChainPreviewHandled(100L);
+        helper.assertFalse(state.chainPreviewReady(100L), "a second request in the same tick is throttled");
+        helper.assertTrue(state.chainPreviewReady(101L), "the next tick opens a fresh slot");
+
+        state.markChainPreviewHandled(101L);
+        helper.assertFalse(state.chainPreviewReady(101L), "the fresh slot is consumed by the request that took it");
         helper.succeed();
     }
 

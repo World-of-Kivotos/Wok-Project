@@ -2,6 +2,7 @@ package com.miningdim.job.miner;
 
 import com.miningdim.core.InstanceState;
 import com.miningdim.core.MiningServices;
+import com.miningdim.core.RegionBox;
 import com.miningdim.core.auth.PlayerLoginGate;
 import com.miningdim.entry.IMiningPlayerData;
 import com.miningdim.entry.MiningCapabilities;
@@ -102,9 +103,16 @@ public final class MinerActions {
      * 连锁预览请求处理 (MinerChainPreviewC2S 服务端 handler 委派, 主线程): 服务端权威校验后跑 {@link ChainMiningEngine#plan}
      * 回一份候选坐标列表 (以列表长度为计数) 下发。客户端无权算连锁范围, 只按本包渲染轮廓与"连锁 N"。
      *
-     * 校验 (任一不满足即不下发, 客户端预览槽随短 expire 天然自清): 连锁已解锁 + 正按住激活 (防未按住的伪造请求洗图) +
-     * 在矿洞 region 内 + 准星目标块本身可连锁 ({@link ChainMiningEngine#chainable})。plan 对未揭示陷阱按其伪装的普通矿石处理 (最高优先级防泄密不变量),
-     * 故预览计数/位置不泄漏任何陷阱位。budget 取当前充能, 预览范围与真连锁一致。
+     * 校验分两层, 任一不满足即不下发:
+     *  1. 请求者资格: 连锁已解锁 + 正按住激活 (防未按住的伪造请求洗图) + 玩家本人在矿洞 region 内 + 每 tick 至多受理一次;
+     *  2. 目标局部性 + 目标可连锁: 见 {@link #resolveChainPreview}, 全部排在第一次读世界之前。
+     *
+     * 拒绝一律静默, 不给玩家任何提示: 本包是按住期间每 tick 可发的高频背景包, 合法客户端的准星目标必然通过全部判据
+     * (触不到这些拒绝分支), 能触发拒绝的只有改包客户端 —— 对它回提示既没有真人可看, 反而把玩家聊天栏变成新的洗屏面。
+     * 客户端预览槽随 {@link MinerConstants#CHAIN_PREVIEW_EXPIRE_TICKS} 短 expire 天然自清, 无需显式清空包。
+     *
+     * plan 对未揭示陷阱按其伪装的普通矿石处理 (最高优先级防泄密不变量), 故预览计数/位置不泄漏任何陷阱位。
+     * budget 取当前充能, 预览范围与真连锁一致。
      */
     public static void handleChainPreview(ServerPlayer player, BlockPos target) {
         if (!PlayerLoginGate.allows(player)) {
@@ -114,19 +122,60 @@ public final class MinerActions {
         MinerChargeState state = sys.stateOf(player);
         int level = sys.minerLevel(player);
         long now = serverTick(player);
-        if (!MinerSkills.chainUnlocked(level) || !state.chainHeldActive(now) || !inMiningRegion(player)) {
+        if (!MinerSkills.chainUnlocked(level) || !state.chainHeldActive(now)) {
+            return;
+        }
+        InstanceState instance = miningInstanceOf(player);
+        if (instance == null) {
             return;
         }
         if (!(player.level() instanceof ServerLevel sl)) {
             return;
         }
-        BlockState targetState = sl.getBlockState(target);
-        if (!ChainMiningEngine.chainable(sl, target, targetState, player.getMainHandItem())) {
-            return; // 目标不可连锁 (非镐可采/档位不足/不可破坏/含 BlockEntity): 不下发, 预览槽随 expire 自清。
+        if (!state.chainPreviewReady(now)) {
+            return; // 本 tick 的名额已用掉 (改包客户端单 tick 灌包): 在读世界与 BFS 之前丢弃。
         }
-        List<BlockPos> planned = ChainMiningEngine.plan(player, sl, target, state.currentCharge());
+        // 先占名额再校验: 被局部性判据拒掉的请求同样吃掉本 tick 的名额, 否则灌一批越界坐标就能绕过限速闸。
+        state.markChainPreviewHandled(now);
+        Optional<List<BlockPos>> planned =
+                resolveChainPreview(sl, player, instance.regionBox(), target, state.currentCharge());
+        if (planned.isEmpty()) {
+            return;
+        }
         long expire = now + MinerConstants.CHAIN_PREVIEW_EXPIRE_TICKS;
-        MinerNetwork.sendChainPreview(player, new MinerChainPreviewS2C(expire, planned));
+        MinerNetwork.sendChainPreview(player, new MinerChainPreviewS2C(expire, planned.get()));
+    }
+
+    /**
+     * 预览目标的服务端权威求解: 三道局部性判据全过才读世界, 再判目标是否可连锁并跑 {@link ChainMiningEngine#plan}。
+     *
+     * 顺序不可调换 —— 这正是 C-23 的修复点。{@code Level.getBlockState} 对未加载区块会一路走到
+     * {@code ServerChunkCache} 申请票据并 managedBlock 同步阻塞主线程, 直到该区块按 minecraft:noise 生成完毕,
+     * 且新区块永久写进 region 文件 (退役 GC 清不到)。把它排在校验之前, 等于让任何持包客户端用一个裸坐标就能点名
+     * 生成任意区块。三道判据都是纯算术/纯查表, 不触碰世界:
+     *  1. 距离: 目标必须在玩家 {@link MinerConstants#CHAIN_PREVIEW_MAX_TARGET_DIST_SQ} 内 (合法准星目标恒满足);
+     *  2. 同 region: 目标必须落在玩家所在实例的 regionBox 内 (含 Y) —— 玩家自己在矿区不代表他点的坐标也在;
+     *  3. 已加载: {@code hasChunkAt} 只查区块持有表不触发加载, 是"绝不因预览而加载区块"这条语义的兜底。
+     *
+     * @return empty = 不下发预览 (目标未过局部性判据, 或目标本身不可连锁);
+     *         非 empty = 候选坐标列表, 孤立矿石为空列表 (仍下发, 客户端显示"连锁 0")
+     */
+    static Optional<List<BlockPos>> resolveChainPreview(ServerLevel level, ServerPlayer player,
+                                                        RegionBox region, BlockPos target, int budget) {
+        if (player.blockPosition().distSqr(target) > MinerConstants.CHAIN_PREVIEW_MAX_TARGET_DIST_SQ) {
+            return Optional.empty();
+        }
+        if (!region.containsWorld(target.getX(), target.getY(), target.getZ())) {
+            return Optional.empty();
+        }
+        if (!level.hasChunkAt(target)) {
+            return Optional.empty();
+        }
+        BlockState targetState = level.getBlockState(target);
+        if (!ChainMiningEngine.chainable(level, target, targetState, player.getMainHandItem())) {
+            return Optional.empty(); // 目标不可连锁 (非镐可采/档位不足/不可破坏/含 BlockEntity)。
+        }
+        return Optional.of(ChainMiningEngine.plan(player, level, target, budget));
     }
 
     // ---- 探测类 ----
@@ -360,11 +409,19 @@ public final class MinerActions {
     }
 
     private static boolean inMiningRegion(ServerPlayer player) {
+        return miningInstanceOf(player) != null;
+    }
+
+    /**
+     * 玩家当前所在的矿洞实例 (不在矿洞维度 / 落在缓冲带或 region 外均返回 null)。
+     * 连锁预览要拿它的 regionBox 判目标归属, 故在布尔判定之外单开一个取实例的重载 (regionAt 只比 XZ, 维度判定不可省)。
+     */
+    private static InstanceState miningInstanceOf(ServerPlayer player) {
         Level level = player.level();
         if (!level.dimension().equals(com.miningdim.core.MiningConstants.MINING_LEVEL)) {
-            return false;
+            return null;
         }
-        return MiningServices.instanceManager().regionAt(player.getBlockX(), player.getBlockZ()) != null;
+        return MiningServices.instanceManager().regionAt(player.getBlockX(), player.getBlockZ());
     }
 
     private static void notLearned(ServerPlayer player) {

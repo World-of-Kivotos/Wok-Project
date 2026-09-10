@@ -32,6 +32,8 @@ import net.minecraftforge.items.ItemStackHandler;
 import net.minecraftforge.items.wrapper.RangedWrapper;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -313,6 +315,27 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
         calibration.reset();
         selectedTier = null;
         operatorUUID = null;
+    }
+
+    /**
+     * 方块移除路径的唯一析出口 (C-02)。输入矿石与已产出的护甲板都只存在于本 BE 的 NBT 里, 战利品表只掉方块
+     * 本体, 不经此处清空槽位就等于随 BE 一起蒸发。
+     *
+     * 先 {@link #resetProduction()} 再清槽: 清输入槽会触发 onContentsChanged, 那条分支自己也会 reset 校准,
+     * 顺序反过来虽然结果相同, 但会让"移除时怎么收尾进行中的 QTE"分散在两处; 显式先收尾, 析出只剩一条语义。
+     */
+    public List<ItemStack> dropContents() {
+        resetProduction();
+        List<ItemStack> drops = new ArrayList<>(SLOT_COUNT);
+        for (int slot = 0; slot < SLOT_COUNT; slot++) {
+            ItemStack stack = inventory.getStackInSlot(slot);
+            if (!stack.isEmpty()) {
+                drops.add(stack);
+                inventory.setStackInSlot(slot, ItemStack.EMPTY);
+            }
+        }
+        setChanged();
+        return drops;
     }
 
     /**

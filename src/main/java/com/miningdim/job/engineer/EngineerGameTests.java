@@ -22,13 +22,16 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -1050,6 +1053,60 @@ public final class EngineerGameTests {
             }
         }
         return null;
+    }
+
+    /**
+     * C-02: 生产台被破坏时输入矿石与还没取走的成品板必须掉出来, 而不是随方块实体一起消失。战利品表只掉方块
+     * 本体, 槽里的东西只存在于 BE 的 NBT 里, 没有 onRemove 就无从回收。
+     *
+     * 掉落数一律取本用例内的增量: runGameTestServer 复用 run/world 存档, 上一轮的掉落物跨轮堆在同一片区域。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void productionTableRemovalDropsInventory(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ProductionTableBlockEntity be = newProductionTable(helper);
+        be.setOwner(player.getUUID());
+        BlockPos abs = helper.absolutePos(new BlockPos(0, 1, 0));
+
+        int oreCount = 12;
+        int plateCount = 3;
+        be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_INPUT,
+                new ItemStack(Items.NETHERITE_INGOT, oreCount));
+        be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_OUTPUT,
+                NanoProduction.makePlate(NanoTier.HIGH, plateCount, player.getUUID(), 0));
+
+        Item plateItem = ModEngineerItems.plate(NanoTier.HIGH).get();
+        Item tableItem = ModEngineerItems.tableItem(NanoTier.HIGH).get();
+        AABB area = new AABB(abs).inflate(2.0D);
+        int oreBefore = countDroppedItems(helper, area, Items.NETHERITE_INGOT);
+        int plateBefore = countDroppedItems(helper, area, plateItem);
+        int tableBefore = countDroppedItems(helper, area, tableItem);
+
+        helper.assertTrue(helper.getLevel().destroyBlock(abs, true), "breaking the production table succeeds");
+
+        helper.assertTrue(countDroppedItems(helper, area, Items.NETHERITE_INGOT) - oreBefore == oreCount,
+                "the stocked ore spills out in full, got "
+                        + (countDroppedItems(helper, area, Items.NETHERITE_INGOT) - oreBefore));
+        helper.assertTrue(countDroppedItems(helper, area, plateItem) - plateBefore == plateCount,
+                "the finished plates waiting in the output slot spill out too, got "
+                        + (countDroppedItems(helper, area, plateItem) - plateBefore));
+        helper.assertTrue(countDroppedItems(helper, area, tableItem) - tableBefore == 1,
+                "the table itself still drops exactly once, got "
+                        + (countDroppedItems(helper, area, tableItem) - tableBefore));
+        helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).isEmpty()
+                        && be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_OUTPUT).isEmpty(),
+                "spilled slots are cleared so a re-placed table cannot duplicate them");
+        helper.succeed();
+    }
+
+    private static int countDroppedItems(GameTestHelper helper, AABB area, Item item) {
+        int total = 0;
+        for (ItemEntity entity : helper.getLevel().getEntitiesOfClass(ItemEntity.class, area)) {
+            if (entity.getItem().is(item)) {
+                total += entity.getItem().getCount();
+            }
+        }
+        return total;
     }
 
     /** 在 helper 世界 (0,1,0) 放一个高级生产台 BE 并返回 (机器档 HIGH, 供 dataAccess.machineTier 解析)。 */

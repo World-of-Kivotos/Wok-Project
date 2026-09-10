@@ -2,6 +2,7 @@ package com.miningdim.market;
 
 import com.miningdim.job.tarot.TarotCardItem;
 import com.miningdim.job.tarot.TarotQuality;
+import com.miningdim.job.tarot.pack.TarotPackItem;
 import com.miningdim.webui.server.WebUiErrorCodes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -16,13 +17,22 @@ import net.minecraft.world.item.ItemStack;
  * {@link #judge}**, 不允许任何第二处再写一遍品质判断。只在 tradable 里判而 place 不判, 等于前端灰掉了按钮、
  * 玩家却能用命令行或自造请求挂上去 —— 那时页面显示的规则是假的, 比不做更糟。
  *
- * 塔罗规则 (用户拍板): 塔罗牌只有最低品质 R 可以挂单, 其余 (SR/SSR/UR/闪耀) 一律禁止。产品意图是保留低品质
+ * 规则一 (用户拍板): 塔罗牌只有最低品质 R 可以挂单, 其余 (SR/SSR/UR/闪耀) 一律禁止。产品意图是保留低品质
  * 牌的流通给新手入门渠道, 高品质必须自己合成, 不让合成玩法的价值被倒卖稀释。与既有的 ownerUUID 绑定 (倒卖来的
  * 牌打不出效果) 并存: 绑定管的是"买到手能不能用", 本规则管的是"能不能挂上去"。
  *
- * 成就点商店规则 (Achievement_System_DesignSpec 8.4 经济隔离硬约束): 成就点兑换出的物品一律不能上架。识别的是成就
+ * 规则二 (S9-002/C-03): 已绑定原主的塔罗卡包禁止挂单。卡包与牌不同 —— {@link TarotPackItem#use} 对已有 owner 的
+ * 包只比对 UUID、<b>不</b>重绑, 买家付款拿到的是一个此生打不开的包, 卖家净得成交款, 这是一名玩家让另一名玩家
+ * 损失资产的欺诈通道, 不是"买到手效果打折"。未绑定的包不在此列: 它在首次右键时才把 owner 盖给使用者, 买家拿到
+ * 手真能开, 放行才是对的。判据故意是"有没有 OwnerUUID"而不是"是不是卡包"。
+ *
+ * 为什么规则二不顺手覆盖 R 牌: R 牌同样带 owner 且买家打不出效果, 但"R 牌可交易"是用户已拍板的现行决策, 白名单
+ * 层无权推翻; 所有权迁移契约 (让买家真能用) 属产品决策, 亦不在本层。本轮对 R 牌只补披露 —— 见
+ * {@code WebUiItemDetailJson} 的 {@code tarot.bound} 标签, 让玩家在掏钱前看得见绑定。
+ *
+ * 规则三 (成就点商店规则, Achievement_System_DesignSpec 8.4 经济隔离硬约束): 成就点兑换出的物品一律不能上架。识别的是成就
  * 模块兑换时盖的商品 id 键 {@value #POINT_SHOP_GOODS_TAG} (同时还盖了 OwnerUUID), 而不是泛泛地按 OwnerUUID 拦截 ——
- * R 品质塔罗牌与卡包也带 OwnerUUID, 按它拦会顺手把用户明确放行的 R 牌一起禁掉。市场不引用成就模块 (玩法模块不得反向
+ * R 品质塔罗牌也带 OwnerUUID, 按它拦会顺手把用户明确放行的 R 牌一起禁掉。市场不引用成就模块 (玩法模块不得反向
  * 依赖成就模块), 键名在两边各写一份, 由成就模块的 GameTest 经真实的 market.tradable / market.place 锁住。
  *
  * 依赖代价 (必须记一笔): market 核心交易逻辑从此对 {@link TarotQuality} 枚举产生编译期依赖。将来给塔罗加档位、
@@ -53,6 +63,9 @@ public final class MarketTradeWhitelist {
     /** 成就点商店的商品 id 盖章键 (与成就模块 {@code shop.PointShopGoods.GOODS_TAG} 同名, 见类注释)。 */
     private static final String POINT_SHOP_GOODS_TAG = "PointShopGoods";
 
+    /** 塔罗卡包已绑定原主, 买家开不了, 故被拒 (规则二)。{@link Verdict#rule()} 取值, 前端据此分句。 */
+    public static final String RULE_TAROT_PACK_OWNER_BOUND = "TAROT_PACK_OWNER_BOUND";
+
     /**
      * 一次裁决结果。可交易时 reasonCode/reason/rule 三者均为 null (前端据 tradable 判分支, 不靠字符串判空)。
      *
@@ -74,7 +87,7 @@ public final class MarketTradeWhitelist {
     private static final int MAX_CONTAINER_DEPTH = 1;
 
     /**
-     * 该物品栈能否挂上市场。deny-by-default 只作用于已知受管标的: 非塔罗牌、非成就点商店绑定物 (且容器内也无受管标的)
+     * 该物品栈能否挂上市场。deny-by-default 只作用于已知受管标的: 非塔罗牌、非绑定卡包、非成就点商店绑定物 (且容器内也无受管标的)
      * 一律放行。
      */
     public static Verdict judge(ItemStack stack) {
@@ -108,6 +121,14 @@ public final class MarketTradeWhitelist {
             }
             return new Verdict(false, WebUiErrorCodes.ITEM_NOT_TRADABLE,
                     "只有最低品质(R)的塔罗牌可以在市场挂单, 更高品质请自行合成", RULE_TAROT_QUALITY_ABOVE_R);
+        }
+        if (stack.getItem() instanceof TarotPackItem) {
+            // 判 owner 而不是判"是卡包": 未绑定的包首次右键才绑给使用者, 买家能开, 挡它没有理由。
+            if (TarotPackItem.owner(stack) != null) {
+                return new Verdict(false, WebUiErrorCodes.ITEM_NOT_TRADABLE,
+                        "这个塔罗卡包已经绑定原主, 买家永远打不开, 不能挂单", RULE_TAROT_PACK_OWNER_BOUND);
+            }
+            return ALLOWED;
         }
         if (remainingDepth > 0) {
             Verdict contents = judgeContents(stack, remainingDepth);

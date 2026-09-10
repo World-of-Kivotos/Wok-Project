@@ -11,6 +11,7 @@ import com.miningdim.job.munitions.gunsmith.GunsmithPartItem;
 import com.miningdim.job.munitions.gunsmith.GunsmithPartQuality;
 import com.miningdim.job.munitions.gunsmith.GunsmithPartVariant;
 import com.miningdim.job.tarot.TarotCardItem;
+import com.miningdim.job.tarot.pack.TarotPackItem;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.ItemStack;
 
@@ -47,8 +48,15 @@ public final class WebUiItemDetailJson {
     private static final String KIND_GUN = "gun";
     private static final String KIND_GUNSMITH_PART = "gunsmith_part";
     private static final String KIND_TAROT = "tarot";
+    private static final String KIND_TAROT_PACK = "tarot_pack";
     private static final String KIND_WINE = "wine";
     private static final String KIND_NANO = "nano";
+
+    /**
+     * 绑定原主标签。牌与卡包共用一个码 (两处都是"这东西认原主, 换手即废"), 前端一条文案覆盖两类;
+     * 写成常量是因为它同时是市场挂单被拒时玩家要对上的那句话, 两边散抄字面量迟早分叉。
+     */
+    private static final String TAG_BOUND = "tarot.bound";
 
     /** 降级标签前缀; 后缀是"它本来该是哪一类", 而不是笼统的一句"数据坏了"。 */
     private static final String TAG_UNREADABLE = "data.unreadable:";
@@ -77,7 +85,7 @@ public final class WebUiItemDetailJson {
 
     /**
      * 判大类并顺带填好该类的数值行与标签。判定顺序即此处的分支顺序, 由"最具体的身份优先"决定:
-     * 组装枪的根标签 &gt; 枪匠零件的物品 id &gt; 塔罗物品类型 &gt; 酒章 &gt; 纳米状态。
+     * 组装枪的根标签 &gt; 枪匠零件的物品 id &gt; 塔罗牌物品类型 &gt; 塔罗卡包物品类型 &gt; 酒章 &gt; 纳米状态。
      */
     private static String describe(ItemStack stack, JsonArray attributes, JsonArray tags) {
         CompoundTag tag = stack.getTag();
@@ -107,6 +115,10 @@ public final class WebUiItemDetailJson {
             }
             appendTarot(stack, attributes, tags);
             return KIND_TAROT;
+        }
+        if (stack.getItem() instanceof TarotPackItem pack) {
+            appendTarotPack(stack, pack, tags);
+            return KIND_TAROT_PACK;
         }
         if (WineNbt.isWine(stack)) {
             if (!appendWine(stack, attributes, tags)) {
@@ -205,7 +217,21 @@ public final class WebUiItemDetailJson {
         tags.add(TarotCardItem.upright(stack) ? "tarot.upright" : "tarot.reversed");
         if (TarotCardItem.owner(stack) != null) {
             // 绑定与否影响"这张牌你打不打得出", 是玩家真正要看的一行。
-            tags.add("tarot.bound");
+            tags.add(TAG_BOUND);
+        }
+    }
+
+    /**
+     * 卡包档次与绑定状态 (S9-002/C-03 的披露侧)。无数值行: 出率与货币是配置态, 不属于"这一件东西的数值"。
+     *
+     * 绑定这一行是硬要求而不是锦上添花: 带 OwnerUUID 的包换手后永远开不了 ({@code TarotPackItem.use} 只比对
+     * UUID 不重绑), 市场侧已由 {@code MarketTradeWhitelist} 从源头拒挂, 但丢物/捡物与管理员发放这两条通道本库
+     * 不设限 —— 那里玩家只有这一行能看出手里的包是不是废纸。
+     */
+    private static void appendTarotPack(ItemStack stack, TarotPackItem pack, JsonArray tags) {
+        tags.add("tarotPack.kind:" + pack.kind().id());
+        if (TarotPackItem.owner(stack) != null) {
+            tags.add(TAG_BOUND);
         }
     }
 

@@ -282,8 +282,15 @@ export interface ItemDetailStat {
   unit: 'flat' | 'percent'
 }
 
-/** 物品大类。判定顺序即声明顺序 (gun -> gunsmith_part -> tarot -> wine -> nano -> plain)。 */
-export type ItemDetailKind = 'plain' | 'gun' | 'gunsmith_part' | 'tarot' | 'wine' | 'nano'
+/** 物品大类。判定顺序即声明顺序 (gun -> gunsmith_part -> tarot -> tarot_pack -> wine -> nano -> plain)。 */
+export type ItemDetailKind =
+  | 'plain'
+  | 'gun'
+  | 'gunsmith_part'
+  | 'tarot'
+  | 'tarot_pack'
+  | 'wine'
+  | 'nano'
 
 /**
  * player.itemDetail 回执 (Java 落点: PlayerWebUiActions + WebUiItemDetailJson, 默认 `new Gson()`,
@@ -330,6 +337,7 @@ export interface PlayerItemDetailResult {
    *                 行**任何一行都可能不存在**, 前端必须按缺席处理而不是按 0 渲染。这里的 recoil 是全向后坐,
    *                 verticalRecoil 是该型号额外叠在垂直轴上的部分 (与 gun 的同名键口径不同, 别共用文案)。
    *  tarot        : cardId : flat : TarotCardItem.cardId(stack)。
+   *  tarot_pack   : 空数组 (出率与货币是配置态, 不属于"这一件东西的数值")。
    *  wine         : vintage : flat : WineNbt.readVintage; strength : flat : WineNbt.strength (变质恒 0)。
    *  nano         : shieldCharges/shieldRegenTick/shieldWindowTick : flat : NanoNbt 同名 getter (单位是 tick,
    *                 服务端不折算秒); qualityHits : flat : NanoNbt.qualityHits (仅护甲板有值)。
@@ -344,6 +352,8 @@ export interface PlayerItemDetailResult {
    *                 'part.variant:<variant().id()>' / 'part.quality:<quality().id()>' /
    *                 'part.burstFire' (仅强制三连发的型号; 火力模式是有/无, 没有乘子形态故走标签不走数值行)
    *  tarot        : 'tarot.quality:<quality().id()>' / 'tarot.upright' 或 'tarot.reversed' / 'tarot.bound'
+   *  tarot_pack   : 'tarotPack.kind:<PackKind.id()>' / 'tarot.bound' (与牌共用同一个绑定码: 带 OwnerUUID 的
+   *                 包换手后永远开不了, 市场已从源头拒挂, 其余易手通道靠这一行让玩家看得见)
    *  wine         : 'wine.quality:<readQuality().id()>' / 'wine.spoiled'
    *  nano         : 'nano.effect:<NanoEffect.id()>' (逐个) / 'nano.xpPending'
    *  降级         : 'data.unreadable:gun' / 'data.unreadable:gunsmith_part' / 'data.unreadable:tarot' /

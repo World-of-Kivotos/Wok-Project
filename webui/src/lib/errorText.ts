@@ -130,6 +130,9 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
       if (rule === 'POINT_SHOP_BOUND') {
         return '成就点商店兑换的物品已绑定, 不能在市场挂单'
       }
+      if (rule === 'TAROT_PACK_OWNER_BOUND') {
+        return '这个塔罗卡包已经绑定原主, 买家永远打不开, 不能挂单'
+      }
       // 未知 rule (服务端加了新分支而前端没跟上) 退回不带参那句, 不把机器码顶给玩家看。
       return null
     },

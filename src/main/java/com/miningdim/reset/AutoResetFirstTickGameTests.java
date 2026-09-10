@@ -54,6 +54,7 @@ public final class AutoResetFirstTickGameTests {
     public static void firstTickChecksEveryDifficultyDespiteNeverCheckedSentinel(GameTestHelper helper) {
         ServerLevel miningLevel = requireMiningLevel(helper);
         MinecraftServer server = miningLevel.getServer();
+        AutoResetData data = AutoResetData.get(miningLevel);
 
         Map<Difficulty, AtomicInteger> hoursReads = new EnumMap<>(Difficulty.class);
         for (Difficulty d : Difficulty.values()) {
@@ -61,6 +62,9 @@ public final class AutoResetFirstTickGameTests {
         }
         RecordingResetService resetService = new RecordingResetService();
 
+        // 本用例的 hours=0 让积压分支不可达, 但存档里若还留着 NEVER, 构造函数仍会写一次开服基准。
+        // 一律先存后还, 让"临时状态绝不外泄"这条对两条用例同样成立。
+        Map<Difficulty, Long> savedAnchors = saveAnchors(data);
         IMiningConfig realConfig = MiningServices.config();
         try {
             // 三档一律回 0 小时 = 该难度关闭: 到期判定照跑, 但绝不会真的 arm 出一次重置。
@@ -95,6 +99,7 @@ public final class AutoResetFirstTickGameTests {
                                 + " (CHECK_INTERVAL_TICKS=20), observed " + delta + " extra read(s)");
             }
         } finally {
+            restoreAnchors(data, savedAnchors);
             MiningServices.registerConfig(realConfig);
         }
         helper.succeed();
@@ -112,10 +117,7 @@ public final class AutoResetFirstTickGameTests {
         MinecraftServer server = miningLevel.getServer();
         AutoResetData data = AutoResetData.get(miningLevel);
 
-        Map<Difficulty, Long> savedAnchors = new EnumMap<>(Difficulty.class);
-        for (Difficulty d : Difficulty.values()) {
-            savedAnchors.put(d, data.lastReset(d));
-        }
+        Map<Difficulty, Long> savedAnchors = saveAnchors(data);
         IMiningConfig realConfig = MiningServices.config();
         try {
             MiningServices.registerConfig(fixedHoursConfig(realConfig, 1));
@@ -123,6 +125,10 @@ public final class AutoResetFirstTickGameTests {
             long now = miningLevel.getGameTime();
             // 复刻老档: 调度器停摆期间基准一直停在很久以前的同一点上, 三档积压量完全相同。
             long staleAnchor = now - 10L * TICKS_PER_HOUR;
+            if (staleAnchor == AutoResetData.NEVER) {
+                // gameTime 恰为 719999 时算出的基准会等于 -1 哨兵, 构造函数改走首次开服分支导致伪失败。
+                staleAnchor -= 1L;
+            }
             for (Difficulty d : Difficulty.values()) {
                 data.setLastReset(d, staleAnchor);
             }
@@ -146,9 +152,7 @@ public final class AutoResetFirstTickGameTests {
                 previousDue = due;
             }
         } finally {
-            for (Difficulty d : Difficulty.values()) {
-                data.setLastReset(d, savedAnchors.get(d));
-            }
+            restoreAnchors(data, savedAnchors);
             MiningServices.registerConfig(realConfig);
         }
         helper.succeed();
@@ -204,6 +208,20 @@ public final class AutoResetFirstTickGameTests {
                     }
                     return method.invoke(delegate, args);
                 });
+    }
+
+    private static Map<Difficulty, Long> saveAnchors(AutoResetData data) {
+        Map<Difficulty, Long> saved = new EnumMap<>(Difficulty.class);
+        for (Difficulty d : Difficulty.values()) {
+            saved.put(d, data.lastReset(d));
+        }
+        return saved;
+    }
+
+    private static void restoreAnchors(AutoResetData data, Map<Difficulty, Long> saved) {
+        for (Difficulty d : Difficulty.values()) {
+            data.setLastReset(d, saved.get(d));
+        }
     }
 
     private static Map<Difficulty, Integer> snapshot(Map<Difficulty, AtomicInteger> counters) {

@@ -89,18 +89,19 @@ final class AutoResetScheduler {
         this.data = AutoResetData.get(miningLevel);
 
         long now = miningLevel.getGameTime();
-        // 本次构造中被重新锚定的难度按发放顺序取错峰档位: 三个难度共用同一个 now, 若都锚在同一点上,
-        // 到期时刻只由周期差决定, 极易撞进同一个检查周期 (老档尤其如此, 见下方积压分支)。
+        // 错峰档位只发给本次构造中被重新锚定的积压难度: 它们已经同时过期, 不拆开就会挤进
+        // 同一个检查周期。未积压的难度不占档位, 它们的到期点本就隔着完整周期。
         int staggerSlot = 0;
         for (Difficulty d : Difficulty.values()) {
             timers.put(d, new DifficultyTimer());
             long anchor = data.lastReset(d);
             if (anchor == AutoResetData.NEVER) {
                 // 首次开服 (lastReset 从未记录): 以开服当下为基准, 避免开服瞬间立刻判到期触发一轮刷新。
-                // 档位偏移把三个难度的相位错开, 使它们的首个到期点天然分离 (档位 0 无需额外偏移:
-                // 它本来就还有整整一个周期的余量)。
-                data.setLastReset(d, now + staggerSlot * ANCHOR_STAGGER_TICKS);
-                staggerSlot++;
+                // 此处不加错峰相位: lastReset 的语义是"上次自动重置完成的游戏时间", 还经
+                // MiningWebUiActions 以 lastResetGameTime 原样对外发布, 写入未来时刻等于对外报出
+                // 一次尚未发生的重置; 而首启三档的首个到期点本就由各自的 autoResetHours 拉开,
+                // 没有积压那种"已同时过期"的碰撞需要拆。
+                data.setLastReset(d, now);
                 continue;
             }
             long intervalTicks = MiningServices.config().autoResetHours(d) * TICKS_PER_HOUR;

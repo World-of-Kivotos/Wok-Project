@@ -42,6 +42,16 @@ final class AutoResetScheduler {
     private static final long TICKS_PER_HOUR = 3600L * 20L;
     /** 1 秒的 tick 数。 */
     private static final long TICKS_PER_SECOND = 20L;
+    /**
+     * "从未执行过检查"的哨兵。任何合法 gameTime 都 &gt;= 0, 故 Long.MIN_VALUE 与真实时间不会撞值;
+     * 但它<b>只能先判等、不能参与减法</b>, 见 {@link #checkIntervalElapsed}。
+     */
+    private static final long NEVER_CHECKED = Long.MIN_VALUE;
+    /**
+     * 基准重锚的错峰间隔 (tick, 5 分钟)。同一构造周期内被重新锚定的多个难度按此间隔依次到期,
+     * 而不是挤在同一个检查周期里同时撤离玩家并同时发起三次 NEW_SEED 重置。
+     */
+    private static final long ANCHOR_STAGGER_TICKS = 5L * 60L * 20L;
 
     /** 单难度自动重置阶段。 */
     private enum Phase {
@@ -69,8 +79,8 @@ final class AutoResetScheduler {
 
     private final Map<Difficulty, DifficultyTimer> timers = new EnumMap<>(Difficulty.class);
 
-    /** 上次执行检查的游戏时间, 用于按 CHECK_INTERVAL_TICKS 降频。 */
-    private long lastCheckTick = Long.MIN_VALUE;
+    /** 上次执行检查的游戏时间, 用于按 CHECK_INTERVAL_TICKS 降频; 未检查过时为 {@link #NEVER_CHECKED}。 */
+    private long lastCheckTick = NEVER_CHECKED;
 
     AutoResetScheduler(MinecraftServer server, ServerLevel miningLevel, IResetService resetService) {
         this.server = server;
@@ -79,11 +89,29 @@ final class AutoResetScheduler {
         this.data = AutoResetData.get(miningLevel);
 
         long now = miningLevel.getGameTime();
+        // 本次构造中被重新锚定的难度按发放顺序取错峰档位: 三个难度共用同一个 now, 若都锚在同一点上,
+        // 到期时刻只由周期差决定, 极易撞进同一个检查周期 (老档尤其如此, 见下方积压分支)。
+        int staggerSlot = 0;
         for (Difficulty d : Difficulty.values()) {
             timers.put(d, new DifficultyTimer());
-            // 首次开服 (lastReset 从未记录): 以开服当下为基准, 避免开服瞬间立刻判到期触发一轮刷新。
-            if (data.lastReset(d) == AutoResetData.NEVER) {
-                data.setLastReset(d, now);
+            long anchor = data.lastReset(d);
+            if (anchor == AutoResetData.NEVER) {
+                // 首次开服 (lastReset 从未记录): 以开服当下为基准, 避免开服瞬间立刻判到期触发一轮刷新。
+                // 档位偏移把三个难度的相位错开, 使它们的首个到期点天然分离 (档位 0 无需额外偏移:
+                // 它本来就还有整整一个周期的余量)。
+                data.setLastReset(d, now + staggerSlot * ANCHOR_STAGGER_TICKS);
+                staggerSlot++;
+                continue;
+            }
+            long intervalTicks = MiningServices.config().autoResetHours(d) * TICKS_PER_HOUR;
+            if (intervalTicks > 0 && now - anchor >= intervalTicks) {
+                // 积压重锚: 基准已经陈旧到超过一个周期 (调度器长期未推进过的老档、或该难度被关闭很久后
+                // 重新开启)。若原样保留, 开服后第一个检查周期里三个难度会一起判到期, 三个区同时撤人、
+                // 同时发起 NEW_SEED 重置。这里把基准折叠回"刚好差一个周期", 再按档位推迟 1..n 个错峰间隔:
+                // 既不吞掉这次已经欠下的刷新 (仍会在几分钟内补上), 又保证三个难度依次到期。
+                // 档位从 1 起算而不是 0: 积压项本就已经过期, 必须留出至少一个错峰间隔的开服缓冲。
+                data.setLastReset(d, now - intervalTicks + (staggerSlot + 1L) * ANCHOR_STAGGER_TICKS);
+                staggerSlot++;
             }
         }
     }
@@ -91,13 +119,25 @@ final class AutoResetScheduler {
     /** 每服务端 tick 调用 (END 阶段)。按秒降频检查到期与推进倒计时。 */
     void tick() {
         long now = miningLevel.getGameTime();
-        if (now - lastCheckTick < CHECK_INTERVAL_TICKS) {
+        if (!checkIntervalElapsed(lastCheckTick, now)) {
             return;
         }
         lastCheckTick = now;
         for (Difficulty d : Difficulty.values()) {
             tickDifficulty(d, now);
         }
+    }
+
+    /**
+     * 降频放行判据: {@link #NEVER_CHECKED} 表示"从未检查过", 先判等直接放行, 之后才比较经过时间。
+     * 【关键】严禁写成不带哨兵判的 {@code now - lastCheck >= CHECK_INTERVAL_TICKS}: lastCheck 为
+     * Long.MIN_VALUE 时, {@code now - Long.MIN_VALUE} 对任何现实非负 gameTime 都按补码回绕成大负数,
+     * 恒 &lt; 周期 -&gt; 首次检查永不放行 -&gt; lastCheckTick 永停哨兵 -&gt; 三个难度的到期判定、预警倒计时、
+     * 自动撤离与刷新整体静默失效, 且每次开服重新构造后回到同一哨兵, 无任何自愈路径。
+     * 同形写法与同形修法见 {@code trap/DynamicTrapEngine.cooldownAllows}。
+     */
+    private static boolean checkIntervalElapsed(long lastCheck, long now) {
+        return lastCheck == NEVER_CHECKED || now - lastCheck >= CHECK_INTERVAL_TICKS;
     }
 
     private void tickDifficulty(Difficulty difficulty, long now) {

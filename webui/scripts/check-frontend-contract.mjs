@@ -697,6 +697,74 @@ runCheck(
 )
 
 // ============================================================
+// 13. [C-85] 开箱结果未知时必须留住 openingId, 只有服务端明确裁定才清
+// ============================================================
+//
+// 这条守卫钉的是一个**没有任何编译器能发现**的方向错误: 关屏 -5 / 超时 -2 / 看门狗 -102 这三种失败
+// 都不带业务信封, 而"没有业务信封"曾被当成"服务端没受理, 可以换新流水号"。真相相反 —— 请求早已发到
+// 服务端且可能已经落账, 换新流水号的下一次点击就是第二笔收费 + 第二件资产。
+// 判据是可执行的: 把 classifyOpenOutcome 的兜底改回 abandoned, 或把 catch 的判据改回布尔取反, 本条必挂。
+
+runCheck(
+  'C85-case-unknown-outcome-keeps-opening-id',
+  'CasePage.tsx: 无业务裁定的 case.open 失败裁为 unknown 并留住 openingId, 只有 abandoned 才清',
+  () => {
+    const caseText = requireFile('pages/CasePage.tsx')
+
+    const classifyBody = extractFunctionBody(caseText, 'classifyOpenOutcome')
+    assert.ok(
+      classifyBody,
+      'CasePage.tsx 里找不到 function classifyOpenOutcome (裁定被改名或内联了? 请同步本守卫, 不要放宽断言)',
+    )
+    // 兜底必须落在 unknown 一侧: 函数体最后一条 return 就是它。
+    assert.match(
+      classifyBody,
+      /return 'unknown'\s*\n\s*}$/,
+      "classifyOpenOutcome 的兜底 return 必须是 'unknown' (C-85: 没有业务信封 != 服务端没落账)",
+    )
+    // charged / abandoned 只能由业务信封裁出, 故这两个字面量都必须与 error.business 出现在同一条语句里。
+    const verdictLine = /error\.business\.retrySameOpeningId \? 'charged' : 'abandoned'/
+    assert.match(
+      classifyBody,
+      verdictLine,
+      "classifyOpenOutcome 里 'charged'/'abandoned' 必须直接由 error.business.retrySameOpeningId 裁出 (C-85)",
+    )
+    assert.equal(
+      findOccurrences(classifyBody, "'unknown'").length,
+      1,
+      "classifyOpenOutcome 里 'unknown' 只应出现在兜底那一处 (C-85: 多一处即说明兜底被分支化了)",
+    )
+
+    // 旧判据 (view.retrySameOpeningId) 不得回潮: 去注释后全文只剩 classifyOpenOutcome 里读业务字段那一处。
+    const retryFieldHits = findOccurrences(caseText, 'retrySameOpeningId')
+    assert.deepEqual(
+      retryFieldHits.length,
+      1,
+      `CasePage.tsx 里 retrySameOpeningId 应只在 classifyOpenOutcome 内出现 1 次, 实得 ${String(
+        retryFieldHits.length,
+      )} 处 (行 ${retryFieldHits.join(', ')}) —— 多出来的那处多半是把布尔判据又接回了失败分支 (C-85)`,
+    )
+
+    // 失败分支清流水号必须以 abandoned 为唯一判据。
+    assert.match(
+      caseText,
+      /view\.openOutcome === 'abandoned'\s*\)\s*\{\s*setRetryOpeningId\(null\)/,
+      "case.open 的 catch 必须只在 view.openOutcome === 'abandoned' 时 setRetryOpeningId(null) (C-85)",
+    )
+    // 全文只允许两处清空: 开箱成功一处、abandoned 一处。多出来的第三处就是新开的漏洞。
+    const clearHits = findOccurrences(caseText, 'setRetryOpeningId(null)')
+    assert.deepEqual(
+      clearHits.length,
+      2,
+      `setRetryOpeningId(null) 应恰好 2 处 (成功后 1 处 + abandoned 1 处), 实得 ${String(
+        clearHits.length,
+      )} 处 (行 ${clearHits.join(', ')}) (C-85)`,
+    )
+    return `classifyOpenOutcome 兜底为 unknown; setRetryOpeningId(null) 恰好落在行 ${clearHits.join(', ')}`
+  },
+)
+
+// ============================================================
 // 汇总输出
 // ============================================================
 

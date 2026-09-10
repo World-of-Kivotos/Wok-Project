@@ -14,6 +14,7 @@ import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 import java.util.ArrayList;
@@ -54,17 +55,24 @@ public final class StackDeath {
 
     /**
      * 击杀堆叠实体的倍增结算 (FR-2 主入口)。仅对带堆叠标记且 N>1 的可堆叠 LivingEntity 生效; 普通实体 (N==1) 直接
-     * 放行走原版。事件不取消 —— 原版死亡链负责掉那 "1 份" 与移除实体; 本 handler 视 death_mode 补差额。
+     * 放行走原版。INSTANT_ALL 下事件不取消 —— 原版死亡链负责掉那 "1 份" 与移除实体, 本 handler 补差额。
+     *
+     * 优先级 LOWEST 的理由 (C-05 修复的配套): ONE_PER_KILL 会 {@code setCanceled(true)} 撤销原版移除, 而
+     * {@code LivingDeathEvent} 是可取消事件, 默认 {@code receiveCanceled=false} 的监听器一旦排在本方法之后就
+     * 永远收不到这次击杀。任务系统的击杀投递 ({@code quest/QuestEventHooks.onLivingDeath}) 正是这样一个默认
+     * 优先级监听器, 且 {@code MiningDim} 的子系统装配顺序把 stacking 排在 quest 之前 —— 若本方法留在默认优先级,
+     * ONE_PER_KILL 下每一次剥离击杀都会把任务计数吞掉。跑在最后即可让全部常规优先级监听器先按 "确实死了一只"
+     * 各记各的一次, 本方法只负责最后撤销原版的实体移除。
      */
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingDeath(LivingDeathEvent event) {
         LivingEntity entity = event.getEntity();
         if (!(entity.level() instanceof ServerLevel level)) {
             return;
         }
-        // 命名/驯服/Boss/blacklist 不参与堆叠, 其死亡也不倍增 (与合并侧排除一致; canStack 在 isAlive 上判定,
-        // 死亡事件中实体仍 isAlive=true, 故此处判定有效)。
-        if (!StackMerge.canStack(entity)) {
+        // 命名/驯服/Boss/blacklist 不参与堆叠, 其死亡也不倍增 (与合并侧排除一致)。这里必须用 canSettleOnDeath
+        // 而非 canStack: 真实致死时生命已归零, canStack 的存活闸会把每一次真实击杀全部挡在门外 (C-05)。
+        if (!StackMerge.canSettleOnDeath(entity)) {
             return;
         }
         int stackSize = StackData.getStackSize(entity);

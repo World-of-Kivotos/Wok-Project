@@ -16,7 +16,10 @@ import net.minecraft.world.entity.animal.Sheep;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.Items;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -327,8 +330,9 @@ public final class StackingInteractionGameTests {
     }
 
     // ============================================================
-    // findings 1/3/5 (三独立复核者共同指出的回归): 被拴住的堆叠死亡时仍必须走满 FR-2 倍增结算 —— isLeashed 只应
-    // 挡合并候选 (canMerge), 绝不能挡结算准入 (canStack), 否则整堆战利品被静默丢弃
+    // findings 1/3/5 (三独立复核者共同指出的回归) + C-05: 被拴住的堆叠死亡时仍必须走满 FR-2 倍增结算 —— isLeashed
+    // 只应挡合并候选 (canMerge), 绝不能挡结算准入; 且结算准入必须是不含存活闸的 canSettleOnDeath, 否则真实致死
+    // (生命已归零) 会把整堆战利品静默丢弃
     // ============================================================
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
@@ -336,42 +340,143 @@ public final class StackingInteractionGameTests {
         StackingConfig.ensureLoadedForTest();
         ServerLevel level = helper.getLevel();
         BlockPos origin = new BlockPos(1, 2, 1);
-        ServerPlayer leashHolder = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer killer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
 
         StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
         StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        // 死亡事件抵达时的现场快照 (探针里不能调 helper.assert*: GameTest 断言异常会从事件总线里冒出去, 现场
+        // 读数改由数组带回, 断言留到 hurt() 返回之后)。
+        boolean[] deathFired = {false};
+        boolean[] aliveAtDeath = {true};
+        boolean[] canStackAtDeath = {true};
+        boolean[] canSettleAtDeath = {false};
+        Object deathProbe = null;
         try {
             Cow cow = helper.spawn(EntityType.COW, origin);
             StackData.setStackSize(cow, 5);
+            StackMerge.applyLabel(cow);
 
             // 模拟 interaction.leashMode=WHOLE_STACK 下原版把整堆拴住 (StackSplit.handleLead 对该模式 return
             // false, 放行原版 Mob.mobInteract 执行的正是 setLeashedTo 这一步)。
-            cow.setLeashedTo(leashHolder, true);
+            cow.setLeashedTo(killer, true);
             helper.assertTrue(cow.isLeashed(), "cow is leashed, simulating a WHOLE_STACK lead interaction");
 
-            // 核心断言: canStack (结算侧判据) 对被拴住的堆叠仍为 true; 只有 canMerge (合并候选判据) 才因
-            // isLeashed 排除。若 isLeashed 仍混在 canStack 里, 下面的 onLivingDeath 会在准入判据处直接 return,
-            // 补掉落全部为 0。
+            // 活体侧判据: canStack (被动产出/拆分侧) 对被拴住的堆叠仍为 true; 只有 canMerge (合并候选判据) 才因
+            // isLeashed 排除。
             helper.assertTrue(StackMerge.canStack(cow),
-                    "leashed 5-strong stack remains a legitimate stack member for settlement (canStack)");
+                    "leashed 5-strong stack remains a legitimate stack member while alive (canStack)");
             helper.assertTrue(!StackMerge.canMerge(cow),
                     "leashed stack is excluded from merge candidacy (canMerge)");
 
+            deathProbe = new Object() {
+                @SubscribeEvent(priority = EventPriority.HIGHEST)
+                public void onDeathProbe(LivingDeathEvent event) {
+                    if (event.getEntity() != cow) {
+                        return;
+                    }
+                    deathFired[0] = true;
+                    aliveAtDeath[0] = cow.isAlive();
+                    canStackAtDeath[0] = StackMerge.canStack(cow);
+                    canSettleAtDeath[0] = StackMerge.canSettleOnDeath(cow);
+                }
+            };
+            MinecraftForge.EVENT_BUS.register(deathProbe);
+
             int beefBefore = countItemsOfType(helper, Items.BEEF, origin);
 
-            // 直接构造并驱动 onLivingDeath (与 StackDeath 类文档一致的 "纯核心/handler 分离" 测试方式)。
-            // source 用 generic (非玩家击杀): 只验证补掉落是否发生, 不涉及经验 (FR-2.6 环境致死不掉经验, 与本例
-            // 的断言目标无关)。
-            LivingDeathEvent event = new LivingDeathEvent(cow, level.damageSources().generic());
-            new StackDeath().onLivingDeath(event);
+            // 真实致死路径 (C-05 的判据): mock 玩家一击打空生命, 由原版 LivingEntity.hurt -> die() ->
+            // ForgeHooks.onLivingDeath 派发事件。旧用例在满血牛上手工 new LivingDeathEvent, 恰好绕过了 "事件
+            // 抵达时生命已归零" 这一唯一会触发缺陷的前置条件, 是与缺陷同源的假绿。
+            cow.invulnerableTime = 0;
+            cow.hurt(level.damageSources().playerAttack(killer), 1000.0F);
 
             int beefAfter = countItemsOfType(helper, Items.BEEF, origin);
-            helper.assertTrue(beefAfter > beefBefore,
-                    "leashed stack death still rolls extra drops for the other 4 virtual individuals (beef before="
-                            + beefBefore + ", after=" + beefAfter + "); a regression (isLeashed folded back into "
-                            + "canStack) would leave this count unchanged because onLivingDeath returns before "
-                            + "rollStackedLoot ever runs");
+
+            helper.assertTrue(deathFired[0], "the mock player's lethal hit fires a real vanilla LivingDeathEvent");
+            // C-05 的现场取证: 事件抵达时 isAlive 恒 false, 故含存活闸的 canStack 恒拒绝, 只有 canSettleOnDeath 放行。
+            helper.assertFalse(aliveAtDeath[0],
+                    "health is already zero when LivingDeathEvent arrives (vanilla drains HP before calling die)");
+            helper.assertFalse(canStackAtDeath[0],
+                    "canStack (alive-gated) rejects the stack at death time; wiring it into StackDeath is exactly C-05");
+            helper.assertTrue(canSettleAtDeath[0],
+                    "canSettleOnDeath still admits the stack at death time (same exclusions, no alive gate)");
+
+            // 5 只堆叠 = 原版那 1 份 + 本 handler 补的 4 份, 共 5 次独立 roll, 每次生牛肉 1~3 -> 总数必落 [5,15]。
+            // 退回 canStack 作准入则只剩原版 1 份 (<=3), 下界 5 立刻挂。
+            int beefDelta = beefAfter - beefBefore;
+            helper.assertTrue(beefDelta >= 5 && beefDelta <= 15,
+                    "leashed 5-strong stack settles all 5 individuals on a real kill: beef delta in [5,15], got "
+                            + beefDelta);
         } finally {
+            if (deathProbe != null) {
+                MinecraftForge.EVENT_BUS.unregister(deathProbe);
+            }
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // C-05 配套: ONE_PER_KILL 的 setCanceled(true) 修复后才真正执行 —— 必须只剥离 1 只并让堆叠存活, 且不得把
+    // 下游常规优先级监听器 (任务系统的击杀投递就在这一档) 的这一次击杀吞掉或重复投递
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void onePerKillPeelsOneAndKeepsDownstreamKillDelivery(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = new BlockPos(1, 2, 1);
+        ServerPlayer killer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.ONE_PER_KILL);
+        int[] downstreamDeliveries = {0};
+        Object questLikeProbe = null;
+        try {
+            Cow cow = helper.spawn(EntityType.COW, origin);
+            StackData.setStackSize(cow, 3);
+            StackMerge.applyLabel(cow);
+
+            // 与 quest/QuestEventHooks.onLivingDeath 同一档的探针: 默认优先级 + 默认 receiveCanceled=false,
+            // 且注册时机比它更晚 (MiningDim 装配里 StackingSystem 排在 QuestSystem 之前, 同优先级按注册先后
+            // 派发), 故本探针收得到就意味着任务钩子也收得到。StackDeath 若留在默认优先级, 它会先取消事件,
+            // 本计数恒为 0。
+            questLikeProbe = new Object() {
+                @SubscribeEvent
+                public void onKillProbe(LivingDeathEvent event) {
+                    if (event.getEntity() == cow) {
+                        downstreamDeliveries[0]++;
+                    }
+                }
+            };
+            MinecraftForge.EVENT_BUS.register(questLikeProbe);
+
+            int beefBefore = countItemsOfType(helper, Items.BEEF, origin);
+            cow.invulnerableTime = 0;
+            cow.hurt(level.damageSources().playerAttack(killer), 1000.0F);
+            int beefAfter = countItemsOfType(helper, Items.BEEF, origin);
+
+            // (a) 剥离语义: 堆叠实体存活 (原版移除被 setCanceled 撤销), 堆叠数 3 -> 2, 标签同步刷新。
+            helper.assertTrue(cow.isAlive(), "ONE_PER_KILL keeps the surviving stack alive (vanilla removal undone)");
+            helper.assertTrue(StackData.getStackSize(cow) == 2,
+                    "one individual peeled off: stack size 3 -> 2, got " + StackData.getStackSize(cow));
+            helper.assertTrue(cow.getCustomName() != null && cow.getCustomName().getString().contains("x2"),
+                    "surviving stack label refreshed to x2, got "
+                            + (cow.getCustomName() == null ? "<null>" : cow.getCustomName().getString()));
+
+            // (b) 恰好结算 1 只的战利品 (取消事件后原版那份不再掉, 由本 handler 自行补上唯一一份)。
+            int beefDelta = beefAfter - beefBefore;
+            helper.assertTrue(beefDelta >= 1 && beefDelta <= 3,
+                    "exactly one individual's loot is rolled on a peel kill: beef delta in [1,3], got " + beefDelta);
+
+            // (c) 下游常规优先级监听器不丢不重: 恰一次。StackDeath 跑在 LOWEST 才能保证这一点。
+            helper.assertTrue(downstreamDeliveries[0] == 1,
+                    "a normal-priority, non-receiveCanceled listener (the quest kill hook tier) still gets this "
+                            + "kill exactly once, got " + downstreamDeliveries[0]);
+        } finally {
+            if (questLikeProbe != null) {
+                MinecraftForge.EVENT_BUS.unregister(questLikeProbe);
+            }
             StackingConfig.DROPS_DEATH_MODE.set(prevMode);
         }
         helper.succeed();

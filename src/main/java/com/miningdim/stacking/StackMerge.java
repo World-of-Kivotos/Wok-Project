@@ -28,13 +28,15 @@ import java.util.Set;
  *    二次过滤 (FR-1.1 / C-4)。旧版曾是黑名单式 (唯一类型闸 instanceof LivingEntity, 靠排除项收口), 致玩家被
  *    discard 成幽灵号 (F004)、村民/盔甲架/铁傀儡的装备与交易表被永久销毁 (F005)、矿洞刷怪 (F002) 与自研精英怪
  *    (F018/F037) 全部被误并 —— 白名单准入从根上堵死这类误伤, 而非依赖排除项覆盖穷举。
- *  - 候选准入 vs 结算合法性 ({@link #canMerge} vs {@link #canStack}, 三独立复核者共同指出的回归修复): canStack 只
- *    回答 "这是否仍是本系统认可的合法堆叠个体", 被 {@link StackDeath}/{@link StackPassive}/{@link StackBreed}/
- *    {@link StackSplit} 四个结算 handler 共用作准入判据; canMerge 额外叠加两条【仅合并期】瞬时态闸 (被拴住 /
- *    拆分保护期未到)。这两道闸严禁混进 canStack —— 被拴住或保护期内的堆叠只是 "暂时不该被吸收进别的堆叠",
- *    不代表 "不再是合法堆叠"; 若混进 canStack, 一个被拴住的 N 只堆叠死亡时 {@code StackDeath.onLivingDeath} 会在
- *    准入判据处直接 return, 只掉原版那 1 份, 其余 N-1 只的战利品/经验凭空消失, 且同一状态下也无法剪毛/挤奶/
- *    繁殖/拆分自救。只有 {@link #mergeCandidates} (合并候选筛选) 才应使用 canMerge。
+ *  - 候选准入 vs 结算合法性 ({@link #canMerge} vs {@link #canStack} vs {@link #canSettleOnDeath}): 三者共用同一组
+ *    排除项 (白名单/精英怪/命名/驯服/Boss/装备/blacklist), 只在附加闸上分层。{@link #canSettleOnDeath} 是最裸的
+ *    一层 —— 只回答 "这是否仍是本系统认可的合法堆叠个体", 供 {@link StackDeath} 使用, 因为真实致死时生命已归零
+ *    (C-05); {@link #canStack} 再叠存活闸, 供 {@link StackPassive}/{@link StackBreed}/{@link StackSplit} 三个活体
+ *    结算 handler 使用; canMerge 又额外叠加两条【仅合并期】瞬时态闸 (被拴住 / 拆分保护期未到)。后两道闸严禁混进
+ *    canStack —— 被拴住或保护期内的堆叠只是 "暂时不该被吸收进别的堆叠", 不代表 "不再是合法堆叠"; 若混进 canStack,
+ *    一个被拴住的 N 只堆叠死亡时 {@code StackDeath.onLivingDeath} 会在准入判据处直接 return, 只掉原版那 1 份,
+ *    其余 N-1 只的战利品/经验凭空消失, 且同一状态下也无法剪毛/挤奶/繁殖/拆分自救。只有 {@link #mergeCandidates}
+ *    (合并候选筛选) 才应使用 canMerge。
  *  - 配对 ({@link #mergeCandidates}): 按 {@link StackMatchKey} 分组 (同 type+年龄+变体), 组内按半径就近合并,
  *    数量求和封顶 max_stack_size, 超出另起新堆叠 (FR-1.3)。
  *  - 属性保留 (FR-1.6): 合并保留 "幸存实体" 本体不动 —— 其自定义最大生命/移速/装备/药水效果天然不丢; 被并实体仅
@@ -65,37 +67,54 @@ public final class StackMerge {
     }
 
     /**
-     * 该实体是否仍是本系统认可的合法堆叠个体 (FR-1.1 / C-4 排除)。白名单 ({@link #isStackableType}) 是第一道闸且在
-     * isAlive 之前 —— 本方法被 {@link StackDeath} 对【每一次 LivingDeathEvent】调用 (F094 性能修复点), 白名单前置
-     * 可让绝大多数 (非四种白名单动物的) LivingEntity 在触碰 {@link Entity#getPersistentData()} 之前就短路返回,
-     * 不必逐个跑 isAlive/isChampion 等后续判定。
+     * 该实体是否仍是本系统认可的合法堆叠个体 (FR-1.1 / C-4 排除) 且【当下存活】。等价于
+     * {@link #canSettleOnDeath} 再叠一道存活闸, 供 {@link StackPassive}/{@link StackBreed}/{@link StackSplit}
+     * 三个活体结算 handler 与 {@link #canMerge} 使用 —— 剪毛/挤奶/繁殖/拆分/合并都只对活着的堆叠成立。
      *
-     * 本方法是 {@link StackDeath}/{@link StackPassive}/{@link StackBreed}/{@link StackSplit} 四个结算 handler 的
-     * 共用准入判据, 严禁在此叠加任何 "合并期专用" 的瞬时态闸 (isLeashed / NoMergeUntil 见 {@link #canMerge})——
-     * 那类闸只回答 "现在能不能被吸收进别的堆叠", 与 "这还算不算一个合法堆叠" 是两个问题 (findings 1/3/5 回归修复)。
+     * 死亡结算 ({@link StackDeath}) 严禁用本方法作准入: 真实致死时生命已归零, 存活闸恒把整堆挡在门外 (C-05),
+     * 该路径必须走 {@link #canSettleOnDeath}。
+     *
+     * 严禁在此叠加任何 "合并期专用" 的瞬时态闸 (isLeashed / NoMergeUntil 见 {@link #canMerge})—— 那类闸只回答
+     * "现在能不能被吸收进别的堆叠", 与 "这还算不算一个合法堆叠" 是两个问题 (findings 1/3/5 回归修复)。
+     */
+    public static boolean canStack(Entity entity) {
+        if (!canSettleOnDeath(entity)) {
+            return false;
+        }
+        return entity.isAlive();
+    }
+
+    /**
+     * 死亡结算侧的准入判据 (C-05 修复): 与 {@link #canStack} 共用全部排除项, 但【不含存活判定】。
+     *
+     * 为什么必须去掉存活闸: 原版 {@code LivingEntity.hurt} 先在 {@code actuallyHurt} 里把生命扣到 0, 再在方法
+     * 尾部调 {@code die()}, 而 {@code die()} 首行才派发 {@code LivingDeathEvent}; {@code isAlive()} 的定义是
+     * {@code !isRemoved() && getHealth() > 0}。故死亡事件抵达 handler 时生命恒为 0, 存活闸对每一次真实击杀恒
+     * 返回 false —— 若死亡结算复用 canStack, 整堆 N-1 个虚拟个体的战利品与经验会被静默吞掉, ONE_PER_KILL 的
+     * "每次只剥离 1 个" 语义也永不执行 (首杀直接随原版移除整堆)。
+     *
+     * 白名单 ({@link #isStackableType}) 仍是第一道闸 (F094 性能修复点): 本方法被 {@link StackDeath} 对【每一次
+     * LivingDeathEvent】调用, 白名单前置可让绝大多数非白名单 LivingEntity 在触碰
+     * {@link Entity#getPersistentData()} 之前就短路返回。
      *
      * 判定顺序:
      *  1) 类型不在白名单 -> false (决策 D1 主判据)。
-     *  2) 未存活 -> false。
-     *  3) 自研精英怪 ({@link MiningChampions#isChampion}) -> false: 纵深防御 (F018/F037)。理论上精英怪不落在
+     *  2) 自研精英怪 ({@link MiningChampions#isChampion}) -> false: 纵深防御 (F018/F037)。理论上精英怪不落在
      *     四种白名单类型内, 本条闸恒不命中; 但精英怪化是运行期 capability 叠加而非类型变化, 显式判定防止未来
      *     白名单类型扩展时才第一次触发这条本该早就挡住的风险。
-     *  4) 命名 (exclusions.named + hasCustomName + !{@link #isSelfAppliedLabel}): 玩家用命名牌命名的实体, 不并入
+     *  3) 命名 (exclusions.named + hasCustomName + !{@link #isSelfAppliedLabel}): 玩家用命名牌命名的实体, 不并入
      *     也不被覆盖名。
-     *  5) 驯服 (exclusions.tamed): TamableAnimal.isTame 或 AbstractHorse.isTamed。
-     *  6) Boss (exclusions.boss): !canChangeDimensions 的实体即 Boss/特殊 (末影龙/凋灵在原版均 canChangeDimensions=false)。
-     *  7) 已装备特殊道具 ({@link #isEquipped}): 目前仅猪的鞍 (findings 9)。
-     *  8) blacklist: entity id 在配置黑名单内 (二次过滤用途, 不是准入判据 —— 严禁靠此项收窄白名单已排除的风险)。
+     *  4) 驯服 (exclusions.tamed): TamableAnimal.isTame 或 AbstractHorse.isTamed。
+     *  5) Boss (exclusions.boss): !canChangeDimensions 的实体即 Boss/特殊 (末影龙/凋灵在原版均 canChangeDimensions=false)。
+     *  6) 已装备特殊道具 ({@link #isEquipped}): 目前仅猪的鞍 (findings 9)。
+     *  7) blacklist: entity id 在配置黑名单内 (二次过滤用途, 不是准入判据 —— 严禁靠此项收窄白名单已排除的风险)。
      */
-    public static boolean canStack(Entity entity) {
+    public static boolean canSettleOnDeath(Entity entity) {
         // 只堆 LivingEntity (物品/弹射物/载具不在本规格范围)。
         if (!(entity instanceof LivingEntity)) {
             return false;
         }
         if (!isStackableType(entity)) {
-            return false;
-        }
-        if (!entity.isAlive()) {
             return false;
         }
         if (MiningChampions.isChampion((LivingEntity) entity)) {

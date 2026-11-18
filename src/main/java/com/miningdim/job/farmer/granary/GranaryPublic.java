@@ -167,16 +167,26 @@ public final class GranaryPublic {
         for (int i = 0; i < tag.size(); i++) {
             CompoundTag row = tag.getCompound(i);
             if (!row.hasUUID(GranaryConstants.KEY_PLAYER)) {
-                continue;
+                throw new IllegalArgumentException("Missing player in granary public usage row " + i
+                        + ", day=" + row.get(GranaryConstants.KEY_DAY));
             }
             UUID player = row.getUUID(GranaryConstants.KEY_PLAYER);
+            if (!row.contains(GranaryConstants.KEY_DAY, Tag.TAG_LONG)
+                    || !row.contains(GranaryConstants.KEY_STORED, Tag.TAG_INT)
+                    || !row.contains(GranaryConstants.KEY_TAKEN, Tag.TAG_INT)) {
+                throw new IllegalArgumentException("Incomplete granary public usage for " + player
+                        + ", day=" + row.get(GranaryConstants.KEY_DAY));
+            }
             long day = row.getLong(GranaryConstants.KEY_DAY);
+            int stored = row.getInt(GranaryConstants.KEY_STORED);
+            int taken = row.getInt(GranaryConstants.KEY_TAKEN);
+            if (stored < 0 || taken < 0) {
+                throw new IllegalArgumentException("Negative granary public usage for " + player + ", day=" + day);
+            }
             if (containsPlayer(usage, player, day)) {
                 continue;
             }
-            usage.add(new Usage(player, day,
-                    Math.max(0, row.getInt(GranaryConstants.KEY_STORED)),
-                    Math.max(0, row.getInt(GranaryConstants.KEY_TAKEN))));
+            usage.add(new Usage(player, day, stored, taken));
         }
         return usage;
     }

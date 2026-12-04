@@ -696,7 +696,7 @@ public final class MarketBridgeGameTests {
             helper.assertTrue(EconomyServices.economyService().creditBalance(seller) == balanceBefore,
                     "listFee=0 时余额不得变化");
             helper.assertTrue(seller.getInventory().getItem(0).isEmpty(), "泥土应已从背包转入托管");
-            ListingRow row = dao.findListing(placed.listingId());
+            com.miningdim.market.store.ListingRow row = dao.findListing(placed.listingId());
             helper.assertTrue(row != null && "ACTIVE".equals(row.status()),
                     "挂单状态应为 ACTIVE, 实得 " + (row == null ? "null" : row.status()));
         } finally {

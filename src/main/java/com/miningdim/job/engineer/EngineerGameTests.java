@@ -1099,6 +1099,44 @@ public final class EngineerGameTests {
         helper.succeed();
     }
 
+    /** automation-create-bypass-05: 生产台 ITEM_HANDLER 只允许投入输入槽, 拒绝模拟与真实抽取。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void productionTableItemHandlerBlocksExtractionAndAllowsInsertion(GameTestHelper helper) {
+        ProductionTableBlockEntity be = newProductionTable(helper);
+        BlockPos abs = helper.absolutePos(new BlockPos(0, 1, 0));
+        try {
+            be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_INPUT,
+                    new ItemStack(Items.NETHERITE_INGOT, 5));
+            for (net.minecraft.core.Direction side : new net.minecraft.core.Direction[]{
+                    null, net.minecraft.core.Direction.DOWN}) {
+                net.minecraftforge.items.IItemHandler handler = be.getCapability(
+                        net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, side)
+                        .orElseThrow(() -> new AssertionError("missing ITEM_HANDLER for side " + side));
+                helper.assertTrue(handler.getSlots() == 1,
+                        "仅暴露输入槽 1 格 (side=" + side + "), 实得 " + handler.getSlots());
+                helper.assertTrue(handler.extractItem(0, 64, true).isEmpty(),
+                        "simulate extractItem 必须返回 EMPTY (side=" + side + ")");
+                helper.assertTrue(handler.extractItem(0, 64, false).isEmpty(),
+                        "真实 extractItem 必须返回 EMPTY (side=" + side + ")");
+                helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount() == 5,
+                        "拒绝抽取后输入槽矿石数量必须保持 5");
+            }
+            net.minecraftforge.items.IItemHandler top = be.getCapability(
+                    net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER,
+                    net.minecraft.core.Direction.UP).orElseThrow();
+            ItemStack remainder = top.insertItem(0, new ItemStack(Items.NETHERITE_INGOT, 3), false);
+            helper.assertTrue(remainder.isEmpty(), "insertItem 投入同类矿石应全部接收, 余 " + remainder);
+            helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount() == 8,
+                    "insertItem 后输入槽数量应为 8, 实得 "
+                            + be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount());
+        } finally {
+            be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_INPUT, ItemStack.EMPTY);
+            be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_OUTPUT, ItemStack.EMPTY);
+            helper.getLevel().removeBlock(abs, false);
+        }
+        helper.succeed();
+    }
+
     private static int countDroppedItems(GameTestHelper helper, AABB area, Item item) {
         int total = 0;
         for (ItemEntity entity : helper.getLevel().getEntitiesOfClass(ItemEntity.class, area)) {

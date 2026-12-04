@@ -28,6 +28,7 @@ import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.IItemHandlerModifiable;
 import net.minecraftforge.items.ItemStackHandler;
 import net.minecraftforge.items.wrapper.RangedWrapper;
 import org.jetbrains.annotations.Nullable;
@@ -106,9 +107,21 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
         }
     };
 
-    /** 反漏斗暴露: 任何 side 只给输入槽只写包装 (RangedWrapper 限定 [0,1)), 输出槽不暴露 (9.1)。 */
+    /** 反漏斗暴露: 任何 side 只给输入槽只写包装 (禁止 extractItem), 输出槽不暴露 (9.1, automation-create-bypass-05)。 */
     private final LazyOptional<IItemHandler> inputOnlyHandler =
-            LazyOptional.of(() -> new RangedWrapper(inventory, SLOT_INPUT, SLOT_INPUT + 1));
+            LazyOptional.of(() -> new InsertOnlyRangedWrapper(inventory, SLOT_INPUT, SLOT_INPUT + 1));
+
+    /** 只允许外部投入、拒绝漏斗/机械臂抽取输入槽的包装 (对齐 MunitionsBenchBlockEntity 同款实现, 免跨模块依赖)。 */
+    private static final class InsertOnlyRangedWrapper extends RangedWrapper {
+        InsertOnlyRangedWrapper(IItemHandlerModifiable inventory, int minSlot, int maxSlot) {
+            super(inventory, minSlot, maxSlot);
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            return ItemStack.EMPTY;
+        }
+    }
 
     private final ContainerData dataAccess = new ContainerData() {
         @Override

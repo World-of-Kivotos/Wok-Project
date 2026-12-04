@@ -390,6 +390,61 @@ public final class BrewBuffStoreGameTests {
         helper.succeed();
     }
 
+    /**
+     * job-brewer-06: 先挂塔罗 +60 再喝金酒 5 层 (base=80 -> 金酒被钳至 +20); 塔罗来源移除发出
+     * {@code PlayerBonusMaxHealthCap.notifyChanged(SOURCE_TAROT, player)} 后，{@link BrewerSystem}
+     * 登记的监听器必须自动把金酒回补至完整 +40，且 {@code SOURCE_GIN} 读取器准确暴露当前 delta。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void ginRecoversToFullLayersWhenTarotBonusRemovedViaGlobalCap(GameTestHelper helper) {
+        BrewerConfig.ensureLoadedForTest();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        UUID id = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
+        BrewBuffStore store = freshStore(helper);
+        String simTarotId = "test_tarot_" + id;
+        try {
+            maxHpAttr.setBaseValue(80.0D);
+            store.clearAll(id);
+            BrewerRuntime.permanentBuffs().clearAll(player);
+
+            // 写入金酒 5 层 (满层期望 80 * 0.10 * 5 = +40)。
+            store.addLayersForVintage(id, WineType.GIN, 25.0D); // +3
+            store.addLayersForVintage(id, WineType.GIN, 25.0D); // -> 5
+            helper.assertTrue(store.layers(id, WineType.GIN) == 5, "前提校验: 金酒层数应为 5");
+
+            // 模拟塔罗已占 +60 额度: 金酒被全局帽 (80) 削至 +20。
+            com.miningdim.combat.PlayerBonusMaxHealthCap.registerSource(
+                    simTarotId, p -> p.getUUID().equals(id) ? 60.0D : 0.0D);
+            double otherBefore = com.miningdim.combat.PlayerBonusMaxHealthCap.otherBonus(
+                    com.miningdim.combat.PlayerBonusMaxHealthCap.SOURCE_GIN, player);
+            BrewerRuntime.permanentBuffs().applyGin(player, 5, otherBefore);
+            helper.assertTrue(Math.abs(BrewerRuntime.ginMaxHealth().ginDelta(player) - 20.0D) < EPS,
+                    "塔罗占 +60 时金酒 5 层应被钳至 +20, 实得 " + BrewerRuntime.ginMaxHealth().ginDelta(player));
+            double ginExposedToTarot = com.miningdim.combat.PlayerBonusMaxHealthCap.otherBonus(
+                    com.miningdim.combat.PlayerBonusMaxHealthCap.SOURCE_TAROT, player);
+            helper.assertTrue(Math.abs(ginExposedToTarot - 80.0D) < EPS,
+                    "PlayerBonusMaxHealthCap 应汇总金酒 (+20) 与模拟源 (+60) 共 80, 实得 " + ginExposedToTarot);
+
+            // 塔罗来源移除并触发变更通知: BrewerSystem 监听器自动将金酒回补至 +40。
+            com.miningdim.combat.PlayerBonusMaxHealthCap.unregisterSource(simTarotId);
+            com.miningdim.combat.PlayerBonusMaxHealthCap.notifyChanged(
+                    com.miningdim.combat.PlayerBonusMaxHealthCap.SOURCE_TAROT, player);
+            helper.assertTrue(Math.abs(BrewerRuntime.ginMaxHealth().ginDelta(player) - 40.0D) < EPS,
+                    "塔罗移除通知后金酒 5 层必须自动回补至 +40, 实得 " + BrewerRuntime.ginMaxHealth().ginDelta(player));
+            helper.assertTrue(Math.abs(maxHpAttr.getValue() - 120.0D) < EPS,
+                    "回补后玩家最大生命应为 80 + 40 = 120, 实得 " + maxHpAttr.getValue());
+        } finally {
+            com.miningdim.combat.PlayerBonusMaxHealthCap.unregisterSource(simTarotId);
+            BrewerRuntime.permanentBuffs().clearAll(player);
+            store.clearAll(id);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
     // ---- helpers ----
 
     /** 取 overworld 的共享 store (用随机 UUID 隔离, 不需清表)。 */

@@ -594,34 +594,44 @@ public final class TarotGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void maxHealthBoundedAndRemovable(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
         MaxHealthModifierManager mgr = new MaxHealthModifierManager();
-        double base = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        java.util.UUID s1 = java.util.UUID.randomUUID();
+        try {
+            // job-brewer-06 起 MaxHealthModifierManager 遵循跨职业全局帽 (base * 1.0); 临时抬高 baseValue 至 120
+            // 以继续隔离验证单源 capUp=40 与 +100 后减向 floorDown=40 (原版 mock 玩家默认 base=20 会先撞总帽)。
+            maxHpAttr.setBaseValue(120.0D);
+            double base = maxHpAttr.getValue();
+            java.util.UUID s1 = java.util.UUID.randomUUID();
 
-        // 增 +200 但 capUp=40 (教皇): 实际只 +40。
-        mgr.apply(player, s1, 200.0D, 40.0D, 0.0D);
-        double afterGain = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(afterGain - (base + 40.0D)) < 0.001,
-                "max health gain capped at +40 (Hierophant), got delta " + (afterGain - base));
-        helper.assertTrue(mgr.hasModifier(player), "modifier present after apply");
+            // 增 +200 但 capUp=40 (教皇): 实际只 +40。
+            mgr.apply(player, s1, 200.0D, 40.0D, 0.0D);
+            double afterGain = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(afterGain - (base + 40.0D)) < 0.001,
+                    "max health gain capped at +40 (Hierophant), got delta " + (afterGain - base));
+            helper.assertTrue(mgr.hasModifier(player), "modifier present after apply");
 
-        // 移除该来源: maxHealth 回基线 (无泄漏)。
-        mgr.remove(player, s1);
-        double afterRemove = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(afterRemove - base) < 0.001,
-                "max health back to baseline after remove (no leak), got " + afterRemove);
-        helper.assertFalse(mgr.hasModifier(player), "modifier gone after remove");
+            // 移除该来源: maxHealth 回基线 (无泄漏)。
+            mgr.remove(player, s1);
+            double afterRemove = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(afterRemove - base) < 0.001,
+                    "max health back to baseline after remove (no leak), got " + afterRemove);
+            helper.assertFalse(mgr.hasModifier(player), "modifier gone after remove");
 
-        // 减最大生命下限 40 (世界逆位): 先 +100 升到 base+100, 再减 -1000 floor=40 -> 不低于 40。
-        java.util.UUID s2 = java.util.UUID.randomUUID();
-        java.util.UUID s3 = java.util.UUID.randomUUID();
-        mgr.apply(player, s2, 100.0D, 1000.0D, 0.0D); // base+100
-        double high = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(high - (base + 100.0D)) < 0.001, "raised to base+100 for floor test");
-        mgr.apply(player, s3, -1000.0D, 0.0D, 40.0D); // 减到下限 40 (不破)
-        double floored = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(floored >= 40.0D - 0.001, "max health reduction floored at 40, got " + floored);
-        mgr.remove(player);
+            // 减最大生命下限 40 (世界逆位): 先 +100 升到 base+100, 再减 -1000 floor=40 -> 不低于 40。
+            java.util.UUID s2 = java.util.UUID.randomUUID();
+            java.util.UUID s3 = java.util.UUID.randomUUID();
+            mgr.apply(player, s2, 100.0D, 1000.0D, 0.0D); // base+100
+            double high = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(high - (base + 100.0D)) < 0.001, "raised to base+100 for floor test");
+            mgr.apply(player, s3, -1000.0D, 0.0D, 40.0D); // 减到下限 40 (不破)
+            double floored = maxHpAttr.getValue();
+            helper.assertTrue(floored >= 40.0D - 0.001, "max health reduction floored at 40, got " + floored);
+        } finally {
+            mgr.remove(player);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
         helper.succeed();
     }
 
@@ -632,35 +642,45 @@ public final class TarotGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void maxHealthMultiSourceAggregates(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
         MaxHealthModifierManager mgr = new MaxHealthModifierManager();
-        double base = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        java.util.UUID pope = java.util.UUID.randomUUID();
-        java.util.UUID world = java.util.UUID.randomUUID();
+        try {
+            // 按公服 80 血基线运行 (job-brewer-06 全局帽 = 80 * 1.0 = 80, 不干扰 +40 多来源聚合断言)。
+            maxHpAttr.setBaseValue(80.0D);
+            double base = maxHpAttr.getValue();
+            java.util.UUID pope = java.util.UUID.randomUUID();
+            java.util.UUID world = java.util.UUID.randomUUID();
 
-        // 教皇 +40 (cap 120) 与一个 -40 来源 (floor 0, 不触底) 同时生效: 聚合 0, 但两来源各自独立记账 (不互相覆盖)。
-        mgr.apply(player, pope, 40.0D, 120.0D, 0.0D);
-        helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001, "after pope +40, aggregate=+40");
-        mgr.apply(player, world, -40.0D, 0.0D, 0.0D);
-        helper.assertTrue(Math.abs(mgr.aggregateDelta(player)) < 0.001, "pope +40 and -40 source net aggregate 0");
-        double bothActive = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(bothActive - base) < 0.001,
-                "two sources net to baseline (sources do not overwrite), got " + bothActive);
+            // 教皇 +40 (cap 120) 与一个 -40 来源 (floor 0, 不触底) 同时生效: 聚合 0, 但两来源各自独立记账 (不互相覆盖)。
+            mgr.apply(player, pope, 40.0D, 120.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001, "after pope +40, aggregate=+40");
+            mgr.apply(player, world, -40.0D, 0.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player)) < 0.001, "pope +40 and -40 source net aggregate 0");
+            double bothActive = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(bothActive - base) < 0.001,
+                    "two sources net to baseline (sources do not overwrite), got " + bothActive);
 
-        // -40 那一份到期回退: 只剩教皇 +40 (后施加的没抹掉先施加的; 交叉到期只退本份)。
-        mgr.remove(player, world);
-        double afterWorldExpire = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(afterWorldExpire - (base + 40.0D)) < 0.001,
-                "removing the -40 source leaves pope +40 intact, got " + afterWorldExpire);
+            // -40 那一份到期回退: 只剩教皇 +40 (后施加的没抹掉先施加的; 交叉到期只退本份)。
+            mgr.remove(player, world);
+            double afterWorldExpire = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(afterWorldExpire - (base + 40.0D)) < 0.001,
+                    "removing the -40 source leaves pope +40 intact, got " + afterWorldExpire);
 
-        // 减向下限: 聚合后不低于 floorDown。当前 base+40=60, 再加 -1000 floor=40 -> 只减到 40 (减 20)。
-        java.util.UUID world2 = java.util.UUID.randomUUID();
-        mgr.apply(player, world2, -1000.0D, 0.0D, 40.0D);
-        double floored = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(floored >= 40.0D - 0.001 && floored <= 40.0D + 0.001,
-                "aggregate floored at 40 (60 - capped reduction), got " + floored);
+            // 减向下限: 聚合后不低于 floorDown。当前 base+40=120, 再加 -1000 floor=40 -> 只减到 40。
+            java.util.UUID world2 = java.util.UUID.randomUUID();
+            mgr.apply(player, world2, -1000.0D, 0.0D, 40.0D);
+            double floored = maxHpAttr.getValue();
+            helper.assertTrue(floored >= 40.0D - 0.001 && floored <= 40.0D + 0.001,
+                    "aggregate floored at 40 (120 - capped reduction), got " + floored);
 
-        mgr.remove(player);
-        helper.assertFalse(mgr.hasModifier(player), "full clear removes aggregate modifier");
+            mgr.remove(player);
+            helper.assertFalse(mgr.hasModifier(player), "full clear removes aggregate modifier");
+        } finally {
+            mgr.remove(player);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
         helper.succeed();
     }
 
@@ -2341,6 +2361,111 @@ public final class TarotGameTests {
             }
             TarotCombatState.clearAll(caster.getUUID());
             MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // job-brewer-06: 塔罗 MaxHealthModifierManager 双向遵守跨职业全局帽并在移除时通知回补
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void maxHealthApplyClampsToSharedGlobalCapUsingAttributeBase(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        UUID playerId = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
+        UUID fakeGinModifierUuid = UUID.randomUUID();
+        String simSourceId = "test_gin_" + playerId;
+        MaxHealthModifierManager mgr = new MaxHealthModifierManager();
+        try {
+            maxHpAttr.setBaseValue(80.0D);
+            // 同步挂一条 +40 瞬态属性修饰: 若实现误用含修饰的 baseValue(inst)=120 而非 getBaseValue()=80, 会错算出帽 120。
+            maxHpAttr.addTransientModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(
+                    fakeGinModifierUuid, "test.sim.gin", 40.0D,
+                    net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.ADDITION));
+            com.miningdim.combat.PlayerBonusMaxHealthCap.registerSource(
+                    simSourceId, p -> p.getUUID().equals(playerId) ? 40.0D : 0.0D);
+
+            UUID empress = UUID.randomUUID();
+            UUID hierophant = UUID.randomUUID();
+            mgr.apply(player, empress, 50.0D, 50.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "已有金酒 +40 (base=80, 帽=80) 时女皇 +50 必须被钳至 +40, 实得 " + mgr.aggregateDelta(player));
+
+            mgr.apply(player, hierophant, 60.0D, 60.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "总帽已满时教皇 +60 必须被钳至 0 (塔罗总计维持 +40), 实得 " + mgr.aggregateDelta(player));
+            helper.assertTrue(Math.abs(maxHpAttr.getValue() - 160.0D) < 0.001D,
+                    "base 80 + 金酒 40 + 塔罗 40 必须等于 160 (不超过 base * 2.0), 实得 " + maxHpAttr.getValue());
+
+            // 负向来源边界 1: 撤掉塔罗后先挂 -20 再挂 +50 -> 按 positiveAggregate=0 钳至 +40, 移除 -20 后不穿帽。
+            mgr.remove(player);
+            UUID debuff = UUID.randomUUID();
+            UUID buff = UUID.randomUUID();
+            mgr.apply(player, debuff, -20.0D, 0.0D, 20.0D);
+            mgr.apply(player, buff, 50.0D, 50.0D, 0.0D);
+            mgr.remove(player, debuff);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "负向来源移除后塔罗总加成不得击穿全局帽 (期望 40), 实得 " + mgr.aggregateDelta(player));
+
+            // 负向来源边界 2: 已有正 +40 后再挂 -20 (净 +20) 并试图再挂 +50 -> 仍按正向之和 40 钳至 0, 负到期不穿帽。
+            UUID debuff2 = UUID.randomUUID();
+            UUID buff2 = UUID.randomUUID();
+            mgr.apply(player, debuff2, -20.0D, 0.0D, 20.0D);
+            mgr.apply(player, buff2, 50.0D, 50.0D, 0.0D);
+            mgr.remove(player, debuff2);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "正+40/负-20/再正+50 于负向移除后仍不得击穿全局帽 (期望 40), 实得 " + mgr.aggregateDelta(player));
+        } finally {
+            com.miningdim.combat.PlayerBonusMaxHealthCap.unregisterSource(simSourceId);
+            mgr.remove(player);
+            if (maxHpAttr.getModifier(fakeGinModifierUuid) != null) {
+                maxHpAttr.removeModifier(fakeGinModifierUuid);
+            }
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void maxHealthRemoveNotifiesCrossJobCapListeners(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        UUID playerId = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
+        String listenerId = "test_listener_" + playerId;
+        int[] notified = {0};
+        MaxHealthModifierManager mgr = new MaxHealthModifierManager();
+        try {
+            maxHpAttr.setBaseValue(80.0D);
+            com.miningdim.combat.PlayerBonusMaxHealthCap.registerChangeListener(listenerId, (changed, sp) -> {
+                if (sp.getUUID().equals(playerId)
+                        && com.miningdim.combat.PlayerBonusMaxHealthCap.SOURCE_TAROT.equals(changed)) {
+                    notified[0]++;
+                }
+            });
+
+            UUID s1 = UUID.randomUUID();
+            mgr.apply(player, s1, 60.0D, 60.0D, 0.0D);
+            helper.assertTrue(notified[0] == 0, "apply 不应误触发移除回补通知");
+            mgr.remove(player, s1);
+            helper.assertTrue(notified[0] == 1,
+                    "单源 remove 后必须触发 1 次 SOURCE_TAROT 变更通知, 实得 " + notified[0]);
+
+            // 全清路径: 有修饰时触发 1 次, 已空时不再重复触发。
+            UUID s2 = UUID.randomUUID();
+            mgr.apply(player, s2, 30.0D, 30.0D, 0.0D);
+            mgr.remove(player);
+            helper.assertTrue(notified[0] == 2, "全清 remove 后应再触发 1 次通知, 实得 " + notified[0]);
+            mgr.remove(player);
+            helper.assertTrue(notified[0] == 2, "空态 remove 不得重复触发通知, 实得 " + notified[0]);
+        } finally {
+            com.miningdim.combat.PlayerBonusMaxHealthCap.unregisterChangeListener(listenerId);
+            mgr.remove(player);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
         }
         helper.succeed();
     }

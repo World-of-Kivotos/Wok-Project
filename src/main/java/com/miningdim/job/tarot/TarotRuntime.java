@@ -1,5 +1,6 @@
 package com.miningdim.job.tarot;
 
+import com.miningdim.combat.PlayerBonusMaxHealthCap;
 import com.miningdim.job.tarot.card.TarotCardLoader;
 import com.miningdim.job.tarot.craft.TarotCraftService;
 import com.miningdim.job.tarot.pack.PackGachaService;
@@ -39,6 +40,10 @@ public final class TarotRuntime {
         TarotRuntime.castManager = castManager;
         TarotRuntime.scheduler = scheduler;
         TarotRuntime.maxHealth = maxHealth;
+        if (maxHealth != null) {
+            // 捕获实例引用注册至中立全局帽表, 停服 reset() 后单人重进仍有效且零触碰 TarotSystem。
+            PlayerBonusMaxHealthCap.registerSource(PlayerBonusMaxHealthCap.SOURCE_TAROT, maxHealth::aggregateDelta);
+        }
         TarotRuntime.cardLoader = cardLoader;
         TarotRuntime.effectEngine = effectEngine;
         TarotRuntime.gacha = gacha;

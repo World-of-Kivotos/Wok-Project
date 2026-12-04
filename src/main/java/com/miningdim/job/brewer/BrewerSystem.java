@@ -1,5 +1,6 @@
 package com.miningdim.job.brewer;
 
+import com.miningdim.combat.PlayerBonusMaxHealthCap;
 import com.miningdim.core.Subsystem;
 import com.miningdim.job.brewer.cellar.WineCellarRegistry;
 import com.miningdim.job.brewer.cellar.client.WineCellarClient;
@@ -64,6 +65,19 @@ public final class BrewerSystem implements Subsystem {
         forgeBus.register(this);
         // 伏特加烈酒钝感: 注册为命名减伤源连乘进玩家受击单点结算 (范式同凝脂)。
         com.miningdim.combat.PlayerDamageReduction.register(new VodkaNumbness());
+        // 金酒与塔罗共享跨职业额外最大生命总帽 (job-brewer-06): 捕获实例字段避免停服 BrewerRuntime.reset 空引用。
+        PlayerBonusMaxHealthCap.bindCapPct(BrewerConfig.GLOBAL_BONUS_MAX_HEALTH_CAP_PCT::get);
+        PlayerBonusMaxHealthCap.registerSource(PlayerBonusMaxHealthCap.SOURCE_GIN, ginMaxHealth::ginDelta);
+        PlayerBonusMaxHealthCap.registerChangeListener(PlayerBonusMaxHealthCap.SOURCE_GIN, (changed, player) -> {
+            if (!player.isAlive() || player.isDeadOrDying() || player.isRemoved() || player.server == null) {
+                return;
+            }
+            int layers = BrewBuffStore.get(player.server.overworld()).layers(player.getUUID(), WineType.GIN);
+            if (layers > 0) {
+                double otherBonus = PlayerBonusMaxHealthCap.otherBonus(PlayerBonusMaxHealthCap.SOURCE_GIN, player);
+                permanentBuffs.applyGin(player, layers, otherBonus);
+            }
+        });
 
         // 客户端 Screen 注册 (FMLClientSetupEvent + DistExecutor 隔离, 专用服务器永不触客户端类)。
         modBus.addListener(this::onClientSetup);

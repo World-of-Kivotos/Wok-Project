@@ -1,4 +1,4 @@
-package com.miningdim.entry;
+package com.miningdim.reset;
 
 import com.miningdim.core.Difficulty;
 import com.miningdim.core.GenState;
@@ -7,7 +7,9 @@ import com.miningdim.core.InstanceState;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.core.RegionBox;
-import com.miningdim.reset.PendingEvacuations;
+import com.miningdim.entry.EntrySystem;
+import com.miningdim.entry.IMiningPlayerData;
+import com.miningdim.entry.MiningCapabilities;
 import com.miningdim.testutil.MockGameTestPlayers;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.core.BlockPos;

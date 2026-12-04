@@ -22,6 +22,7 @@ import com.miningdim.job.farmer.block.FarmerBlocks;
 import com.miningdim.job.farmer.block.FarmerCropBlock;
 import com.miningdim.job.farmer.block.FarmerFarmlandBlock;
 import com.miningdim.job.farmer.item.FarmerItems;
+import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -34,19 +35,26 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.IPlantable;
 import net.minecraftforge.common.PlantType;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.player.BonemealEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
@@ -56,6 +64,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -1731,6 +1740,140 @@ public final class FarmerGameTests {
                     FarmerBlocks.farmland(tier).get().defaultBlockState().getPistonPushReaction();
             helper.assertTrue(reaction == net.minecraft.world.level.material.PushReaction.BLOCK,
                     tier.id() + " 耕地必须活塞不可推 (BLOCK), 实得 " + reaction);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // job-farmer-stacking-01: FD 番茄采摘先重置年龄后掉落, 音效按候选回退不抛异常
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void farmersDelightPickSoundCandidateFallback(GameTestHelper helper) {
+        if (!ModList.get().isLoaded("farmersdelight")) {
+            helper.assertTrue(FarmerSystem.farmersDelightPickSound() == null,
+                    "未加载 Farmer's Delight 时 farmersDelightPickSound 必须返回 null 而非抛异常");
+        }
+        ResourceLocation missingA = new ResourceLocation("farmersdelight", "nonexistent.pick_a");
+        ResourceLocation missingB = new ResourceLocation("farmersdelight", "nonexistent.pick_b");
+        ResourceLocation first = SoundEvents.CROP_BREAK.getLocation();
+        ResourceLocation second = SoundEvents.SWEET_BERRY_BUSH_PICK_BERRIES.getLocation();
+
+        SoundEvent fallback = FarmerSystem.resolveOptionalSound(missingA, second);
+        helper.assertTrue(fallback == SoundEvents.SWEET_BERRY_BUSH_PICK_BERRIES,
+                "首候选缺失时必须命中第二个已注册音效, 实得 " + fallback);
+        SoundEvent preferFirst = FarmerSystem.resolveOptionalSound(first, second);
+        helper.assertTrue(preferFirst == SoundEvents.CROP_BREAK,
+                "多个候选均已注册时必须优先返回第一个, 实得 " + preferFirst);
+        helper.assertTrue(FarmerSystem.resolveOptionalSound(missingA, missingB) == null,
+                "候选全部缺失时必须返回 null 而非抛异常");
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tomatoPickResetsAgeBeforeDroppingProduce(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        BlockPos soilRel = new BlockPos(1, 1, 1);
+        BlockPos cropRel = new BlockPos(1, 2, 1);
+        BlockPos cropAbs = helper.absolutePos(cropRel);
+        AABB box = new AABB(cropAbs).inflate(1.0D);
+        EntityBaseline<ItemEntity> baseline = EntityBaseline.capture(level, ItemEntity.class, box);
+        int[] ageAtFirstDrop = {-1};
+        Consumer<EntityJoinLevelEvent> observer = e -> {
+            if (e.getLevel() == level
+                    && e.getEntity() instanceof ItemEntity item
+                    && item.getItem().is(Items.BEETROOT)
+                    && ageAtFirstDrop[0] == -1
+                    && item.blockPosition().closerThan(cropAbs, 2.0D)) {
+                BlockState current = level.getBlockState(cropAbs);
+                ageAtFirstDrop[0] = current.hasProperty(BlockStateProperties.AGE_3)
+                        ? current.getValue(BlockStateProperties.AGE_3)
+                        : -2;
+            }
+        };
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, EntityJoinLevelEvent.class, observer);
+        try {
+            setFarmerLevel(player, JobXpCurve.MIN_LEVEL);
+            helper.setBlock(soilRel, FarmerBlocks.farmland(FarmerTier.LOW).get());
+            BlockState mature = Blocks.BEETROOTS.defaultBlockState().setValue(BlockStateProperties.AGE_3, 3);
+            helper.setBlock(cropRel, mature);
+
+            int yield = 1;
+            int nativeCount = 2;
+            long xpBefore = ExperienceServices.experienceService()
+                    .snapshot(player, FarmerExperience.TRACK_ID).totalXp();
+            FarmerSystem.completeTomatoPick(level, cropAbs, mature, player, yield, nativeCount,
+                    Items.BEETROOT, null, null);
+
+            helper.assertTrue(ageAtFirstDrop[0] == 0,
+                    "首个掉落物入世界瞬间作物 AGE_3 必须已重置为 0 (先重置后掉落), 实得 " + ageAtFirstDrop[0]);
+            helper.assertTrue(level.getBlockState(cropAbs).getValue(BlockStateProperties.AGE_3) == 0,
+                    "采摘结束后作物 AGE_3 必须为 0");
+            int dropped = 0;
+            for (ItemEntity ie : baseline.fresh(e -> e.getItem().is(Items.BEETROOT))) {
+                dropped += ie.getItem().getCount();
+            }
+            helper.assertTrue(dropped == nativeCount * yield,
+                    "掉落增量必须等于 nativeCount * yield (" + (nativeCount * yield) + "), 实得 " + dropped);
+            long xpAfter = ExperienceServices.experienceService()
+                    .snapshot(player, FarmerExperience.TRACK_ID).totalXp();
+            helper.assertTrue(xpAfter - xpBefore == (long) FarmerConstants.SINGLE_CROP_XP * yield,
+                    "农夫经验增量必须等于 SINGLE_CROP_XP * yield, 实得 " + (xpAfter - xpBefore));
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(observer);
+            baseline.discardFresh();
+            helper.setBlock(cropRel, Blocks.AIR);
+            helper.setBlock(soilRel, Blocks.AIR);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tomatoPickKeepsResetAgeWhenDropListenerFails(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        BlockPos soilRel = new BlockPos(1, 1, 1);
+        BlockPos cropRel = new BlockPos(1, 2, 1);
+        BlockPos cropAbs = helper.absolutePos(cropRel);
+        AABB box = new AABB(cropAbs).inflate(1.0D);
+        EntityBaseline<ItemEntity> baseline = EntityBaseline.capture(level, ItemEntity.class, box);
+        String sentinel = "simulated-tomato-drop-failure";
+        Consumer<EntityJoinLevelEvent> faultInjector = e -> {
+            if (e.getLevel() == level
+                    && e.getEntity() instanceof ItemEntity item
+                    && item.getItem().is(Items.APPLE)
+                    && item.blockPosition().closerThan(cropAbs, 2.0D)) {
+                throw new IllegalStateException(sentinel);
+            }
+        };
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, EntityJoinLevelEvent.class, faultInjector);
+        try {
+            helper.setBlock(soilRel, FarmerBlocks.farmland(FarmerTier.LOW).get());
+            BlockState mature = Blocks.BEETROOTS.defaultBlockState().setValue(BlockStateProperties.AGE_3, 3);
+            helper.setBlock(cropRel, mature);
+
+            boolean caught = false;
+            try {
+                FarmerSystem.completeTomatoPick(level, cropAbs, mature, player, 1, 1,
+                        Items.APPLE, null, null);
+            } catch (IllegalStateException ex) {
+                if (sentinel.equals(ex.getMessage())) {
+                    caught = true;
+                } else {
+                    throw ex;
+                }
+            }
+            helper.assertTrue(caught, "前置条件: 注入的掉落监听异常必须实际触发");
+            helper.assertTrue(level.getBlockState(cropAbs).getValue(BlockStateProperties.AGE_3) == 0,
+                    "掉落阶段抛异常后作物 AGE_3 仍必须已归零, 防止无限右键连刷");
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(faultInjector);
+            baseline.discardFresh();
+            helper.setBlock(cropRel, Blocks.AIR);
+            helper.setBlock(soilRel, Blocks.AIR);
+            MockGameTestPlayers.logout(player);
         }
         helper.succeed();
     }

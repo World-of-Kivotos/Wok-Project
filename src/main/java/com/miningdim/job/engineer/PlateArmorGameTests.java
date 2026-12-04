@@ -631,6 +631,48 @@ public final class PlateArmorGameTests {
         helper.succeed();
     }
 
+    /** job-engineer-05: 零电插板在 fePerAbsorbedDamage > 0 时不得被 TaCZ 子弹账本入账或磨损 (规格 3.6)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void zeroEnergyPlateArmorSkipsTaczWearLedgerCaptureAndSettle(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            helper.assertTrue(com.miningdim.job.engineer.armor.PlateArmorConfig.fePerAbsorbedDamage() > 0,
+                    "前提校验: 默认 fePerAbsorbedDamage 应 > 0");
+            ItemStack drained = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+            drained.setDamageValue(10);
+            com.miningdim.job.engineer.armor.PlateArmorPowerCell.consume(drained, Integer.MAX_VALUE);
+            helper.assertTrue(com.miningdim.job.engineer.armor.PlateArmorPowerCell.storedEnergy(drained) == 0,
+                    "前提校验: 插板电量应已耗尽为 0");
+
+            PlateArmorTaczWearLedger ledger = new PlateArmorTaczWearLedger();
+            UUID bulletId = UUID.randomUUID();
+            player.setItemSlot(EquipmentSlot.CHEST, drained);
+            ledger.capture(bulletId, player);
+            helper.assertTrue(ledger.pendingCount() == 0,
+                    "零电插板 capture 不得入账 pending, 实得 " + ledger.pendingCount());
+            helper.assertFalse(ledger.settle(bulletId, player, 40.0D),
+                    "零电插板 settle(40) 必须返回 false");
+            helper.assertTrue(drained.getDamageValue() == 10,
+                    "零电插板被 40 伤子弹命中后 damageValue 必须保持 10 不变, 实得 " + drained.getDamageValue());
+
+            // 覆盖清理校验: 同 bulletId 先入账满电甲, 换上零电甲重 capture 必须移除旧 pending。
+            ItemStack charged = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+            UUID bullet2 = UUID.randomUUID();
+            player.setItemSlot(EquipmentSlot.CHEST, charged);
+            ledger.capture(bullet2, player);
+            helper.assertTrue(ledger.pendingCount() == 1, "满电插板 capture 应入账 pending");
+            player.setItemSlot(EquipmentSlot.CHEST, drained);
+            ledger.capture(bullet2, player);
+            helper.assertTrue(ledger.pendingCount() == 0 && !ledger.settle(bullet2, player, 40.0D),
+                    "重 capture 遇零电插板必须移除同键旧 pending");
+            helper.assertTrue(charged.getDamageValue() == 0 && drained.getDamageValue() == 10,
+                    "移除旧 pending 后两件插板耐久均不得变化");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
     private static boolean close(double actual, double expected) {
         return Math.abs(actual - expected) < EPS;
     }

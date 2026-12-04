@@ -581,6 +581,56 @@ public final class PlateArmorGameTests {
         helper.succeed();
     }
 
+    /** job-engineer-04: 两件零电残损插板不得匹配原版 RepairItemRecipe (防刷满电满耐久)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void plateArmorRejectsCraftingTableRepairItemRecipe(GameTestHelper helper) {
+        ItemStack first = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+        ItemStack second = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+        first.setDamageValue(120);
+        second.setDamageValue(150);
+        com.miningdim.job.engineer.armor.PlateArmorPowerCell.consume(first, Integer.MAX_VALUE);
+        com.miningdim.job.engineer.armor.PlateArmorPowerCell.consume(second, Integer.MAX_VALUE);
+        helper.assertTrue(com.miningdim.job.engineer.armor.PlateArmorPowerCell.storedEnergy(first) == 0
+                        && com.miningdim.job.engineer.armor.PlateArmorPowerCell.storedEnergy(second) == 0,
+                "前提校验: 两件插板电量均应为 0");
+        helper.assertFalse(first.isRepairable(), "PlateArmorItem#isRepairable 必须返回 false");
+
+        net.minecraft.world.inventory.AbstractContainerMenu dummyMenu =
+                new net.minecraft.world.inventory.AbstractContainerMenu(null, 0) {
+                    @Override
+                    public ItemStack quickMoveStack(net.minecraft.world.entity.player.Player p, int i) {
+                        return ItemStack.EMPTY;
+                    }
+
+                    @Override
+                    public boolean stillValid(net.minecraft.world.entity.player.Player p) {
+                        return true;
+                    }
+                };
+        net.minecraft.world.inventory.TransientCraftingContainer grid =
+                new net.minecraft.world.inventory.TransientCraftingContainer(dummyMenu, 3, 3);
+        net.minecraft.world.item.crafting.RepairItemRecipe recipe =
+                new net.minecraft.world.item.crafting.RepairItemRecipe(
+                        new net.minecraft.resources.ResourceLocation("minecraft", "repair_item"),
+                        net.minecraft.world.item.crafting.CraftingBookCategory.EQUIPMENT);
+
+        grid.setItem(0, first);
+        grid.setItem(1, second);
+        helper.assertFalse(recipe.matches(grid, helper.getLevel()),
+                "两件零电残损插板放入 3x3 合成格时 RepairItemRecipe#matches 必须返回 false");
+
+        // 正向对照: 普通两件损耗钻石胸甲仍可匹配 RepairItemRecipe。
+        ItemStack plainA = new ItemStack(Items.DIAMOND_CHESTPLATE);
+        ItemStack plainB = new ItemStack(Items.DIAMOND_CHESTPLATE);
+        plainA.setDamageValue(50);
+        plainB.setDamageValue(60);
+        grid.setItem(0, plainA);
+        grid.setItem(1, plainB);
+        helper.assertTrue(recipe.matches(grid, helper.getLevel()),
+                "对照校验: 普通损耗钻石胸甲应继续匹配 RepairItemRecipe");
+        helper.succeed();
+    }
+
     private static boolean close(double actual, double expected) {
         return Math.abs(actual - expected) < EPS;
     }

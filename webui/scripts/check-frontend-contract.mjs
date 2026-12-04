@@ -798,6 +798,33 @@ runCheck(
 )
 
 // ============================================================
+// 15. [webui-frontend-05] pages/** 至少一处引用 economy.priceTable
+// ============================================================
+
+runCheck(
+  'webui-frontend-05-economy-price-table-wired',
+  'pages/** 下至少一处调用 economy.priceTable 展示高价矿收购价',
+  () => {
+    const pagesDir = path.join(SRC_ROOT, 'pages')
+    const matchedFiles = []
+    for (const file of allFiles) {
+      if (!file.startsWith(pagesDir + path.sep)) {
+        continue
+      }
+      const hits = findOccurrences(contents.get(file), "'economy.priceTable'")
+      if (hits.length > 0) {
+        matchedFiles.push(`${toRel(file)} (行 ${hits.join(', ')})`)
+      }
+    }
+    assert.ok(
+      matchedFiles.length >= 1,
+      "pages/** 下没有任何文件引用 'economy.priceTable' (高价矿收购价入口缺失)",
+    )
+    return `命中 ${String(matchedFiles.length)} 处: ${matchedFiles.join('; ')}`
+  },
+)
+
+// ============================================================
 // 汇总输出
 // ============================================================
 

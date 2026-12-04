@@ -1,5 +1,6 @@
 package com.miningdim.job;
 
+import com.miningdim.core.MiningConstants;
 import com.miningdim.core.Subsystem;
 import com.miningdim.effect.ModJobEffects;
 import com.miningdim.effect.VulnerabilityHurtHandler;
@@ -11,8 +12,10 @@ import com.miningdim.network.MiningNetwork;
 import com.miningdim.progression.ExperienceServices;
 import com.miningdim.progression.ExperienceSnapshot;
 import com.miningdim.progression.ExperienceTrackHandler;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -60,6 +63,18 @@ public final class JobFrameworkSystem implements Subsystem {
                     JobExperienceTracks.legacySource(job), JobExperienceTracks.track(job));
         }
 
+        // 职业升级即时同步 S2C (job-core-miner-03): ExperienceServices.AWARD_LISTENERS 随进程存活, 跨单人重进有效。
+        ExperienceServices.registerAwardListener((player, award, levelBefore) -> {
+            ResourceLocation trackId = award.trackId();
+            if (MiningConstants.MODID.equals(trackId.getNamespace())
+                    && trackId.getPath().startsWith("job/")
+                    && player instanceof ServerPlayer serverPlayer
+                    && !(serverPlayer instanceof FakePlayer)
+                    && award.snapshot().level() != levelBefore) {
+                syncTo(serverPlayer);
+            }
+        });
+
         // 职业进度存储已并入 entry 唯一权威 capability (第 2.3 节), 此处不再注册第二套玩家 capability。
 
         // 共享效果 DeferredRegister (modBus) + menu DeferredRegister (modBus)。
@@ -93,7 +108,7 @@ public final class JobFrameworkSystem implements Subsystem {
         }
     }
 
-    /** 把某玩家全职业进度下发 S2C 同步客户端镜像 (登录 / OP 改级后调用)。 */
+    /** 把某玩家全职业进度下发 S2C 同步客户端镜像 (登录 / 升级 / OP 改级后调用)。 */
     public void syncTo(ServerPlayer player) {
         Optional<IMiningPlayerData> data = MiningCapabilities.get(player);
         if (data.isEmpty()) {

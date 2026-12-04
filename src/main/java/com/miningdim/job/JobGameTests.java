@@ -2,11 +2,20 @@ package com.miningdim.job;
 
 import com.miningdim.core.MiningConstants;
 import com.miningdim.effect.VulnerabilityEffect;
+import com.miningdim.entry.MiningCapabilities;
 import com.miningdim.entry.MiningPlayerData;
+import com.miningdim.network.JobSyncS2C;
+import com.miningdim.network.MiningNetwork;
 import com.miningdim.testutil.MockGameTestPlayers;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.ReferenceCountUtil;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.BusBuilder;
@@ -16,6 +25,10 @@ import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 职业框架地基 GameTest (JobFramework_Shared_Foundation_DesignSpec 第十二章测试断言 + 实现手册 GameTest 范式)。
@@ -448,5 +461,93 @@ public final class JobGameTests {
             MockGameTestPlayers.logout(player);
         }
         helper.succeed();
+    }
+
+    /** job-core-miner-03: grantXp 未跨级时不得下发 JobSyncS2C。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void jobGrantXpBelowLevelUpDoesNotSendJobSyncS2C(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        EmbeddedChannel channel = (EmbeddedChannel) player.connection.connection.channel();
+        try {
+            drainJobSyncPackets(channel);
+            JobServices.jobService().grantXp(player, JobId.ENGINEER, 500L);
+            helper.assertTrue(JobServices.jobService().level(player, JobId.ENGINEER) == 1,
+                    "500 经验未跨 L2 门槛 (3300), 应保持 L1");
+            List<JobSyncS2C> packets = drainJobSyncPackets(channel);
+            helper.assertTrue(packets.isEmpty(),
+                    "未跨级 grantXp 不应下发 JobSyncS2C, 实发 " + packets.size() + " 条");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** job-core-miner-03: grantXp 跨级时同调用内恰下发 1 条携带新等级的 JobSyncS2C (动态探针取 discriminator)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void jobGrantXpLevelUpSendsExactlyOneJobSyncS2C(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        EmbeddedChannel channel = (EmbeddedChannel) player.connection.connection.channel();
+        try {
+            // 用历史日戳预置 3200 有效经验 (距 L2=3300 差 100), 今日衰减额度保持 0, 与 UTC 日期无关。
+            var data = MiningCapabilities.get(player).orElseThrow();
+            JobProgress progress = data.jobProgress(JobId.ENGINEER);
+            progress.grantXp(2_000L, 1L);
+            progress.grantXp(1_200L, 2L);
+            helper.assertTrue(progress.level() == 1 && progress.xp(JobId.ENGINEER) == 3_200L,
+                    "预置进度应为 L1 / 3200 xp");
+
+            drainJobSyncPackets(channel);
+            JobServices.jobService().grantXp(player, JobId.ENGINEER, 200L);
+            helper.assertTrue(JobServices.jobService().level(player, JobId.ENGINEER) == 2,
+                    "3200 + 200 = 3400 有效经验必须升至 L2");
+
+            List<JobSyncS2C> packets = drainJobSyncPackets(channel);
+            helper.assertTrue(packets.size() == 1,
+                    "跨级 grantXp 必须在同调用内恰发 1 条 JobSyncS2C, 实发 " + packets.size() + " 条");
+            long[] engineer = packets.get(0).levels().get(JobId.ENGINEER);
+            helper.assertTrue(engineer != null && engineer[0] == 2L && engineer[1] == 3_400L,
+                    "JobSyncS2C 必须携带最新等级 2 与经验 3400, 实得 "
+                            + (engineer == null ? "null" : engineer[0] + "/" + engineer[1]));
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static int jobSyncDiscriminator() {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            Map<JobId, long[]> dummy = new EnumMap<>(JobId.class);
+            MiningNetwork.CHANNEL.encodeMessage(new JobSyncS2C(dummy), buf);
+            return buf.readUnsignedByte();
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static List<JobSyncS2C> drainJobSyncPackets(EmbeddedChannel channel) {
+        ResourceLocation mainChannel = new ResourceLocation(MiningConstants.MODID, "main");
+        int expectedDisc = jobSyncDiscriminator();
+        List<JobSyncS2C> found = new ArrayList<>();
+        Object outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            try {
+                if (outbound instanceof ClientboundCustomPayloadPacket payload
+                        && mainChannel.equals(payload.getIdentifier())) {
+                    FriendlyByteBuf copy = new FriendlyByteBuf(payload.getData().copy());
+                    try {
+                        int disc = copy.readVarInt();
+                        if (disc == expectedDisc) {
+                            found.add(JobSyncS2C.decode(copy));
+                        }
+                    } finally {
+                        copy.release();
+                    }
+                }
+            } finally {
+                ReferenceCountUtil.release(outbound);
+            }
+        }
+        return found;
     }
 }

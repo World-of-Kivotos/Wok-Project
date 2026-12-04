@@ -1141,7 +1141,7 @@ public final class ChefGameTests {
         ServerPlayer sated = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
         ChefWindowEffectState.stamp(sated, ChefEffectType.SATIATION, ChefQuality.RADIANT,
                 ChefConfig.satiationSeconds(ChefQuality.RADIANT));
-        sated.getFoodData().setFoodLevel(20);
+        sated.getFoodData().setFoodLevel(18);
         sated.getFoodData().setSaturation(0.0F);
         sated.addEffect(new MobEffectInstance(MobEffects.HUNGER, 200, 0));
         sated.tickCount = 40;
@@ -1163,7 +1163,7 @@ public final class ChefGameTests {
                         + ChefConfig.endurancePctPerMille(ChefQuality.RADIANT));
         ChefWindowEffectState.stamp(enduring, ChefEffectType.ENDURANCE, ChefQuality.RADIANT,
                 ChefConfig.enduranceSeconds(ChefQuality.RADIANT));
-        enduring.getFoodData().setFoodLevel(20);
+        enduring.getFoodData().setFoodLevel(18);
         enduring.getFoodData().setSaturation(0.0F);
         enduring.tickCount = 40;
         hunger.onPlayerTick(new TickEvent.PlayerTickEvent(TickEvent.Phase.END, enduring));

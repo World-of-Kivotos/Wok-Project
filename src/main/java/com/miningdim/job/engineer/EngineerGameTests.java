@@ -1182,4 +1182,101 @@ public final class EngineerGameTests {
     private static boolean approx(float a, float b) {
         return Math.abs(a - b) < 1.0e-4;
     }
+
+    // ============================================================
+    // job-engineer-03: NanoAnvilGuard 走真实 AnvilMenu / GrindstoneMenu 拦截纳米甲修复
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nanoAnvilGuardBlocksMaterialAndMergeRepairButAllowsBookAndRename(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            net.minecraft.world.inventory.AnvilMenu menu =
+                    new net.minecraft.world.inventory.AnvilMenu(1, player.getInventory());
+
+            // (a) 已损耗纳米重塑钻石胸甲 + 钻石 (材料修) -> 拦截, 结果槽为空。
+            ItemStack damagedNano = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            damagedNano.setDamageValue(120);
+            NanoNbt.writeEffects(damagedNano, java.util.EnumSet.of(NanoEffect.RESHAPE));
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND));
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧钻石修复带纳米特效的损耗胸甲必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            // (b) 已损耗纳米胸甲 + 同款钻石胸甲 (同物合并修) -> 拦截, 结果槽为空。
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND_CHESTPLATE));
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧同物合并修复带纳米特效的损耗胸甲必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            // (c) 已损耗纳米胸甲 + 耐久 I 附魔书 -> 放行, 结果槽非空且不回耐久。
+            ItemStack book = net.minecraft.world.item.EnchantedBookItem.createForEnchantment(
+                    new net.minecraft.world.item.enchantment.EnchantmentInstance(
+                            net.minecraft.world.item.enchantment.Enchantments.UNBREAKING, 1));
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(book);
+            menu.createResult();
+            ItemStack bookOut = menu.getSlot(2).getItem();
+            helper.assertFalse(bookOut.isEmpty(), "铁砧给纳米胸甲打附魔书必须放行");
+            helper.assertTrue(bookOut.getDamageValue() == 120,
+                    "附魔书输出不得回耐久, 实得 damage=" + bookOut.getDamageValue());
+
+            // (d) 纯改名 (右槽为空) -> 放行, 结果槽非空。
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(ItemStack.EMPTY);
+            menu.setItemName("NanoTest");
+            menu.createResult();
+            helper.assertFalse(menu.getSlot(2).getItem().isEmpty(), "铁砧对纳米胸甲纯改名必须放行");
+
+            // (e) 对照: 无纳米特效的普通损耗钻石胸甲 + 钻石 -> 放行。
+            ItemStack plain = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            plain.setDamageValue(120);
+            menu.getSlot(0).set(plain);
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND));
+            menu.setItemName("");
+            menu.createResult();
+            helper.assertFalse(menu.getSlot(2).getItem().isEmpty(), "对照校验: 普通钻石胸甲铁砧修复必须照常放行");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nanoAnvilGuardBlocksGrindstoneMergeButAllowsSingleDisenchant(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            net.minecraft.world.inventory.GrindstoneMenu menu =
+                    new net.minecraft.world.inventory.GrindstoneMenu(1, player.getInventory());
+
+            ItemStack nano = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            nano.setDamageValue(150);
+            NanoNbt.writeEffects(nano, java.util.EnumSet.of(NanoEffect.SHIELD));
+            ItemStack plain = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            plain.setDamageValue(150);
+
+            // 双件合并 (纳米在上 / 纳米在下) 均拦截。
+            menu.getSlot(0).set(nano.copy());
+            menu.getSlot(1).set(plain.copy());
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "砂轮双件合并 (纳米在上) 必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            menu.getSlot(0).set(plain.copy());
+            menu.getSlot(1).set(nano.copy());
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "砂轮双件合并 (纳米在下) 必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            // 单件祛魔放行。
+            ItemStack enchantedNano = nano.copy();
+            enchantedNano.enchant(net.minecraft.world.item.enchantment.Enchantments.UNBREAKING, 1);
+            menu.getSlot(0).set(enchantedNano);
+            menu.getSlot(1).set(ItemStack.EMPTY);
+            helper.assertFalse(menu.getSlot(2).getItem().isEmpty(), "砂轮单件纳米甲祛魔必须放行");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
 }

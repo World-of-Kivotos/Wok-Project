@@ -972,4 +972,66 @@ public final class GeneratorRuntimeGameTests {
         }
         helper.succeed();
     }
+
+    /** power-04: 取放燃料芯或运行期燃料失效暂停不得清零 20 tick 反应余数，防 19 tick 循环取放免扣耐久。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void removingAndReinsertingFuelCorePreservesReactionTickRemainder(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+            for (int tick = 0; tick < 19; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.fuelCore().getDamageValue() == 0
+                            && controller.reactionTickRemainder() == 19,
+                    "运行 19 tick 后耐久应仍为 0 且余数为 19, 实得 dmg="
+                            + controller.fuelCore().getDamageValue()
+                            + " rem=" + controller.reactionTickRemainder());
+
+            ItemStack pulled = controller.inventory().getStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE).copy();
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, ItemStack.EMPTY);
+            helper.assertTrue(controller.state() == GeneratorState.IDLE
+                            && controller.reactionTickRemainder() == 19,
+                    "取出燃料芯进入 IDLE 后余数必须保留 19, 实得 state="
+                            + controller.state() + " rem=" + controller.reactionTickRemainder());
+            controller.serverTick();
+            helper.assertTrue(controller.reactionTickRemainder() == 19,
+                    "IDLE 空转 tick 不得重置余数, 实得 " + controller.reactionTickRemainder());
+
+            CompoundTag savedIdle = controller.saveWithoutMetadata();
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            GeneratorBlockEntity reloadedIdle = new GeneratorBlockEntity(anchor,
+                    helper.getLevel().getBlockState(anchor));
+            reloadedIdle.load(savedIdle);
+            helper.assertTrue(reloadedIdle.state() == GeneratorState.IDLE
+                            && reloadedIdle.reactionTickRemainder() == 19,
+                    "无芯 IDLE 存档重载后必须保留余数 19, 实得 " + reloadedIdle.reactionTickRemainder());
+
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, pulled);
+            helper.assertTrue(controller.state() == GeneratorState.RUNNING,
+                    "放回燃料芯后应立即恢复 RUNNING");
+            controller.serverTick();
+            helper.assertTrue(controller.fuelCore().getDamageValue() == 1
+                            && controller.reactionTickRemainder() == 0,
+                    "放回后再运行 1 tick (累计 20 tick) 必须扣 1 点耐久并归零余数, 实得 dmg="
+                            + controller.fuelCore().getDamageValue()
+                            + " rem=" + controller.reactionTickRemainder());
+
+            // 同步锁死 tickRunning 的燃料失效分支 (不经 onContentsChanged): 原地耗尽耐久后暂停同样保留余数。
+            for (int tick = 0; tick < 11; tick++) {
+                controller.serverTick();
+            }
+            controller.fuelCore().setDamageValue(controller.fuelCore().getMaxDamage());
+            controller.serverTick();
+            helper.assertTrue(controller.state() == GeneratorState.IDLE
+                            && controller.reactionTickRemainder() == 11,
+                    "tickRunning 燃料失效暂停时也必须保留余数 11, 实得 state="
+                            + controller.state() + " rem=" + controller.reactionTickRemainder());
+        } finally {
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
 }

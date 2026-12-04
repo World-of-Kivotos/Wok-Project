@@ -299,7 +299,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
                         worldPosition, spec().id(), fuel.getDamageValue(), fuel.getMaxDamage());
             }
             state = GeneratorState.IDLE;
-            reactionTickRemainder = 0;
+            // 取放或配置下调导致的暂停不重置 reactionTickRemainder (power-04), 仅满 20 tick 扣耐久或 NBT 重置时归零。
             bufferRejectionFe = 0;
             coolWithoutReaction();
             setChanged();
@@ -389,7 +389,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
             if (state != GeneratorState.SCRAM) {
                 state = GeneratorState.IDLE;
             }
-            reactionTickRemainder = 0;
+            // 取出/替换燃料芯不重置 20 tick 反应余数 (power-04), 防止每 19 tick 手动取放规避耐久损耗。
             return;
         }
         if (fuseState == GeneratorFuseState.TRIPPED) {

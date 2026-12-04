@@ -7,12 +7,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.energy.IEnergyStorage;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import org.slf4j.Logger;
@@ -63,6 +65,8 @@ public final class EnergyNetworkManager {
     private final Set<EnergyNetwork> networks = Collections.newSetFromMap(new IdentityHashMap<>());
     /** 仅含端点脏、有缓存端点或仍需冷却的网络；稳态 tick 不遍历孤立线缆网。 */
     private final Set<EnergyNetwork> activeNetworks = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** 未加载邻格所在区块键 (ChunkPos.asLong) -> 等待该区块加载后重扫端点的网络集合 (power-05)。 */
+    private final Map<Long, Set<EnergyNetwork>> pendingByChunk = new HashMap<>();
     /** 测试用精确面端点；生产路径恒空。 */
     private final Map<EnergyEndpointKey, IEnergyStorage> syntheticEndpoints = new HashMap<>();
     /** 旧测试兼容的任意面合成端点；新测试应使用精确面重载。 */
@@ -84,10 +88,20 @@ public final class EnergyNetworkManager {
         return INSTANCES.computeIfAbsent(level, l -> new EnergyNetworkManager(l.dimension()));
     }
 
-    /** 由 PowerSystem 接线: 每 level tick END 结算, level 卸载时释放实例 (防内存泄漏)。 */
+    /** 由 PowerSystem 接线: 每 level tick END 结算, 区块加载唤醒待扫网络, level 卸载时释放实例 (防内存泄漏)。 */
     public static void register(IEventBus forgeBus) {
         forgeBus.addListener(EnergyNetworkManager::onLevelTick);
+        forgeBus.addListener(EnergyNetworkManager::onChunkLoad);
         forgeBus.addListener(EnergyNetworkManager::onLevelUnload);
+    }
+
+    private static void onChunkLoad(ChunkEvent.Load event) {
+        if (event.getLevel() instanceof ServerLevel serverLevel) {
+            EnergyNetworkManager manager = INSTANCES.get(serverLevel);
+            if (manager != null) {
+                manager.onChunkLoaded(event.getChunk().getPos());
+            }
+        }
     }
 
     private static void onLevelTick(TickEvent.LevelTickEvent event) {
@@ -159,6 +173,7 @@ public final class EnergyNetworkManager {
                 net.faults.addAll(other.faults);
                 // 合并两网时取较热者为并网后网温 (保守: 不因并网凭空散热)。
                 net.temperatureC = Math.max(net.temperatureC, other.temperatureC);
+                clearPendingChunks(other);
                 networks.remove(other);
                 activeNetworks.remove(other);
             }
@@ -185,6 +200,7 @@ public final class EnergyNetworkManager {
         for (BlockPos member : net.cables.keySet()) {
             byCable.remove(member);
         }
+        clearPendingChunks(net);
         networks.remove(net);
         activeNetworks.remove(net);
 
@@ -198,6 +214,46 @@ public final class EnergyNetworkManager {
             net.endpointsDirty = true;
             activeNetworks.add(net);
         }
+    }
+
+    /** 区块加载后唤醒等待该区块的所有网络: 仅标脏并加入活跃集，绝不在 ChunkEvent.Load 内触碰世界避免死锁。 */
+    public void onChunkLoaded(ChunkPos chunkPos) {
+        long key = chunkPos.toLong();
+        Set<EnergyNetwork> waiting = pendingByChunk.remove(key);
+        if (waiting == null) {
+            return;
+        }
+        for (EnergyNetwork net : waiting) {
+            net.pendingChunks.remove(key);
+            if (networks.contains(net)) {
+                net.endpointsDirty = true;
+                activeNetworks.add(net);
+            }
+        }
+    }
+
+    private void trackPendingChunk(EnergyNetwork net, BlockPos unloadedNeighbour) {
+        long key = ChunkPos.asLong(unloadedNeighbour);
+        if (net.pendingChunks.add(key)) {
+            pendingByChunk.computeIfAbsent(key,
+                    k -> Collections.newSetFromMap(new IdentityHashMap<>())).add(net);
+        }
+    }
+
+    private void clearPendingChunks(EnergyNetwork net) {
+        if (net.pendingChunks.isEmpty()) {
+            return;
+        }
+        for (long key : net.pendingChunks) {
+            Set<EnergyNetwork> waiting = pendingByChunk.get(key);
+            if (waiting != null) {
+                waiting.remove(net);
+                if (waiting.isEmpty()) {
+                    pendingByChunk.remove(key);
+                }
+            }
+        }
+        net.pendingChunks.clear();
     }
 
     private void reindexComponents(Map<BlockPos, CableProfile> members, EnergyNetwork source) {
@@ -509,6 +565,28 @@ public final class EnergyNetworkManager {
         return net != null && activeNetworks.contains(net);
     }
 
+    /** 该坐标所属网当前是否标记待重扫端点 (power-05 测试探针)。 */
+    public boolean debugEndpointsDirtyAt(BlockPos pos) {
+        EnergyNetwork net = byCable.get(pos);
+        return net != null && net.endpointsDirty;
+    }
+
+    /** 指定线缆所属网当前是否登记等待该未加载区块 (power-05 测试探针)。 */
+    public boolean debugIsPendingChunk(ChunkPos chunkPos, BlockPos cablePos) {
+        EnergyNetwork net = byCable.get(cablePos);
+        if (net == null) {
+            return false;
+        }
+        Set<EnergyNetwork> waiting = pendingByChunk.get(chunkPos.toLong());
+        return waiting != null && waiting.contains(net);
+    }
+
+    /** 当前登记等待该区块加载的网络数量 (power-05 合网/拆网防泄漏探针)。 */
+    public int debugPendingNetworkCountForChunk(ChunkPos chunkPos) {
+        Set<EnergyNetwork> waiting = pendingByChunk.get(chunkPos.toLong());
+        return waiting == null ? 0 : waiting.size();
+    }
+
     /** 注入一个合成端点 (仅 GameTest 用): 令真实 settle 循环像遇到真机器一样拉/推它, 无需注册测试方块。 */
     public void debugPutSyntheticEndpoint(BlockPos pos, IEnergyStorage storage) {
         syntheticAnySideEndpoints.put(pos, storage);
@@ -690,6 +768,7 @@ public final class EnergyNetworkManager {
     }
 
     private void recomputeEndpoints(ServerLevel level, EnergyNetwork net) {
+        clearPendingChunks(net);
         Set<EnergyEndpointKey> rebuilt = new TreeSet<>();
         Map<EnergyEndpointKey, BlockPos> attachedCables = new TreeMap<>();
         for (BlockPos cable : net.cables.keySet()) {
@@ -699,6 +778,10 @@ public final class EnergyNetworkManager {
                     continue;
                 }
                 EnergyEndpointKey endpoint = new EnergyEndpointKey(neighbour, dir.getOpposite());
+                if (!isSyntheticEndpoint(endpoint) && !level.hasChunkAt(neighbour)) {
+                    trackPendingChunk(net, neighbour);
+                    continue;
+                }
                 if (capAt(level, endpoint) != null) {
                     rebuilt.add(endpoint);
                     attachedCables.put(endpoint, cable);
@@ -836,6 +919,10 @@ public final class EnergyNetworkManager {
         net.stored -= distanceLoss;
         net.lastDistanceLossFe = Math.addExact(net.lastDistanceLossFe, distanceLoss);
         net.totalDistanceLossFe = Math.addExact(net.totalDistanceLossFe, distanceLoss);
+    }
+
+    private boolean isSyntheticEndpoint(EnergyEndpointKey endpoint) {
+        return syntheticEndpoints.containsKey(endpoint) || syntheticAnySideEndpoints.containsKey(endpoint.pos());
     }
 
     private IEnergyStorage capAt(ServerLevel level, EnergyEndpointKey endpoint) {

@@ -1280,4 +1280,115 @@ public final class EnergyCableGameTests {
             helper.succeed();
         });
     }
+
+    /** power-05: 邻格位于未加载区块时登记 pendingByChunk，区块加载回调唤醒标脏并入活跃集于下 tick 重扫。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY,
+            batch = "energy_cable_pending_chunk", timeoutTicks = 40)
+    public static void unloadedNeighbourChunkRegistersPendingAndChunkLoadWakesRescan(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos farCable = new BlockPos(16_000, 64, 15);
+        BlockPos unloadedNeighbour = farCable.south();
+        net.minecraft.world.level.ChunkPos targetChunk = new net.minecraft.world.level.ChunkPos(unloadedNeighbour);
+        helper.assertFalse(level.hasChunkAt(unloadedNeighbour),
+                "前提校验: 目标邻格区块应处于未加载状态 " + targetChunk);
+
+        manager.addCable(farCable, ConductorMaterial.IRON);
+        Runnable cleanup = () -> manager.removeCable(farCable);
+        helper.runAfterDelay(1, () -> {
+            try {
+                helper.assertFalse(manager.debugEndpointsDirtyAt(farCable), "首轮结算后 endpointsDirty 应清零");
+                helper.assertFalse(manager.debugNetworkActiveAt(farCable), "无端点网络首轮结算后应退出活跃集");
+                helper.assertTrue(manager.debugIsPendingChunk(targetChunk, farCable),
+                        "遇到未加载邻格时必须将邻格区块登记到 pendingByChunk");
+
+                manager.onChunkLoaded(targetChunk);
+                helper.assertFalse(manager.debugIsPendingChunk(targetChunk, farCable),
+                        "onChunkLoaded 消费后应从 pendingByChunk 移除该区块");
+                helper.assertTrue(manager.debugEndpointsDirtyAt(farCable),
+                        "onChunkLoaded 必须将等待网络置 endpointsDirty=true");
+                helper.assertTrue(manager.debugNetworkActiveAt(farCable),
+                        "onChunkLoaded 必须将等待网络重新加入 activeNetworks");
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertFalse(manager.debugEndpointsDirtyAt(farCable),
+                        "被唤醒网络在下一 tick 必须实际执行端点重扫");
+                helper.assertTrue(manager.debugIsPendingChunk(targetChunk, farCable),
+                        "若邻格区块仍未加载，重扫后应重新登记等待");
+            } finally {
+                cleanup.run();
+            }
+            helper.assertFalse(manager.debugIsPendingChunk(targetChunk, farCable),
+                    "拆除最后一根线缆后 pendingByChunk 不得残留旧网");
+            helper.succeed();
+        });
+    }
+
+    /** power-05: 合网吞并 other 与拆网移除旧网时必须同步摘净 pendingByChunk，防止旧网引用泄漏。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY,
+            batch = "energy_cable_pending_chunk", timeoutTicks = 40)
+    public static void mergeAndSplitPurgeStaleNetworksFromPendingChunkMap(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos cableA = new BlockPos(16_032, 64, 15);
+        BlockPos cableMid = new BlockPos(16_033, 64, 15);
+        BlockPos cableB = new BlockPos(16_034, 64, 15);
+        net.minecraft.world.level.ChunkPos targetChunk = new net.minecraft.world.level.ChunkPos(cableA.south());
+        helper.assertFalse(level.hasChunkAt(cableA.south()),
+                "前提校验: 邻格区块应未加载 " + targetChunk);
+
+        manager.addCable(cableA, ConductorMaterial.IRON);
+        manager.addCable(cableB, ConductorMaterial.IRON);
+        Runnable cleanup = () -> {
+            manager.removeCable(cableMid);
+            manager.removeCable(cableA);
+            manager.removeCable(cableB);
+        };
+        helper.runAfterDelay(1, () -> {
+            try {
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 2,
+                        "两张独立网络应各自登记等待邻格区块, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+                manager.addCable(cableMid, ConductorMaterial.IRON);
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 1,
+                        "合网吞并 other 后必须立即摘除被合并旧网, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 1,
+                        "合网重扫后应保持 1 张等待网络, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+                manager.removeCable(cableMid);
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 0,
+                        "拆网时必须立即摘净旧网 pendingByChunk 映射, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+        helper.runAfterDelay(3, () -> {
+            try {
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 2,
+                        "拆网后的两个新分量重扫后应重新登记 2 张网络, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+            } finally {
+                cleanup.run();
+            }
+            helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 0,
+                    "全部线缆移除后 pendingByChunk 必须归零, 实得 "
+                            + manager.debugPendingNetworkCountForChunk(targetChunk));
+            helper.succeed();
+        });
+    }
 }

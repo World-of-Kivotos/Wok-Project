@@ -56,6 +56,14 @@ public final class ClientFeedback {
         lastPlayerCount = msg.playerCount();
     }
 
+    /** 离开矿洞维度或登出服务器时清空实例状态快照, 防止重入前闪现旧数据。 */
+    public static void clear() {
+        lastInstanceId = -1L;
+        lastGenState = GenState.PENDING;
+        lastGenProgress = 0.0f;
+        lastPlayerCount = 0;
+    }
+
     public static long lastInstanceId() {
         return lastInstanceId;
     }

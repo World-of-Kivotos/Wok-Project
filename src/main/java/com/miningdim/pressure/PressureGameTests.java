@@ -556,6 +556,58 @@ public final class PressureGameTests {
         helper.succeed();
     }
 
+    /**
+     * client-runtime-crash-05: 校验纯数据 {@code ClientDangerState} 的接收与离开维度/登出清空契约
+     * (本用例不触碰任何 {@code net.minecraft.client.*} 类, 专用 GameTestServer 安全)。
+     */
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void clientDangerStateAcceptAndClearResetsSnapshot(GameTestHelper helper) {
+        try {
+            com.miningdim.network.ClientDangerState.clear();
+            helper.assertTrue(!com.miningdim.network.ClientDangerState.hasData(),
+                    "clear 后 hasData 应为 false");
+
+            com.miningdim.network.DangerSyncS2C sync = new com.miningdim.network.DangerSyncS2C(
+                    42L, 75.5F, 100.0F, (byte) IMiningNetwork.DangerTier.HIGH.ordinal(), 0.66F);
+            com.miningdim.network.ClientDangerState.accept(sync);
+            helper.assertTrue(com.miningdim.network.ClientDangerState.hasData(),
+                    "accept 后 hasData 应为 true");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.instanceId() == 42L,
+                    "instanceId 应为 42");
+            helper.assertTrue(Math.abs(com.miningdim.network.ClientDangerState.danger() - 75.5F) < 1e-4F,
+                    "danger 应为 75.5");
+            helper.assertTrue(Math.abs(com.miningdim.network.ClientDangerState.dangerMax() - 100.0F) < 1e-4F,
+                    "dangerMax 应为 100.0");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.tier() == IMiningNetwork.DangerTier.HIGH,
+                    "tier 应为 HIGH");
+            helper.assertTrue(Math.abs(com.miningdim.network.ClientDangerState.lightDimFactor() - 0.66F) < 1e-4F,
+                    "lightDimFactor 应为 0.66");
+
+            // 兼容 2 参 sendDanger 重载 (instanceId = -1L): hasData 仍必须为 true。
+            com.miningdim.network.ClientDangerState.accept(new com.miningdim.network.DangerSyncS2C(
+                    -1L, 12.0F, 100.0F, (byte) IMiningNetwork.DangerTier.ALERT.ordinal(), 0.33F));
+            helper.assertTrue(com.miningdim.network.ClientDangerState.hasData(),
+                    "instanceId=-1 的同步包也应标记 hasData=true");
+
+            com.miningdim.network.ClientDangerState.clear();
+            helper.assertTrue(!com.miningdim.network.ClientDangerState.hasData(),
+                    "二次 clear 后 hasData 必须复位为 false");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.instanceId() == -1L,
+                    "clear 后 instanceId 必须复位为 -1");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.danger() == 0.0F,
+                    "clear 后 danger 必须复位为 0");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.dangerMax() == 1.0F,
+                    "clear 后 dangerMax 必须复位为 1");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.tier() == IMiningNetwork.DangerTier.SAFE,
+                    "clear 后 tier 必须复位为 SAFE");
+            helper.assertTrue(com.miningdim.network.ClientDangerState.lightDimFactor() == 0.0F,
+                    "clear 后 lightDimFactor 必须复位为 0");
+        } finally {
+            com.miningdim.network.ClientDangerState.clear();
+        }
+        helper.succeed();
+    }
+
     private static void restoreAbuseSeam(MiningAbuseSeam.Handler previous) {
         if (previous == null) {
             MiningAbuseSeam.unbind();

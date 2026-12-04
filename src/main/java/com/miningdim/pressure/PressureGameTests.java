@@ -1,21 +1,34 @@
 package com.miningdim.pressure;
 
 import com.miningdim.core.Difficulty;
+import com.miningdim.core.GenState;
+import com.miningdim.core.IInstanceManager;
 import com.miningdim.core.IMiningConfig;
+import com.miningdim.core.IMiningNetwork;
+import com.miningdim.core.InstanceState;
+import com.miningdim.core.MobInstanceTag;
+import com.miningdim.core.RegionBox;
 import com.miningdim.testutil.MockGameTestPlayers;
 import com.miningdim.trap.DynamicTrapEngine;
 import com.miningdim.trap.TrapParams;
 import com.miningdim.trap.TrapSystem;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Mob;
 import net.minecraftforge.eventbus.api.BusBuilder;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * 动态压力子系统 GameTest。聚焦 Major 缺陷四 (耐压 danger 时间项接线) 的回归断言:
@@ -261,11 +274,140 @@ public final class PressureGameTests {
         helper.succeed();
     }
 
+    // ============================================================
+    // mine-instance-05: 刷怪节拍按玩家 UUID 独立调度, 离区清理不泄漏
+    // ============================================================
+
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void spawnScheduleIsIndependentPerPlayerAndClearedOnLeave(GameTestHelper helper) {
+        MobPressureSystem.InstanceSpawnState state = new MobPressureSystem.InstanceSpawnState();
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        long now = 24_000L;
+
+        helper.assertTrue(state.spawnAllows(p1, 0L) && state.spawnAllows(p1, now),
+                "从未刷怪的玩家首次必须放行 (哨兵 Long.MIN_VALUE 不溢出)");
+        state.scheduleNextSpawn(p1, now + 280L);
+        helper.assertFalse(state.spawnAllows(p1, now + 279L),
+                "p1 冷却未满 (279 < 280) 必须挡住");
+        helper.assertTrue(state.spawnAllows(p1, now + 280L),
+                "p1 冷却边界 (280 >= 280) 必须放行");
+        helper.assertTrue(state.spawnAllows(p2, now),
+                "同实例另一名玩家 p2 不得被 p1 的刷怪节拍挡住");
+
+        state.clearNextSpawn(p1);
+        helper.assertTrue(state.nextSpawnTickOf(p1) == Long.MIN_VALUE && state.spawnAllows(p1, now),
+                "离区清理后 p1 节拍条目必须移除");
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tickPlayerSchedulesTwoPlayersIndependentlyInSharedInstance(GameTestHelper helper) {
+        MobPressureSystem worker = new MobPressureSystem();
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        long instanceId = 905_001L;
+        InstanceState inst = new InstanceState(instanceId, 1L, Difficulty.MEDIUM,
+                new RegionBox(origin.getX() - 32, origin.getY() - 8, origin.getZ() - 32, 64, 32, 64),
+                null, true, 0L, GenState.READY);
+        inst.setActive(true);
+        boolean[] inside = {true};
+        IInstanceManager mgr = new SingleInstanceManager(inst, inside);
+        IMiningConfig config = new SpawnTestConfig();
+        IMiningNetwork network = new NoopNetwork();
+
+        ServerPlayer p1 = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer p2 = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            p1.moveTo(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5);
+            p2.moveTo(origin.getX() + 4.5, origin.getY(), origin.getZ() + 0.5);
+
+            // 初始化压力态并跳过 200t 出生冻结, 使两人在同一 now=5000 处于同相位、同 LIGHT 档。
+            long now = 5_000L;
+            PlayerMiningData d1 = worker.danger().onEnter(p1.getUUID(), instanceId, now - 40L);
+            d1.setSpawnFreezeUntil(now - 1L);
+            PlayerMiningData d2 = worker.danger().onEnter(p2.getUUID(), instanceId, now - 40L);
+            d2.setSpawnFreezeUntil(now - 1L);
+
+            worker.tickPlayer(p1, level, mgr, config, network, now, 20);
+            worker.tickPlayer(p2, level, mgr, config, network, now, 20);
+
+            MobPressureSystem.InstanceSpawnState ss = worker.spawnStateForTest(instanceId);
+            helper.assertTrue(ss != null, "刷怪调度态必须已创建");
+            long expectedNext = now + SpawnTier.LIGHT.spawnIntervalTicks();
+            helper.assertTrue(ss.nextSpawnTickOf(p1.getUUID()) == expectedNext,
+                    "p1 必须在 now=" + now + " 推进到 " + expectedNext + ", 实得 " + ss.nextSpawnTickOf(p1.getUUID()));
+            helper.assertTrue(ss.nextSpawnTickOf(p2.getUUID()) == expectedNext,
+                    "同实例同相位 p2 不得被 p1 抢光节拍, 期望 " + expectedNext + ", 实得 " + ss.nextSpawnTickOf(p2.getUUID()));
+
+            // p1 走出 region 时只清 p1 的节拍条目, p2 保持不变。
+            inside[0] = false;
+            worker.tickPlayer(p1, level, mgr, config, network, now + 20L, 20);
+            helper.assertTrue(ss.nextSpawnTickOf(p1.getUUID()) == Long.MIN_VALUE,
+                    "p1 离区后节拍条目必须清除");
+            helper.assertTrue(ss.nextSpawnTickOf(p2.getUUID()) == expectedNext,
+                    "p1 离区不得误清 p2 的节拍条目");
+        } finally {
+            discardTaggedMobs(level, origin, instanceId);
+            MockGameTestPlayers.logout(p1);
+            MockGameTestPlayers.logout(p2);
+        }
+        helper.succeed();
+    }
+
+    private static void discardTaggedMobs(ServerLevel level, BlockPos center, long instanceId) {
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(center).inflate(48.0);
+        for (Mob mob : level.getEntitiesOfClass(Mob.class, box,
+                m -> Long.valueOf(instanceId).equals(MobInstanceTag.instanceIdOf(m)))) {
+            mob.discard();
+        }
+    }
+
+    private static class SpawnTestConfig extends DangerTestConfig {
+        @Override public int mobMaxPerInstance() { return 30; }
+        @Override public int mobMaxPerPlayer() { return 6; }
+        @Override public int mobSpawnRadius() { return 20; }
+        @Override public double mobBehindPlayerChance() { return 0.0; }
+    }
+
+    private static final class SingleInstanceManager implements IInstanceManager {
+        private final InstanceState instance;
+        private final boolean[] inside;
+
+        SingleInstanceManager(InstanceState instance, boolean[] inside) {
+            this.instance = instance;
+            this.inside = inside;
+        }
+
+        @Override public InstanceState regionAt(int worldX, int worldZ) { return inside[0] ? instance : null; }
+        @Override public Optional<InstanceState> byId(long instanceId) {
+            return instanceId == instance.instanceId() ? Optional.of(instance) : Optional.empty();
+        }
+        @Override public CompletableFuture<InstanceState> allocate(ServerPlayer r, Difficulty d) { throw new UnsupportedOperationException(); }
+        @Override public void onPlayerEnter(long id, ServerPlayer p) { throw new UnsupportedOperationException(); }
+        @Override public void onPlayerLeave(long id, ServerPlayer p) { throw new UnsupportedOperationException(); }
+        @Override public void release(long id) { throw new UnsupportedOperationException(); }
+        @Override public int activeInstanceCount() { return 1; }
+        @Override public Collection<InstanceState> snapshot() { return List.of(instance); }
+        @Override public void forEach(Consumer<InstanceState> action) { action.accept(instance); }
+        @Override public long nextSeedFor(long id) { throw new UnsupportedOperationException(); }
+        @Override public RegionBox slideRegion(long id, long s) { throw new UnsupportedOperationException(); }
+        @Override public long deriveNextResetSeed(long id) { throw new UnsupportedOperationException(); }
+    }
+
+    private static final class NoopNetwork implements IMiningNetwork {
+        @Override public void sendDanger(ServerPlayer p, long id, float d, float m, DangerTier t, float l) {}
+        @Override public void sendDanger(ServerPlayer p, float d) {}
+        @Override public void sendTeleportResult(ServerPlayer p, TeleportResult r, long id, int q, String k) {}
+        @Override public void sendInstanceStatus(ServerPlayer p, InstanceState i, float g) {}
+        @Override public void openGui(ServerPlayer p, String m) {}
+    }
+
     /**
      * 最小 IMiningConfig 替身: 仅 danger 子表方法返回 16.2.6 spec 默认值 (本测试 evaluate 仅触达这些)。
      * 其余方法抛 UnsupportedOperationException —— 本测试不该读它们, 一旦被读即被测路径意外扩散 (异常痛纪律, 不静默返默认值)。
      */
-    private static final class DangerTestConfig implements IMiningConfig {
+    private static class DangerTestConfig implements IMiningConfig {
         @Override public double dangerMax() { return 1.0; }
         @Override public double dangerWeightZone() { return 1.0; }
         @Override public double dangerWeightTime() { return 0.5; }

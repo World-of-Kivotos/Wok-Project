@@ -24,6 +24,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -77,7 +78,7 @@ public final class MobPressureSystem {
     /** 怪物所属实例标记的反查表 (mob UUID -> instanceId), 供死亡回收计数 (10.5 step6)。 */
     private final Map<UUID, Long> mobInstanceIndex = new ConcurrentHashMap<>();
 
-    /** 各实例刷怪调度态 (instanceId -> 下次可刷怪 tick + 各玩家身后刷怪冷却)。 */
+    /** 各实例刷怪调度态 (instanceId -> 各玩家下次可刷怪 tick + 身后刷怪冷却)。 */
     private final Map<Long, InstanceSpawnState> spawnStates = new ConcurrentHashMap<>();
 
     /** danger 计算核心 + 每玩家压力态注册表。本子系统自持。 */
@@ -132,18 +133,22 @@ public final class MobPressureSystem {
      * 对单个矿山内玩家推进压力评估 + 刷怪 (10.2/10.3/10.4 主路径)。
      * 不在任何实例 region (缓冲带/隔层) 或实例 active=false 的玩家跳过并清其压力态 (12.7)。
      */
-    private void tickPlayer(ServerPlayer player, ServerLevel mining, IInstanceManager instances,
-                            IMiningConfig config, IMiningNetwork network, long now, int evalInterval) {
+    void tickPlayer(ServerPlayer player, ServerLevel mining, IInstanceManager instances,
+                    IMiningConfig config, IMiningNetwork network, long now, int evalInterval) {
+        UUID playerId = player.getUUID();
         InstanceState instance = instances.regionAt(player.getBlockX(), player.getBlockZ());
         if (instance == null || !instance.active()) {
-            danger.onLeave(player.getUUID());
+            clearPlayerPressureAndSchedule(playerId);
             return;
         }
 
-        PlayerMiningData data = danger.get(player.getUUID());
+        PlayerMiningData data = danger.get(playerId);
         if (data == null || data.instanceId() != instance.instanceId()) {
+            if (data != null) {
+                clearSpawnSchedule(data.instanceId(), playerId);
+            }
             // 首次观测或跨实例移动: 初始化压力态并起冻结窗口 (14.2 步骤 11 / 11.7)。
-            data = danger.onEnter(player.getUUID(), instance.instanceId(), now);
+            data = danger.onEnter(playerId, instance.instanceId(), now);
             data.setSpawnFreezeUntil(now + SPAWN_FREEZE_TICKS);
         }
 
@@ -179,10 +184,10 @@ public final class MobPressureSystem {
         }
 
         InstanceSpawnState ss = spawnStates.computeIfAbsent(instance.instanceId(), id -> new InstanceSpawnState());
-        if (now < ss.nextSpawnTick) {
-            return; // 刷怪间隔未到
+        if (!ss.spawnAllows(playerId, now)) {
+            return; // 该玩家刷怪间隔未到
         }
-        ss.nextSpawnTick = now + tier.spawnIntervalTicks();
+        ss.scheduleNextSpawn(playerId, now + tier.spawnIntervalTicks());
 
         spawnWave(player, mining, instance, tier, config, ss, now);
     }
@@ -442,15 +447,44 @@ public final class MobPressureSystem {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        danger.onLeave(event.getEntity().getUUID());
+        clearPlayerPressureAndSchedule(event.getEntity().getUUID());
     }
 
     @SubscribeEvent
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
-        // 离开矿山维度即清压力态 (再进入时 onEnter 重置)。
+        // 离开矿山维度即清压力态与刷怪节拍 (再进入时 onEnter 重建)。
         if (event.getFrom().equals(MiningConstants.MINING_LEVEL)) {
-            danger.onLeave(event.getEntity().getUUID());
+            clearPlayerPressureAndSchedule(event.getEntity().getUUID());
         }
+    }
+
+    @SubscribeEvent
+    public void onPlayerDeath(LivingDeathEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player
+                && player.level().dimension().equals(MiningConstants.MINING_LEVEL)) {
+            clearPlayerPressureAndSchedule(player.getUUID());
+        }
+    }
+
+    /** 清理玩家压力态及其在当前实例的刷怪节拍条目。 */
+    private void clearPlayerPressureAndSchedule(UUID playerId) {
+        PlayerMiningData prev = danger.get(playerId);
+        if (prev != null) {
+            clearSpawnSchedule(prev.instanceId(), playerId);
+        }
+        danger.onLeave(playerId);
+    }
+
+    private void clearSpawnSchedule(long instanceId, UUID playerId) {
+        InstanceSpawnState ss = spawnStates.get(instanceId);
+        if (ss != null) {
+            ss.clearNextSpawn(playerId);
+        }
+    }
+
+    /** 仅供同包回归测试读取某实例的刷怪调度态。 */
+    InstanceSpawnState spawnStateForTest(long instanceId) {
+        return spawnStates.get(instanceId);
     }
 
     /**
@@ -470,10 +504,30 @@ public final class MobPressureSystem {
     // ---- 每实例刷怪调度态 ----
 
     static final class InstanceSpawnState {
-        /** 下次允许刷怪的 tick (按 tier 间隔推进)。 */
-        long nextSpawnTick = Long.MIN_VALUE;
+        /** 各玩家下次允许刷怪的 tick (按各自 tier 间隔独立推进, DG-3 / 10.4)。 */
+        private final Map<UUID, Long> nextSpawnTick = new HashMap<>();
         /** 各玩家身后刷怪上次落地 tick (9.7 同玩家冷却); 无条目即该玩家从未刷过身后怪。 */
         private final Map<UUID, Long> behindCooldown = new HashMap<>();
+
+        /** 该玩家此刻是否允许进入下一波刷怪 (无条目取 Long.MIN_VALUE, 首次恒放行且无减法溢出)。 */
+        boolean spawnAllows(UUID playerId, long now) {
+            return now >= nextSpawnTick.getOrDefault(playerId, Long.MIN_VALUE);
+        }
+
+        /** 推进该玩家自己的下次刷怪 tick (不影响同实例其他玩家)。 */
+        void scheduleNextSpawn(UUID playerId, long nextTick) {
+            nextSpawnTick.put(playerId, nextTick);
+        }
+
+        /** 玩家离区/换维/登出/死亡时移除其刷怪节拍条目, 防止 UUID 泄漏与残留冷却。 */
+        void clearNextSpawn(UUID playerId) {
+            nextSpawnTick.remove(playerId);
+        }
+
+        /** 读取该玩家下次刷怪 tick (无条目返回 Long.MIN_VALUE; 供回归测试校验)。 */
+        long nextSpawnTickOf(UUID playerId) {
+            return nextSpawnTick.getOrDefault(playerId, Long.MIN_VALUE);
+        }
 
         /**
          * 身后刷怪冷却放行判据 (9.7 同玩家 >= 100 tick)。判据与冷却表在同一处, 调用方不得另写一份减法。

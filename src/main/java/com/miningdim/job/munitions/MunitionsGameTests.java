@@ -3318,4 +3318,221 @@ public final class MunitionsGameTests {
             throw new UnsupportedOperationException("not exercised by munitions settle tests");
         }
     }
+
+    // ============================================================
+    // job-munitions-04: 工费扣不动时节流重试、置 DATA_FEE_BLOCKED 并支持充值恢复
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY,
+            batch = "munitions_fee_throttle", timeoutTicks = 340)
+    public static void passiveFeeFailureThrottlesRetriesSetsFlagAndRecoversAfterCredit(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        IJobService prevJob = swapJob(new FixedLevelJobService(5));
+        CountingEconomyLedger ledger = new CountingEconomyLedger(SqliteEconomyLedger.openInMemory());
+        IEconomyService prevEco = swapEconomy(freshEconomy(ledger));
+        boolean scheduled = false;
+        try {
+            MunitionsBenchBlockEntity be = newBench(helper, player);
+            be.trySelectCaliber(MunitionsCaliber.RIFLE, player);
+            stockParts(be, 3);
+
+            int perBatch = MunitionsProduction.roundsPerBatch(MunitionsCaliber.RIFLE, 5);
+            long oneBatchTime = MunitionsProduction.ticksPerRound(5) * (long) perBatch;
+            BlockPos benchPos = be.getBlockPos();
+
+            backdateSettleTick(be, helper, oneBatchTime);
+            be.settleForOwner(player);
+            helper.assertTrue(be.bufferedRounds() == 0, "余额 0 时不得出弹");
+            helper.assertTrue(be.dataAccess().get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) == 1
+                            && be.isFeeBlocked(),
+                    "首次扣费失败后 DATA_FEE_BLOCKED 必须为 1");
+            helper.assertTrue(helper.getLevel().getBlockState(benchPos).getValue(MunitionsBenchBlock.ACTIVE),
+                    "被动路径欠费必须保持 ACTIVE=true (保留去抖防包风暴)");
+            helper.assertTrue(ledger.tryDebitCalls == 1,
+                    "首次结算应恰调 1 次 tryDebit, 实得 " + ledger.tryDebitCalls);
+
+            // 连跑 200 tick: BE ticker 每 tick 触发 serverTick, 节流间隔 100t 下累计 tryDebit <= 3。
+            helper.runAfterDelay(200L, () -> {
+                boolean scheduledRecovery = false;
+                try {
+                    helper.assertTrue(be.bufferedRounds() == 0,
+                            "200 tick 持续欠费期间不得出弹, 实得 " + be.bufferedRounds());
+                    helper.assertTrue(be.dataAccess().get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) == 1,
+                            "200 tick 持续欠费期间 DATA_FEE_BLOCKED 必须保持为 1");
+                    helper.assertTrue(helper.getLevel().getBlockState(benchPos).getValue(MunitionsBenchBlock.ACTIVE),
+                            "200 tick 持续欠费期间 ACTIVE 必须维持 true");
+                    helper.assertTrue(ledger.tryDebitCalls >= 2 && ledger.tryDebitCalls <= 3,
+                            "200 tick 内 tryDebit 必须节流至 2..3 次 (删节流将约 201 次), 实得 " + ledger.tryDebitCalls);
+
+                    // 充值后等待下一个重试窗口 (100t + 2t 容错): 自动出弹并清 DATA_FEE_BLOCKED。
+                    ledger.credit(player.getUUID(), Currency.CREDIT, 1000L);
+                    helper.runAfterDelay(MunitionsBenchBlockEntity.FEE_RETRY_INTERVAL_TICKS + 2L, () -> {
+                        try {
+                            helper.assertTrue(be.bufferedRounds() == perBatch,
+                                    "充值后下一重试窗口应产出 1 批 " + perBatch + " 发, 实得 " + be.bufferedRounds());
+                            helper.assertTrue(be.dataAccess().get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) == 0
+                                            && !be.isFeeBlocked(),
+                                    "扣费成功出弹后 DATA_FEE_BLOCKED 必须清零");
+                            assertPartCounts(helper, be, 2);
+                        } finally {
+                            restoreJob(prevJob);
+                            restoreEconomy(prevEco);
+                            MockGameTestPlayers.logout(player);
+                        }
+                        helper.succeed();
+                    });
+                    scheduledRecovery = true;
+                } finally {
+                    if (!scheduledRecovery) {
+                        restoreJob(prevJob);
+                        restoreEconomy(prevEco);
+                        MockGameTestPlayers.logout(player);
+                    }
+                }
+            });
+            scheduled = true;
+        } finally {
+            if (!scheduled) {
+                restoreJob(prevJob);
+                restoreEconomy(prevEco);
+                MockGameTestPlayers.logout(player);
+            }
+        }
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void manualCraftFeeFailureSetsFeeBlockedAndClearsOnTopUpAccess(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        IJobService prevJob = swapJob(new FixedLevelJobService(5));
+        EconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEco = swapEconomy(freshEconomy(ledger));
+        try {
+            MunitionsBenchBlockEntity be = newBench(helper, player);
+            be.trySelectCaliber(MunitionsCaliber.RIFLE, player);
+            stockParts(be, 1);
+            ledger.credit(player.getUUID(), Currency.CREDIT, 10L);
+
+            // 保持既有延迟扣费契约: 欠费时 tryStartCraft 仍返回 true。
+            helper.assertTrue(be.tryStartCraft(player), "欠费时手动 tryStartCraft 必须维持返回 true");
+            backdateCraftStart(be, helper);
+            be.settleForOwner(player);
+
+            helper.assertTrue(be.bufferedRounds() == 0, "完成帧欠费本批作废不得出弹");
+            assertPartCounts(helper, be, 1);
+            helper.assertTrue(ledger.balance(player.getUUID(), Currency.CREDIT) == 10L, "扣费失败不得改余额");
+            MunitionsBenchMenu menu = openBenchMenu(be, player);
+            helper.assertTrue(be.dataAccess().get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) == 1
+                            && menu.isFeeBlocked(),
+                    "手动完成帧欠费后 DATA_FEE_BLOCKED 与 menu.isFeeBlocked 必须为真");
+
+            // 充值后再次访问军火台: 只读余额复查立即解除 feeBlocked, 避免界面开工按钮永久置灰。
+            ledger.credit(player.getUUID(), Currency.CREDIT, 1000L);
+            be.onAccess(player);
+            helper.assertTrue(be.dataAccess().get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) == 0
+                            && !menu.isFeeBlocked(),
+                    "充值后重新访问军火台必须清除 feeBlocked 标志");
+        } finally {
+            restoreJob(prevJob);
+            restoreEconomy(prevEco);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** 统计 tryDebit 调用次数的账本包装器 (job-munitions-04 节流断言用)。 */
+    private static final class CountingEconomyLedger implements EconomyLedger {
+        private final EconomyLedger delegate;
+        int tryDebitCalls = 0;
+
+        CountingEconomyLedger(EconomyLedger delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public <T> T inTransaction(java.util.function.Supplier<T> body) {
+            return delegate.inTransaction(body);
+        }
+
+        @Override
+        public void afterCommit(Runnable action) {
+            delegate.afterCommit(action);
+        }
+
+        @Override
+        public int pruneTerminalOperations(long createdBefore) {
+            return delegate.pruneTerminalOperations(createdBefore);
+        }
+
+        @Override
+        public long balance(UUID playerId, Currency currency) {
+            return delegate.balance(playerId, currency);
+        }
+
+        @Override
+        public boolean tryDebit(UUID playerId, Currency currency, long amount) {
+            tryDebitCalls++;
+            return delegate.tryDebit(playerId, currency, amount);
+        }
+
+        @Override
+        public com.miningdim.economy.EconomyOperationStatus tryChargeBundle(
+                com.miningdim.economy.EconomyOperationDomain domain, UUID playerId, UUID operationId,
+                long creditAmount, long azureAmount) {
+            return delegate.tryChargeBundle(domain, playerId, operationId, creditAmount, azureAmount);
+        }
+
+        @Override
+        public com.miningdim.economy.EconomyOperationStatus operationStatus(
+                com.miningdim.economy.EconomyOperationDomain domain, UUID playerId, UUID operationId) {
+            return delegate.operationStatus(domain, playerId, operationId);
+        }
+
+        @Override
+        public com.miningdim.economy.EconomyOperationStatus completeBundle(
+                com.miningdim.economy.EconomyOperationDomain domain, UUID playerId, UUID operationId) {
+            return delegate.completeBundle(domain, playerId, operationId);
+        }
+
+        @Override
+        public com.miningdim.economy.EconomyOperationStatus refundBundle(
+                com.miningdim.economy.EconomyOperationDomain domain, UUID playerId, UUID operationId) {
+            return delegate.refundBundle(domain, playerId, operationId);
+        }
+
+        @Override
+        public void credit(UUID playerId, Currency currency, long amount) {
+            delegate.credit(playerId, currency, amount);
+        }
+
+        @Override
+        public void creditBundle(UUID playerId, long creditAmount, long azureAmount) {
+            delegate.creditBundle(playerId, creditAmount, azureAmount);
+        }
+
+        @Override
+        public boolean tryChargeDaily(UUID playerId, Currency currency, long amount,
+                                      String dailyKey, long dailyCap, long todayStamp) {
+            return delegate.tryChargeDaily(playerId, currency, amount, dailyKey, dailyCap, todayStamp);
+        }
+
+        @Override
+        public long recordFaucetGrant(UUID playerId, String faucetKey, long rawAmount, long todayStamp) {
+            return delegate.recordFaucetGrant(playerId, faucetKey, rawAmount, todayStamp);
+        }
+
+        @Override
+        public long creditFaucetWithCarry(UUID playerId, String faucetKey, double exactEffective, long todayStamp) {
+            return delegate.creditFaucetWithCarry(playerId, faucetKey, exactEffective, todayStamp);
+        }
+
+        @Override
+        public long creditAzureDaily(UUID playerId, String faucetKey, long amount, long dailyCap, long todayStamp) {
+            return delegate.creditAzureDaily(playerId, faucetKey, amount, dailyCap, todayStamp);
+        }
+
+        @Override
+        public long[] peekFaucetToday(UUID playerId, long todayStamp, java.util.List<String> faucetKeys) {
+            return delegate.peekFaucetToday(playerId, todayStamp, faucetKeys);
+        }
+    }
 }

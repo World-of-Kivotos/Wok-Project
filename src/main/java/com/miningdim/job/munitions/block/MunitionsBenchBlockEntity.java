@@ -122,7 +122,14 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
     /** 缓冲发数 / 缓冲上限的高 15 位 (低 15 位见 {@link #DATA_BUFFERED_ROUNDS} / {@link #DATA_BUFFER_CAP})。 */
     public static final int DATA_BUFFERED_ROUNDS_HI = 14;
     public static final int DATA_BUFFER_CAP_HI = 15;
-    private static final int DATA_COUNT = 16;
+    /** 最近一次工费扣款是否因余额不足被阻断 (0=正常, 1=欠费等待重试; 纯瞬态, 不进 NBT)。 */
+    public static final int DATA_FEE_BLOCKED = 16;
+    private static final int DATA_COUNT = 17;
+    /** 被动/手动欠费后的扣款重试与余额复检节流间隔 (tick, 5 秒; 200 tick 内最多重试 3 次)。 */
+    public static final long FEE_RETRY_INTERVAL_TICKS = 100L;
+    /** 欠费 actionbar 提示节流间隔 (tick, 10 秒, 避免刷屏)。 */
+    private static final long FEE_NOTIFY_INTERVAL_TICKS = 200L;
+    private static final long NO_FEE_TICK = Long.MIN_VALUE;
     /** 电量同步粒度: 客户端读到的 FE 是向下取整到该值的倍数。 */
     public static final int ENERGY_SYNC_UNIT_FE = 1000;
     private static final int KFE_HALF_BITS = 15;
@@ -218,6 +225,11 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
     private long programStoppedTick = NO_PROGRAM_START;
     /** 服务端最近一次播冲压音的游戏 tick (同一 tick 只播一次)。 */
     private long lastStrikeSoundTick = NO_PROGRAM_START;
+    /** 瞬态工费阻断状态 (job-munitions-04, 不进 NBT): 余额不足时置真供界面提示与节流重试。 */
+    private boolean feeBlocked;
+    private long feeBlockedRequiredCredits;
+    private long feeRetryAfterTick = NO_FEE_TICK;
+    private long lastFeeNotifyTick = NO_FEE_TICK;
     /**
      * 服务端: 最近一次推给客户端的计数屏显示键 ({@link MunitionsBenchCounter#displayKey}); NO_KEY = 本次加载后还没推过
      * (load() 会把它清回去: /data merge block 是在带 level 的活实例上原地 load())。纯运行态, 不存盘。
@@ -303,6 +315,7 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
                 case DATA_ENERGY_CAPACITY_KFE_HI -> kfeHighHalf(energy.getMaxEnergyStored());
                 case DATA_BUFFERED_ROUNDS_HI -> highHalf15(bufferedRounds);
                 case DATA_BUFFER_CAP_HI -> highHalf15(bufferCap());
+                case DATA_FEE_BLOCKED -> feeBlocked ? 1 : 0;
                 default -> 0;
             };
         }
@@ -601,6 +614,7 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             return false;
         }
         this.selectedCaliber = target;
+        clearFeeBlocked();
         this.ownerLevelCache = level;
         this.refineUnlockedForOwnerCache = MunitionsLevels.isRefineUnlocked(level);
         if (this.level != null) {
@@ -652,6 +666,7 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         // 原子结算 (审查 M-2): 开工帧只校验不扣料, 材料留在槽内, 完成帧与工费同帧一次性结算
         // ("扣不动则料不扣" 契约); 取消/中断因此天然零损失, 不需要退料路径。
         craftingActive = true;
+        clearFeeBlocked();
         craftingCaliber = selectedCaliber;
         craftingOwnerLevel = level0;
         craftingStartTick = level.getGameTime();
@@ -761,6 +776,7 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             return;
         }
         if (selectedCaliber == null) {
+            clearFeeBlocked();
             setMachineActive(false);
             return;
         }
@@ -781,6 +797,7 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         this.refineUnlockedForOwnerCache = MunitionsLevels.isRefineUnlocked(level0);
         if (!MunitionsLevels.isCaliberUnlocked(level0, selectedCaliber)) {
             selectedCaliber = null;
+            clearFeeBlocked();
             setMachineActive(false);
             setChanged();
             return;
@@ -808,9 +825,18 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             // 一整批时必须保留时间戳让 elapsed 跨 tick 累积 —— 台主在线时本方法每 tick 都跑, 旧写法每次都推进,
             // elapsed 恒为 1 tick, 在线挂机一发都出不来, 只有下线或走远冻结时间戳后回来才补产。灯与音效仍按上面的
             // result.produced() 走, 保留时间戳不改 F049 的判据, 也不新增方块状态翻转。
-            if (!MunitionsProduction.waitingOnTimeOnly(selectedCaliber, level0, 1, bufferRemaining,
-                    primers, casings, bulletHeads, propellant, energy.getEnergyStored())) {
+            boolean waitingOnTime = MunitionsProduction.waitingOnTimeOnly(selectedCaliber, level0, 1, bufferRemaining,
+                    primers, casings, bulletHeads, propellant, energy.getEnergyStored());
+            if (!waitingOnTime) {
                 lastSettleTick = now;
+                clearFeeBlocked();
+            } else if (feeBlocked && (feeRetryAfterTick == NO_FEE_TICK || now >= feeRetryAfterTick)) {
+                // 手动批完成帧欠费后 lastSettleTick 刚翻页 (waitingOnTime=true), 保留提示并按 100t 节流复查只读余额。
+                if (canAffordCredits(owner, feeBlockedRequiredCredits)) {
+                    clearFeeBlocked();
+                } else {
+                    feeRetryAfterTick = now + FEE_RETRY_INTERVAL_TICKS;
+                }
             }
             setChanged();
             return;
@@ -823,10 +849,16 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         // 就是每 tick 一次熄灭再点亮 —— 运动程序每 tick 从头开始、冲压音永远到不了该档的冲压时刻 (strikeTick), 外加方块状态
         // 每 tick 两次 (主+副半块) 的更新包风暴。保留当前 active 即可: setPartActive 本身按值变判据去重
         // (已是 true 就不会重复发包), 冲压音则继续按程序相位的正常节奏播, 不因反复欠费而失效。
+        // job-munitions-04: 欠费冷却内跳过 tryChargeWorkFee, 避免每 tick 打 SQLite tryDebit 事务。
+        if (feeBlocked && feeRetryAfterTick != NO_FEE_TICK && now < feeRetryAfterTick) {
+            return;
+        }
         if (!tryChargeWorkFee(owner, result.workFeeCredits())) {
+            markFeeBlocked(owner, result.workFeeCredits(), now);
             setChanged();
             return;
         }
+        clearFeeBlocked();
 
         // 工费扣成功, 本段流逝已兑现为产出: 推进时间戳 (产出受料/缓冲夹断时不重复累积已兑现的流逝)。
         lastSettleTick = now;
@@ -914,10 +946,12 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         }
         long workFee = MunitionsProduction.workFee(rounds);
         if (!tryChargeWorkFee(owner, workFee)) {
+            markFeeBlocked(owner, workFee, level == null ? 0L : level.getGameTime());
             clearActiveCraft();
             setMachineActive(false);
             return false;
         }
+        clearFeeBlocked();
         if (feCost > 0) {
             energy.consume(feCost);
         }
@@ -979,6 +1013,34 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
                 SoundSource.BLOCKS,
                 0.38F,
                 pitch);
+    }
+
+    /** 当前是否处于工费余额不足阻断态 (纯瞬态, 经 {@link #DATA_FEE_BLOCKED} 同步给界面)。 */
+    public boolean isFeeBlocked() {
+        return feeBlocked;
+    }
+
+    private void clearFeeBlocked() {
+        feeBlocked = false;
+        feeBlockedRequiredCredits = 0L;
+        feeRetryAfterTick = NO_FEE_TICK;
+    }
+
+    private void markFeeBlocked(ServerPlayer owner, long requiredCredits, long now) {
+        feeBlocked = true;
+        feeBlockedRequiredCredits = Math.max(0L, requiredCredits);
+        feeRetryAfterTick = now + FEE_RETRY_INTERVAL_TICKS;
+        if (lastFeeNotifyTick == NO_FEE_TICK || now - lastFeeNotifyTick >= FEE_NOTIFY_INTERVAL_TICKS) {
+            lastFeeNotifyTick = now;
+            owner.displayClientMessage(
+                    Component.translatable("message.miningdim.munitions.fee_blocked", requiredCredits), true);
+        }
+    }
+
+    private static boolean canAffordCredits(ServerPlayer owner, long requiredCredits) {
+        return requiredCredits <= 0L
+                || !EconomyServices.isRegistered()
+                || EconomyServices.economyService().creditBalance(owner) >= requiredCredits;
     }
 
     /** 工费 sink: 经 {@link EconomyServices} 定位器先查后扣; 经济未注入或 cost<=0 放行 (不阻塞核心循环)。 */
@@ -1181,6 +1243,9 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         if (isOwner(player)) {
             this.ownerLevelCache = effectiveOwnerLevel(MunitionsLevels.munitionsLevel(player));
             this.refineUnlockedForOwnerCache = MunitionsLevels.isRefineUnlocked(ownerLevelCache);
+            if (feeBlocked && canAffordCredits(player, feeBlockedRequiredCredits)) {
+                clearFeeBlocked();
+            }
             settleForOwner(player);
             // F001 老档兜底: 缓冲打满时 settleForOwner 走 !result.produced() 早退, 不刷输出槽; load() 也不刷。
             // 于是老档里被 byte 截断成空的输出槽永不重建, 玩家几千发弹卡死在 bufferedRounds 里取不出。
@@ -1383,6 +1448,8 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         // 计数屏的去重值作废: 区块读盘时本来就没推过; /data merge block 在活实例上原地 load() 后, 下一次检查要照常推。
         syncedCounterKey = MunitionsBenchCounter.NO_KEY;
         syncedCounterShown = null;
+        clearFeeBlocked();
+        lastFeeNotifyTick = NO_FEE_TICK;
     }
 
     /**

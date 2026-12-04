@@ -247,7 +247,7 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
             materialBatches = Math.min(materialBatches, have[i] / need[i]);
         }
         Component blocker = startBlocker(level, selected, perBatch, buffered, bufferCap, feBatch, fe,
-                materialBatches);
+                materialBatches, menu.isFeeBlocked());
         return new Model(level, selected, shown, viewed, perBatch, batchTicks, buffered, bufferCap, feBatch, fe,
                 feCap, running, menu.isContinuousCrafting(), required, progress, have, need, materialBatches,
                 blocker);
@@ -259,7 +259,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
      */
     @Nullable
     private static Component startBlocker(int level, @Nullable MunitionsCaliber selected, int perBatch,
-                                          int buffered, int bufferCap, int feBatch, long fe, int materialBatches) {
+                                          int buffered, int bufferCap, int feBatch, long fe, int materialBatches,
+                                          boolean feeBlocked) {
         if (selected == null) {
             return tr("why.no_caliber");
         }
@@ -275,6 +276,9 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         }
         if (buffered + perBatch > bufferCap) {
             return tr("why.buffer");
+        }
+        if (feeBlocked) {
+            return tr("why.fee");
         }
         return null;
     }

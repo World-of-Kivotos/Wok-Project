@@ -340,4 +340,9 @@ public final class MunitionsBenchMenu extends AbstractMiningMenu {
                 data.get(MunitionsBenchBlockEntity.DATA_ENERGY_CAPACITY_KFE_LO),
                 data.get(MunitionsBenchBlockEntity.DATA_ENERGY_CAPACITY_KFE_HI));
     }
+
+    /** 最近一次结算是否因工费信用点不足阻断 (瞬态标志, job-munitions-04)。 */
+    public boolean isFeeBlocked() {
+        return data.get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) != 0;
+    }
 }

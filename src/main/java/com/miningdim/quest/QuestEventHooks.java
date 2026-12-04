@@ -16,6 +16,7 @@ import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.player.TradeWithVillagerEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
@@ -135,6 +136,19 @@ public final class QuestEventHooks {
             return;
         }
         QuestPlacedBlocks.markPlaced(level, event.getPos());
+    }
+
+    /**
+     * 活塞推拉时在 LOWEST (跳过已被领地/陷阱保护取消的事件) 同步迁移 {@link QuestPlacedBlocks} 坐标,
+     * 封堵「精准采集放矿 -> 活塞推/拉一格 -> 挖掉刷任务」旁路 (quest-marriage-02)。
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onPistonPre(PistonEvent.Pre event) {
+        if (!(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        QuestPistonTracker.onPistonPre(
+                level, event.getPos(), event.getDirection(), event.getPistonMoveType(), event.getStructureHelper());
     }
 
     @SubscribeEvent

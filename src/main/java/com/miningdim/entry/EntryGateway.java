@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -472,11 +473,24 @@ public final class EntryGateway {
         sendInsufficientFundsFeedback(player, pe.instanceId, entryFee);
     }
 
-    /** 失败回滚: 撤 force ticket (若已申请)。playerSet 此前未 add, 无需 remove (14.3 竞态表)。 */
+    /**
+     * 失败回滚: 仅撤本任务独占的 force ticket (跳过仍被同 instanceId 其它 pending 引用的区块),
+     * 避免共享实例上一人断线/超时撤掉并发入场者的出生区块强加载票。playerSet 此前未 add, 无需 remove (14.3)。
+     */
     private void rollback(PendingEnter pe) {
-        if (pe.forcedChunks != null && ChunkServices.isReady()) {
-            ChunkServices.ticketService().releaseAll(pe.instanceId);
+        if (pe.forcedChunks == null || pe.forcedChunks.isEmpty() || !ChunkServices.isReady()) {
+            return;
         }
+        Set<Long> exclusive = new HashSet<>(pe.forcedChunks);
+        for (PendingEnter other : pending) {
+            if (other != pe && other.instanceId == pe.instanceId && other.forcedChunks != null) {
+                exclusive.removeAll(other.forcedChunks);
+                if (exclusive.isEmpty()) {
+                    return;
+                }
+            }
+        }
+        ChunkServices.ticketService().releaseChunks(pe.instanceId, exclusive);
     }
 
     private void notifyAndRollback(PendingEnter pe, ServerPlayer player,

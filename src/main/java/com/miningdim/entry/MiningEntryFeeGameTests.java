@@ -765,6 +765,101 @@ public final class MiningEntryFeeGameTests {
         helper.succeed();
     }
 
+    /** mine-instance-04: 两名玩家并发进入同一共享实例推进至 AWAIT_CHUNKS, A 断线回滚不得撤掉 B 共用的出生区块票且 B 顺利传送。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY,
+            batch = "entry_concurrent_rollback", timeoutTicks = ASYNC_TIMEOUT_TICKS)
+    public static void concurrentEntryRollbackPreservesSharedSpawnTicketsAndLetsPeerEnter(GameTestHelper helper) {
+        ServerPlayer playerA = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer playerB = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        EmbeddedChannel channelA = channelOf(playerA);
+        EmbeddedChannel channelB = channelOf(playerB);
+        drainFeedbackPackets(channelA);
+        drainFeedbackPackets(channelB);
+        setMaximumMinerLevel(playerA);
+        setMaximumMinerLevel(playerB);
+        EconomyService economy = newTestEconomy();
+        InstanceState target = requireFixedInstance(helper, Difficulty.EASY);
+        int refsBefore = target.refCount();
+        PlayerOrigin originA = PlayerOrigin.capture(playerA);
+        PlayerOrigin originB = PlayerOrigin.capture(playerB);
+        EntryGateway gateway = new EntryGateway(helper.getLevel().getServer());
+        Runnable cleanup = () -> {
+            clearEntryFeeOverride(Difficulty.EASY);
+            withEconomyService(economy, () -> {
+                if (playerA.server.getPlayerList().getPlayer(playerA.getUUID()) != null) {
+                    cleanupPlayer(playerA, gateway, originA);
+                }
+                if (playerB.server.getPlayerList().getPlayer(playerB.getUUID()) != null) {
+                    cleanupPlayer(playerB, gateway, originB);
+                }
+            });
+            if (target.playerSet().isEmpty() && ChunkServices.isReady()) {
+                ChunkServices.ticketService().releaseAll(target.instanceId());
+            }
+            MiningYieldProbe.clear();
+        };
+        MiningYieldProbe.clear();
+        if (target.playerSet().isEmpty() && ChunkServices.isReady()) {
+            ChunkServices.ticketService().releaseAll(target.instanceId());
+        }
+
+        boolean ticketsAfterARollback;
+        boolean peerEnteredImmediately;
+        overrideEntryFee(Difficulty.EASY, 0L);
+        try {
+            withEconomyService(economy, () -> {
+                gateway.requestEnter(playerA, Difficulty.EASY, false);
+                gateway.requestEnter(playerB, Difficulty.EASY, false);
+                // 第 1 tick: 两名玩家均从 AWAIT_READY 进入 AWAIT_CHUNKS 并共用同一组出生 3x3 强加载票。
+                gateway.tick();
+            });
+            helper.assertTrue(ChunkServices.ticketService().hasTickets(target.instanceId()),
+                    "前置条件: 两名并发入场者进入 AWAIT_CHUNKS 后目标实例必须持有出生区块强加载票");
+
+            // A 断线后推进 1 tick: A 触发 rollback, 但 B 仍在 pending 中共用这组出生区块票, 不得被撤空。
+            removePlayer(playerA);
+            withEconomyService(economy, gateway::tick);
+            ticketsAfterARollback = ChunkServices.ticketService().hasTickets(target.instanceId());
+            FeedbackPackets immediateB = drainFeedbackPackets(channelB);
+            peerEnteredImmediately = findMessage(immediateB.systemMessages(), ENTERED_MESSAGE_KEY) != null;
+        } catch (RuntimeException | Error failure) {
+            cleanup.run();
+            throw failure;
+        }
+
+        if (!ticketsAfterARollback) {
+            cleanup.run();
+            helper.fail("mine-instance-04: 并发入场者 A 断线回滚不得撤掉同实例 B 共用的出生区块强加载票");
+            return;
+        }
+
+        Runnable verifyBEntered = () -> {
+            long instanceB = dataOf(playerB).currentInstanceId();
+            ResourceKey<Level> dimensionB = playerB.level().dimension();
+            int refsDuring = target.refCount();
+            cleanup.run();
+            int refsAfterCleanup = target.refCount();
+
+            helper.assertTrue(instanceB == target.instanceId()
+                            && MiningConstants.MINING_LEVEL.equals(dimensionB),
+                    "并发入场者 B 必须在 A 回滚后顺利完成传送; instanceId=" + instanceB
+                            + " dimension=" + dimensionB.location());
+            helper.assertTrue(refsDuring == refsBefore + 1 && refsAfterCleanup == refsBefore,
+                    "仅 B 成功入场时 refCount 应恰好 +1 且清理还原; before=" + refsBefore
+                            + " during=" + refsDuring + " after=" + refsAfterCleanup);
+            helper.succeed();
+        };
+
+        if (peerEnteredImmediately) {
+            verifyBEntered.run();
+            return;
+        }
+
+        pumpUntilMessage(helper, channelB, ENTERED_MESSAGE_KEY, MAX_PUMP_ATTEMPTS,
+                () -> withEconomyService(economy, gateway::tick),
+                (message, teleportResults) -> verifyBEntered.run(), cleanup);
+    }
+
     private static EconomyService newTestEconomy() {
         Map<UUID, PlayerAbuseState> states = new HashMap<>();
         return new EconomyService(

@@ -180,9 +180,13 @@ public final class MinerActions {
 
     // ---- 探测类 ----
 
-    private static void tryOreScan(ServerPlayer player, MinerChargeState state, int level, long now) {
+    static void tryOreScan(ServerPlayer player, MinerChargeState state, int level, long now) {
         if (!MinerSkills.oreScanUnlocked(level)) {
             notLearned(player);
+            return;
+        }
+        if (!inMiningRegion(player)) {
+            player.sendSystemMessage(Component.translatable("message.miningdim.miner.not_in_mine"));
             return;
         }
         if (!state.cooldownReady(MinerSkill.ORE_SCAN, now)) {
@@ -197,9 +201,13 @@ public final class MinerActions {
         pushStatus(player, state, level, now); // 立即补发, HUD 秒显新 CD, 不等下一次节流。
     }
 
-    private static void tryTrapScan(ServerPlayer player, MinerChargeState state, int level, long now) {
+    static void tryTrapScan(ServerPlayer player, MinerChargeState state, int level, long now) {
         if (!MinerSkills.trapScanUnlocked(level)) {
             notLearned(player);
+            return;
+        }
+        if (!inMiningRegion(player)) {
+            player.sendSystemMessage(Component.translatable("message.miningdim.miner.not_in_mine"));
             return;
         }
         if (!state.cooldownReady(MinerSkill.TRAP_SCAN, now)) {

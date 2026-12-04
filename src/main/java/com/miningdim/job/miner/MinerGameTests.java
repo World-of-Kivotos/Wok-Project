@@ -1657,6 +1657,132 @@ public final class MinerGameTests {
         }
     }
 
+    // ============================================================
+    // job-core-miner-14: 陷阱探测维度门 + 探矿/探陷阱矿外拒绝不起冷却
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = "empty", batch = "miner_scan_guard")
+    public static void trapScanOutsideMiningDimensionReturnsEmptyAndDoesNotCreateTrapRegistry(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        var server = overworld.getServer();
+        ServerLevel nether = server.getLevel(net.minecraft.world.level.Level.NETHER);
+        BlockPos probe = helper.absolutePos(new BlockPos(2, 2, 2));
+        RegionBox sameXzBox = new RegionBox(
+                (probe.getX() >> 4) << 4, MiningConstants.REGION_MIN_Y, (probe.getZ() >> 4) << 4,
+                64, MiningConstants.REGION_HEIGHT, 64);
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                980_014L, 1L, Difficulty.EASY, sameXzBox, null, true, 0L, com.miningdim.core.GenState.READY);
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        TrapRegistry overworldReg = null;
+        BlockPos overworldTrap = probe.above();
+        try {
+            com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+            // 1) 在尚无 TrapRegistry 的非矿洞维度 (下界) 同 XZ 处扫描: 返回空且绝不创建空 SavedData。
+            if (nether != null) {
+                TrapRegistry before = nether.getDataStorage().get(TrapRegistry::load, TrapRegistry.DATA_NAME);
+                helper.assertTrue(before == null,
+                        "前置条件: 下界不应预先存在 TrapRegistry 存档");
+                player.teleportTo(nether, probe.getX() + 0.5, 64.0, probe.getZ() + 0.5, 0.0f, 0.0f);
+                List<BlockPos> netherHits = TrapScanService.scan(player, MinerConstants.TRAP_SCAN_UNLOCK_LEVEL);
+                helper.assertTrue(netherHits.isEmpty(),
+                        "非矿洞维度同 XZ 调用 TrapScanService.scan 必须返回空, 实得 " + netherHits);
+                TrapRegistry after = nether.getDataStorage().get(TrapRegistry::load, TrapRegistry.DATA_NAME);
+                helper.assertTrue(after == null,
+                        "job-core-miner-14: 非矿洞维度调用 TrapScanService.scan 不得创建空 TrapRegistry");
+            }
+            // 2) 在主世界同 XZ 且确有非致死陷阱条目时扫描: 仍必须返回空 (防止维度门缺失)。
+            player.teleportTo(overworld, probe.getX() + 0.5, probe.getY(), probe.getZ() + 0.5, 0.0f, 0.0f);
+            overworldReg = TrapRegistry.get(overworld);
+            overworldReg.put(overworldTrap, StaticTrapKind.FAKE_ORE);
+            List<BlockPos> overworldHits = TrapScanService.scan(player, MinerConstants.TRAP_SCAN_UNLOCK_LEVEL);
+            helper.assertTrue(overworldHits.isEmpty(),
+                    "job-core-miner-14: 主世界同 XZ 即使存在陷阱条目也必须返回空, 实得 " + overworldHits);
+        } finally {
+            if (overworldReg != null) {
+                overworldReg.remove(overworldTrap);
+            }
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = "empty", batch = "miner_scan_guard")
+    public static void oreAndTrapScanOutsideMineSendNotInMineBeforeCooldownAndDoNotStartCooldown(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        var server = overworld.getServer();
+        BlockPos probe = helper.absolutePos(new BlockPos(2, 2, 2));
+        RegionBox sameXzBox = new RegionBox(
+                (probe.getX() >> 4) << 4, MiningConstants.REGION_MIN_Y, (probe.getZ() >> 4) << 4,
+                64, MiningConstants.REGION_HEIGHT, 64);
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                980_015L, 1L, Difficulty.EASY, sameXzBox, null, true, 0L, com.miningdim.core.GenState.READY);
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        io.netty.channel.embedded.EmbeddedChannel channel =
+                (io.netty.channel.embedded.EmbeddedChannel) player.connection.connection.channel();
+        try {
+            com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+            player.teleportTo(overworld, probe.getX() + 0.5, probe.getY(), probe.getZ() + 0.5, 0.0f, 0.0f);
+            drainChatKeys(channel);
+
+            MinerChargeState state = new MinerChargeState();
+            int level = MinerConstants.TRAP_SCAN_UNLOCK_LEVEL;
+            long now = 1000L;
+
+            MinerActions.tryOreScan(player, state, level, now);
+            List<String> oreKeys = drainChatKeys(channel);
+            helper.assertTrue(state.cooldownReady(MinerSkill.ORE_SCAN, now),
+                    "job-core-miner-14: 矿外触发探矿不得启动冷却");
+            helper.assertTrue(oreKeys.contains("message.miningdim.miner.not_in_mine"),
+                    "矿外触发探矿应提示 message.miningdim.miner.not_in_mine, 实得 " + oreKeys);
+
+            MinerActions.tryTrapScan(player, state, level, now);
+            List<String> trapKeys = drainChatKeys(channel);
+            helper.assertTrue(state.cooldownReady(MinerSkill.TRAP_SCAN, now),
+                    "job-core-miner-14: 矿外触发陷阱探测不得启动冷却");
+            helper.assertTrue(trapKeys.contains("message.miningdim.miner.not_in_mine"),
+                    "矿外触发陷阱探测应提示 message.miningdim.miner.not_in_mine, 实得 " + trapKeys);
+
+            // 已在冷却中但身处矿外: 必须先命中 inMiningRegion 返回 not_in_mine 而非 on_cooldown。
+            state.startCooldown(MinerSkill.ORE_SCAN, now, 200);
+            state.startCooldown(MinerSkill.TRAP_SCAN, now, 200);
+            MinerActions.tryOreScan(player, state, level, now);
+            List<String> oreCdKeys = drainChatKeys(channel);
+            helper.assertTrue(oreCdKeys.contains("message.miningdim.miner.not_in_mine")
+                            && !oreCdKeys.contains("message.miningdim.miner.on_cooldown"),
+                    "探矿矿外判定必须排在冷却判据之前, 实得 " + oreCdKeys);
+
+            MinerActions.tryTrapScan(player, state, level, now);
+            List<String> trapCdKeys = drainChatKeys(channel);
+            helper.assertTrue(trapCdKeys.contains("message.miningdim.miner.not_in_mine")
+                            && !trapCdKeys.contains("message.miningdim.miner.on_cooldown"),
+                    "陷阱探测矿外判定必须排在冷却判据之前, 实得 " + trapCdKeys);
+        } finally {
+            drainChatKeys(channel);
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
+    private static List<String> drainChatKeys(io.netty.channel.embedded.EmbeddedChannel channel) {
+        List<String> keys = new java.util.ArrayList<>();
+        Object outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            try {
+                if (outbound instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket pkt
+                        && pkt.content().getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc) {
+                    keys.add(tc.getKey());
+                }
+            } finally {
+                io.netty.util.ReferenceCountUtil.release(outbound);
+            }
+        }
+        return keys;
+    }
+
     /**
      * 定值 RandomSource: nextDouble 恒返回构造时给定值, 使时运额外掉落判定确定可测 (不引入随机性)。
      * 其余方法本测试不触达, 调用即编程错抛 (不静默返默认值掩盖误用)。

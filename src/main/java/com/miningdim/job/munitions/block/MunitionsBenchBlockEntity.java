@@ -742,20 +742,25 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             setMachineActive(false);
             return; // 主人离线: 不追算 (时间戳保持, 回来时一次性补)。
         }
-        settleForOwner(owner);
+        settleForOwner(owner, true);
     }
 
     /**
      * 对在线主人做一次离线追算结算: 纯逻辑算应产 -> 先查后扣工费 -> 扣料 -> 入缓冲 -> 谁产谁得给经验 -> 刷输出展示。
-     * 在 GUI 打开帧 (Menu 构造) 与 tick 帧共用 (主人在线时都驱动)。结算的每一条出口之后都查一次计数屏要不要推给客户端
-     * (缓冲、口径、台主等级 → 上限、选中口径 → 满仓都可能在这里变)。
+     * 显式调用方立即复试工费 (保留既有 "补足余额后再次 settleForOwner 立刻一次性补产" 契约);
+     * 周期 {@link #serverTick()} 与欠费状态下的 {@link #onAccess} 经 {@link #settleForOwner(ServerPlayer, boolean)}
+     * 启用 100 tick 节流, 避免每 tick 或连点界面刷爆 SQLite 扣款事务。
      */
     public void settleForOwner(ServerPlayer owner) {
-        settle(owner);
+        settleForOwner(owner, false);
+    }
+
+    private void settleForOwner(ServerPlayer owner, boolean throttleFeeRetry) {
+        settle(owner, throttleFeeRetry);
         syncCounterIfChanged();
     }
 
-    private void settle(ServerPlayer owner) {
+    private void settle(ServerPlayer owner, boolean throttleFeeRetry) {
         /*
          * 已移除的玩家实体等同离线, 一律不结算。
          *
@@ -849,8 +854,8 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         // 就是每 tick 一次熄灭再点亮 —— 运动程序每 tick 从头开始、冲压音永远到不了该档的冲压时刻 (strikeTick), 外加方块状态
         // 每 tick 两次 (主+副半块) 的更新包风暴。保留当前 active 即可: setPartActive 本身按值变判据去重
         // (已是 true 就不会重复发包), 冲压音则继续按程序相位的正常节奏播, 不因反复欠费而失效。
-        // job-munitions-04: 欠费冷却内跳过 tryChargeWorkFee, 避免每 tick 打 SQLite tryDebit 事务。
-        if (feeBlocked && feeRetryAfterTick != NO_FEE_TICK && now < feeRetryAfterTick) {
+        // job-munitions-04: 周期 tick / 欠费访问在冷却内跳过 tryChargeWorkFee, 避免每 tick 打 SQLite tryDebit 事务。
+        if (throttleFeeRetry && feeBlocked && feeRetryAfterTick != NO_FEE_TICK && now < feeRetryAfterTick) {
             return;
         }
         if (!tryChargeWorkFee(owner, result.workFeeCredits())) {
@@ -1246,7 +1251,7 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             if (feeBlocked && canAffordCredits(player, feeBlockedRequiredCredits)) {
                 clearFeeBlocked();
             }
-            settleForOwner(player);
+            settleForOwner(player, true);
             // F001 老档兜底: 缓冲打满时 settleForOwner 走 !result.produced() 早退, 不刷输出槽; load() 也不刷。
             // 于是老档里被 byte 截断成空的输出槽永不重建, 玩家几千发弹卡死在 bufferedRounds 里取不出。
             if (bufferedRounds > 0 && inventory.getStackInSlot(SLOT_OUTPUT).isEmpty()) {

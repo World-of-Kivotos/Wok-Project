@@ -2,13 +2,16 @@ package com.miningdim.power.generator;
 
 import com.miningdim.core.MiningConstants;
 import com.miningdim.power.GeneratorMultiblockBlock;
+import com.miningdim.power.PowerGeneratorConfig;
 import com.miningdim.power.PowerRegistry;
 import com.miningdim.power.cable.ConductorMaterial;
 import com.miningdim.power.grid.VoltageClass;
+import com.miningdim.testutil.ConfigBaseline;
 import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.gametest.framework.BeforeBatch;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -45,6 +48,7 @@ public final class GeneratorRuntimeGameTests {
 
     private static final String EMPTY = "empty";
     private static final String BATCH = "power_generator_runtime";
+    private static final String CONFIG_BATCH = "power_generator_config_migration";
     /**
      * 全库共用的 empty 模板只有 1x1x1, 框架开跑前只清本格 x[-2,+3] / z[-3,+3], 同排用例相距 5 格。
      * 发电机占锚点 x 加减 1、z 到 z+1、y 到 y+1: 锚点放这里时整机落在 x 1..3、z 1..2, 连同接在后部端口外的
@@ -800,6 +804,171 @@ public final class GeneratorRuntimeGameTests {
         } finally {
             player.closeContainer();
             MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @BeforeBatch(batch = CONFIG_BATCH)
+    public static void resetGeneratorConfigBaseline(ServerLevel level) {
+        ConfigBaseline.resetToDefaults(
+                PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+    }
+
+    /** power-08: 下调 peakFePerTick 后重载满缓冲 LOW 控制器 NBT，钳制 storedFe/rejection 且保留燃料芯与保险丝。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = CONFIG_BATCH)
+    public static void loadClampsOverCapStoredFeAndRejectionWithoutLosingCoreOrFuse(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.setDamageValue(10);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_NICHROME_FUSE,
+                    new ItemStack(PowerRegistry.NICHROME_FUSE.get()));
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+
+            CompoundTag saved = controller.saveWithoutMetadata();
+            saved.putInt("storedFe", 38_400);
+            saved.putInt("bufferRejectionFe", 192);
+
+            PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK.set(100);
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            BlockState anchorState = helper.getLevel().getBlockState(anchor);
+            GeneratorBlockEntity reloaded = new GeneratorBlockEntity(anchor, anchorState);
+            reloaded.load(saved);
+
+            helper.assertTrue(reloaded.storedFe() == 20_000,
+                    "storedFe 应钳至新缓冲上限 20000, 实得 " + reloaded.storedFe());
+            helper.assertTrue(reloaded.bufferRejectionFe() == 100,
+                    "bufferRejectionFe 应钳至新峰值 100, 实得 " + reloaded.bufferRejectionFe());
+            helper.assertTrue(reloaded.state() == GeneratorState.RUNNING,
+                    "仅下调峰值后活芯控制器应保持 RUNNING, 实得 " + reloaded.state());
+            helper.assertTrue(reloaded.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && reloaded.fuelCore().getDamageValue() == 10,
+                    "重载后燃料芯与耐久必须完整保留");
+            helper.assertTrue(reloaded.nichromeFuse().is(PowerRegistry.NICHROME_FUSE.get()),
+                    "重载后镍铬保险丝必须完整保留");
+
+            CompoundTag badCore = saved.copy();
+            badCore.put("fuelCore", fuelCore(GeneratorSpec.MEDIUM).save(new CompoundTag()));
+            boolean threwWrongCore = false;
+            try {
+                new GeneratorBlockEntity(anchor, anchorState).load(badCore);
+            } catch (IllegalStateException expected) {
+                threwWrongCore = true;
+            }
+            helper.assertTrue(threwWrongCore, "错档燃料芯结构性错误仍必须抛 IllegalStateException");
+        } finally {
+            ConfigBaseline.resetToDefaults(
+                    PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                    PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** power-08: 下调 fuelCoreDurability 使旧芯 damage >= 新上限时，重载保留物品并转 IDLE，二次重载同样通过。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = CONFIG_BATCH)
+    public static void loadPreservesFuelCoreDepletedByLoweredDurabilityAndSwitchesToIdle(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.setDamageValue(100);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_NICHROME_FUSE,
+                    new ItemStack(PowerRegistry.NICHROME_FUSE.get()));
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+            CompoundTag runningTag = controller.saveWithoutMetadata();
+            runningTag.putInt("reactionTickRemainder", 7);
+
+            PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY.set(80);
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            BlockState anchorState = helper.getLevel().getBlockState(anchor);
+            GeneratorBlockEntity reloaded = new GeneratorBlockEntity(anchor, anchorState);
+            reloaded.load(runningTag);
+
+            helper.assertTrue(reloaded.state() == GeneratorState.IDLE && reloaded.reactionTickRemainder() == 0,
+                    "超新耐久上限的燃料芯加载后必须转 IDLE 且余数清零, 实得 "
+                            + reloaded.state() + "/" + reloaded.reactionTickRemainder());
+            helper.assertTrue(reloaded.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && reloaded.fuelCore().getDamageValue() == 100,
+                    "超新耐久上限的燃料芯必须原样保留在槽内");
+            helper.assertTrue(reloaded.nichromeFuse().is(PowerRegistry.NICHROME_FUSE.get()),
+                    "保险丝必须原样保留在槽内");
+
+            CompoundTag idleDepletedTag = reloaded.saveWithoutMetadata();
+            GeneratorBlockEntity reloadedTwice = new GeneratorBlockEntity(anchor, anchorState);
+            reloadedTwice.load(idleDepletedTag);
+            helper.assertTrue(reloadedTwice.state() == GeneratorState.IDLE
+                            && reloadedTwice.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get()),
+                    "IDLE 带耗尽芯二次 save/load 不得抛异常或丢失燃料芯");
+
+            ConfigBaseline.resetToDefaults(PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            CompoundTag idleActiveTag = runningTag.copy();
+            idleActiveTag.putString("state", GeneratorState.IDLE.name());
+            boolean threwIdleActive = false;
+            try {
+                new GeneratorBlockEntity(anchor, anchorState).load(idleActiveTag);
+            } catch (IllegalStateException expected) {
+                threwIdleActive = true;
+            }
+            helper.assertTrue(threwIdleActive, "IDLE 携带未耗尽活芯的结构错误仍必须抛 IllegalStateException");
+        } finally {
+            ConfigBaseline.resetToDefaults(
+                    PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                    PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** hot-reload-config-datapack-01 + power-08: 运行期热下调峰值与芯耐久后连续 tick 不崩且保留存电与物品，存档往返正常。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = CONFIG_BATCH)
+    public static void hotLoweredPeakAndDurabilitySurviveRunningTicksAndRoundTrip(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.setDamageValue(100);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_NICHROME_FUSE,
+                    new ItemStack(PowerRegistry.NICHROME_FUSE.get()));
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+            primeFullBuffer(controller);
+
+            PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK.set(100);
+            for (int tick = 0; tick < 5; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.state() == GeneratorState.RUNNING
+                            && controller.storedFe() == 38_400
+                            && controller.bufferRejectionFe() == 100,
+                    "运行期下调峰值后不得抛异常或删存电, 实得 state=" + controller.state()
+                            + " storedFe=" + controller.storedFe()
+                            + " rejection=" + controller.bufferRejectionFe());
+
+            PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY.set(80);
+            for (int tick = 0; tick < 2; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.state() == GeneratorState.IDLE
+                            && controller.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && controller.fuelCore().getDamageValue() == 100,
+                    "运行期下调芯耐久后应平滑转 IDLE 并保留原芯");
+
+            CompoundTag saved = controller.saveWithoutMetadata();
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            GeneratorBlockEntity reloaded = new GeneratorBlockEntity(anchor, helper.getLevel().getBlockState(anchor));
+            reloaded.load(saved);
+            helper.assertTrue(reloaded.storedFe() == 20_000
+                            && reloaded.state() == GeneratorState.IDLE
+                            && reloaded.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && reloaded.nichromeFuse().is(PowerRegistry.NICHROME_FUSE.get()),
+                    "热下调后 save/load 往返必须钳制存电并完整保留燃料芯与保险丝");
+        } finally {
+            ConfigBaseline.resetToDefaults(
+                    PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                    PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            dismantle(helper, ANCHOR_RELATIVE);
         }
         helper.succeed();
     }

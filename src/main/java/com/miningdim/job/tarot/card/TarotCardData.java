@@ -3,6 +3,7 @@ package com.miningdim.job.tarot.card;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.miningdim.job.tarot.TarotCooldownManager;
 import com.miningdim.job.tarot.TarotQuality;
 import net.minecraft.util.GsonHelper;
@@ -83,6 +84,10 @@ public final class TarotCardData {
 
         JsonObject shiny = GsonHelper.getAsJsonObject(root, "shiny");
         int shinyCd = GsonHelper.getAsInt(shiny, "cooldownTicks");
+        if (shinyCd <= 0) {
+            throw new JsonParseException(
+                    "Invalid tarot card field 'shiny.cooldownTicks': must be > 0, got " + shinyCd);
+        }
         List<TarotEffectOp> shinyOps = parseOpList(GsonHelper.getAsJsonArray(shiny, "ops"));
 
         return new TarotCardData(category, upright, reversed, shinyOps, shinyCd);

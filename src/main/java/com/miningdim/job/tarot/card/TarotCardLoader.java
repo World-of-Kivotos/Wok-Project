@@ -3,6 +3,7 @@ package com.miningdim.job.tarot.card;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
 import com.miningdim.job.tarot.TarotArcana;
 import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.ResourceLocation;
@@ -59,7 +60,13 @@ public final class TarotCardLoader extends SimpleJsonResourceReloadListener {
                         + " (expected data/" + resourcePath.getNamespace() + "/" + DIRECTORY + "/"
                         + String.format("%02d_%s.json", arcana.cardId(), arcana.id()) + ")");
             }
-            TarotCardData data = TarotCardData.fromJson(GsonHelper.convertToJsonObject(el, "tarot card"));
+            TarotCardData data;
+            try {
+                data = TarotCardData.fromJson(GsonHelper.convertToJsonObject(el, "tarot card"));
+            } catch (JsonParseException | IllegalArgumentException e) {
+                throw new JsonParseException(
+                        "Invalid tarot card datapack entry '" + resourcePath + "': " + e.getMessage(), e);
+            }
             loaded.put(arcana, data);
         }
         this.cards = loaded;

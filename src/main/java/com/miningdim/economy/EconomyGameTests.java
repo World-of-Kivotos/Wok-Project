@@ -1366,8 +1366,8 @@ public final class EconomyGameTests {
             system.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
             helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isBound(), "首次 ServerStarting 后必须绑定");
 
-            system.onServerStopping(new net.minecraftforge.event.server.ServerStoppingEvent(server));
-            helper.assertFalse(com.miningdim.core.MiningAbuseSeam.isBound(), "ServerStopping 后必须解绑");
+            system.onServerStopped(new net.minecraftforge.event.server.ServerStoppedEvent(server));
+            helper.assertFalse(com.miningdim.core.MiningAbuseSeam.isBound(), "ServerStopped 后必须解绑");
 
             system.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
             helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isBound(), "二次 ServerStarting (单人重进档) 必须重新绑定");

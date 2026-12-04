@@ -25,7 +25,7 @@ import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
@@ -150,8 +150,9 @@ public final class EconomySystem implements Subsystem {
     }
 
     @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
-        // 清门面、接缝与持久化句柄防跨存档/跨重启脏引用 (下次启服重新绑定)。
+    public void onServerStopped(ServerStoppedEvent event) {
+        // 迁至 ServerStoppedEvent (server-lifecycle-statics-05 & W5-C 复核注记):
+        // 崩服路径同样清理，且关服期间 PlayerLoggedOutEvent 仍可经 MiningAbuseSeam 记录离区 danger 并落盘。
         MiningAbuseSeam.unbind();
         EconomyServices.reset();
         this.persistentStates = null;

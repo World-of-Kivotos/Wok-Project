@@ -18,6 +18,7 @@ import net.minecraft.world.entity.monster.Spider;
 import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -134,6 +135,68 @@ public final class ChampionCombatMinorGameTests {
         } finally {
             MockGameTestPlayers.logout(player);
             spider.discard();
+            for (Map.Entry<BlockPos, BlockState> entry : saved.entrySet()) {
+                level.setBlock(entry.getKey(), entry.getValue(), 2);
+            }
+        }
+        helper.succeed();
+    }
+
+    /** champion-active-skills-09: 停服时强制实体化 PHASING 冠军，复位 noPhysics 并退回安全 lastValidPos。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void phaseWalkMaterializeAllRecoversEmbeddedChampionOnServerStopping(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 12, 0));
+        BlockPos lastValidPos = origin.offset(0, 1, 0);
+        BlockPos embedPos = origin.offset(4, 1, 0);
+        Map<BlockPos, BlockState> saved = new LinkedHashMap<>();
+        Zombie zombie = Objects.requireNonNull(EntityType.ZOMBIE.create(level));
+        try {
+            // 安全起点平台 (lastValidPos)
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int dy = 0; dy <= 3; dy++) {
+                        BlockPos pos = origin.offset(dx, dy, dz);
+                        saved.put(pos, level.getBlockState(pos));
+                        level.setBlock(pos, dy == 0
+                                ? Blocks.STONE.defaultBlockState()
+                                : Blocks.AIR.defaultBlockState(), 2);
+                    }
+                }
+            }
+            // 实心石块立方体 (embedPos 位于内部)
+            for (int dx = 3; dx <= 5; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int dy = 0; dy <= 3; dy++) {
+                        BlockPos pos = origin.offset(dx, dy, dz);
+                        saved.put(pos, level.getBlockState(pos));
+                        level.setBlock(pos, Blocks.STONE.defaultBlockState(), 2);
+                    }
+                }
+            }
+
+            zombie.moveTo(embedPos.getX() + 0.5D, embedPos.getY(), embedPos.getZ() + 0.5D, 0.0F, 0.0F);
+            zombie.noPhysics = true;
+            level.addFreshEntity(zombie);
+
+            ChampionPhaseWalkHandler handler = new ChampionPhaseWalkHandler();
+            handler.seedPhasingForTest(zombie, level, lastValidPos, level.getGameTime() + 80L);
+            helper.assertTrue(zombie.noPhysics, "前提: 冠军应处于 noPhysics 灵体态");
+            helper.assertFalse(level.noCollision(zombie, zombie.getBoundingBox()),
+                    "前提: 冠军当前坐标应嵌在实心石块内");
+            helper.assertTrue(handler.hasTrackedState(zombie.getUUID()), "前提: 状态表应记录该冠军");
+
+            handler.onServerStopping(new ServerStoppingEvent(level.getServer()));
+
+            helper.assertFalse(zombie.noPhysics, "停服实体化后 noPhysics 必须复位为 false");
+            helper.assertTrue(level.noCollision(zombie, zombie.getBoundingBox()),
+                    "停服实体化后冠军碰撞箱必须无阻塞, pos=" + zombie.position());
+            helper.assertTrue(zombie.blockPosition().equals(lastValidPos),
+                    "停服实体化应退回 lastValidPos=" + lastValidPos + ", 实得=" + zombie.blockPosition());
+            helper.assertFalse(handler.hasTrackedState(zombie.getUUID()),
+                    "停服实体化后状态表必须清空");
+        } finally {
+            zombie.discard();
             for (Map.Entry<BlockPos, BlockState> entry : saved.entrySet()) {
                 level.setBlock(entry.getKey(), entry.getValue(), 2);
             }

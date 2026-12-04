@@ -26,12 +26,14 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -385,6 +387,45 @@ public final class ChampionPhaseWalkHandler {
             return null;
         }
         return target;
+    }
+
+    /** 停服前强制实体化所有仍在穿墙的冠军并清表，防止以嵌墙坐标存盘重启后窒息卡死。 */
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        materializeAll(event.getServer());
+    }
+
+    /** 遍历在册 PHASING 冠军按回退链实体化复位 noPhysics，随后清空状态表。 */
+    void materializeAll(MinecraftServer server) {
+        if (stateByChampion.isEmpty()) {
+            return;
+        }
+        ServerLevel overworld = server.overworld();
+        long nowTick = overworld != null ? overworld.getGameTime() : 0L;
+        for (UUID championId : List.copyOf(stateByChampion.keySet())) {
+            PhaseState state = stateByChampion.get(championId);
+            if (state == null || state.phase != Phase.PHASING) {
+                continue;
+            }
+            LivingEntity entity = resolve(server, state.dimension, championId);
+            if (entity instanceof Mob mob && mob.isAlive() && mob.level() instanceof ServerLevel level) {
+                materialize(mob, level, state, null, nowTick);
+            }
+        }
+        stateByChampion.clear();
+    }
+
+    void seedPhasingForTest(Mob mob, ServerLevel level, BlockPos lastValidPos, long phaseEndTick) {
+        PhaseState state = new PhaseState(level.dimension());
+        state.phase = Phase.PHASING;
+        state.lastValidPos = lastValidPos;
+        state.phaseEndTick = phaseEndTick;
+        state.lastTouchedTick = level.getGameTime();
+        stateByChampion.put(mob.getUUID(), state);
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return stateByChampion.containsKey(championId);
     }
 
     /** 冠军死亡: 摘 per-冠军状态防泄漏, 并防御性复位 noPhysics (死亡结算 tick 内实体仍存, 免极端时序残留穿墙态)。 */

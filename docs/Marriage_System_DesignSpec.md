@@ -255,7 +255,7 @@
 结婚系统本体(现状: 核心已落地于 `com.miningdim.marriage` 包与 `webui/src/pages/MarriagePage.tsx`; 仍待拍板的只有第十二章条目 1/2/4/5):
 1. [x] `MarriageRegistry`(SavedData)+ `MarriageState` + Capability 指针 + Clone 复制。
 2. [x] `MarriageSystem` 子系统 + 戒指 Item(NBT 盖章)+ 典礼流程 + 信用点扣费。场地预约 SavedData **DEFERRED, 未实现**(见第三章)。
-3. [x] 共享背包(公共 menu + 服务端权威 Container + 主线程串行 + 黑名单谓词 + 掉线结算)。**第四章要求的"大宗物品移动写审计日志"尚未落地**(离婚清算侧已有审计日志, 背包取放侧还没有)。
+3. [x] 共享背包(公共 menu + 服务端权威 Container + 主线程串行 + 黑名单谓词 + 掉线结算 + 全量取放审计日志)。`MarriageBackpackMenu` 经独立 logger `miningdim/marriage-audit` 以单次 `clicked`/`quickMoveStack` 瞬时快照差分全量记录 `DEPOSIT`/`WITHDRAW`（因规格未定义大宗阈值，全量记录不设阈值）；`DepositAccountingSlot` 在非菜单重入路径兜底单槽差分。
 4. [x] 传送(右键起蓄力 + 双方不动校验 + 伴侣提示 + 受伤/移动/潜行打断 + CD)。跨维度按"直接拒绝"落地, **不是**原计划的过 reentry gate(见第五章)。
 5. [x] 离婚(移除 Registry + 再婚冷却 + 清算流水 + escrow + 审计)。
 6. [ ] 婚戒距离共鸣(客户端粒子/微光)——**未实现**, `marriage/client` 目前只有共享背包的 Screen/Client 两个类。

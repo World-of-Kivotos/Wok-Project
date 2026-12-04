@@ -72,4 +72,29 @@ public final class TarotMinorLifecycleGameTests {
         }
         helper.succeed();
     }
+
+    /** client-runtime-crash-02: 越界 Quality NBT 不得通过 hasReadableCardIdentity 守卫（服务端测试零加载 TarotClientSetup）。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void hasReadableCardIdentityRejectsOutOfRangeQualityWithoutThrowing(GameTestHelper helper) {
+        ItemStack valid = TarotCardItem.create(TarotRegistry.TAROT_CARD.get(), 0, TarotQuality.R, true, null);
+        helper.assertTrue(TarotCardItem.hasReadableCardIdentity(valid),
+                "合法塔罗牌 hasReadableCardIdentity 必须返回 true");
+
+        ItemStack quality99 = new ItemStack(TarotRegistry.TAROT_CARD.get());
+        quality99.getOrCreateTag().putInt("CardId", 0);
+        quality99.getOrCreateTag().putInt("Quality", 99);
+        helper.assertFalse(TarotCardItem.hasReadableCardIdentity(quality99),
+                "越界 Quality:99 必须返回 false 而非抛出异常");
+
+        ItemStack qualityNeg = new ItemStack(TarotRegistry.TAROT_CARD.get());
+        qualityNeg.getOrCreateTag().putInt("CardId", 0);
+        qualityNeg.getOrCreateTag().putInt("Quality", -1);
+        helper.assertFalse(TarotCardItem.hasReadableCardIdentity(qualityNeg),
+                "越界 Quality:-1 必须返回 false 而非抛出异常");
+
+        ItemStack empty = new ItemStack(TarotRegistry.TAROT_CARD.get());
+        helper.assertFalse(TarotCardItem.hasReadableCardIdentity(empty),
+                "无 NBT 空白塔罗牌必须返回 false");
+        helper.succeed();
+    }
 }

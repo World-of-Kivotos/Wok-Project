@@ -61,7 +61,7 @@ public final class TarotClientSetup {
 
             ItemProperties.register(TarotRegistry.TAROT_CARD.get(), QUALITY_PREDICATE,
                     (stack, level, entity, seed) -> {
-                        if (stack.getTag() == null || !stack.getTag().contains("Quality")) {
+                        if (!TarotCardItem.hasReadableCardIdentity(stack)) {
                             return 0.0F;
                         }
                         TarotQuality q = TarotCardItem.quality(stack);

@@ -29,6 +29,7 @@ import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -47,9 +48,8 @@ import java.util.function.Function;
  * 一起蒸发, 玩家手上没有任何凭据。用一个"只有 insertListing 必抛"的 DAO 替身把这个中间态钉住:
  *  1. 落库失败后卖家那一摞物品必须一件不少 (顺序回退成 shrink 在前, 这条当场挂);
  *  2. listings 表不得留下任何行;
- *  3. 手续费已被扣走 —— 如实断言现状而不是假装它也回滚了。tryCharge 与 insertListing 分属两次独立提交,
- *     彻底消除要把扣费与落库裹进同一个跨存储事务 (属经济层改动, PR 描述里作遗留报备)。本次改动把损失面
- *     从"物品 + 手续费"收窄到"手续费";
+ *  3. 手续费随同一经济事务一并回滚 (余额维持 funded): 合库后 tryCharge 与 insertListing 同处
+ *     {@code economy.inTransaction}，落库失败不再白扣手续费;
  *  4. 反向的正常路径 (真 DAO 挂单成功后背包确实少了 count 个): 没有它, 把 shrink 整个删掉也能让第 1 条过。
  *
  * 二、market.list 的分页钳制 (与 market.history 同口径)。负 pageSize 会让 SQLite 的 {@code LIMIT -1} 变成
@@ -131,14 +131,63 @@ public final class MarketPlaceAtomicityAndPagingGameTests {
             helper.assertTrue(realDao.queryActive(null, "newest", 0, MAX_PAGE_SIZE).isEmpty(),
                     "全服 ACTIVE 挂单里也不得出现这一单");
 
-            // 手续费如实断言现状: tryCharge 已提交, 落库失败不会把它退回来 (已知遗留, 见类注释)。
-            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == funded - expectedFee,
-                    "落库失败仍扣走了挂单手续费 " + expectedFee + " (扣费与落库分属两次独立提交, 已知遗留), 余额应为 "
-                            + (funded - expectedFee) + ", 实为 " + ledger.balance(seller.getUUID(), Currency.CREDIT));
+            // 合库后 tryCharge 与 insertListing 裹在同一个 economy.inTransaction 内, 落库失败必须连同手续费一起回滚。
+            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == funded,
+                    "落库失败后挂单手续费 " + expectedFee + " 必须随事务回滚, 余额应维持 "
+                            + funded + ", 实为 " + ledger.balance(seller.getUUID(), Currency.CREDIT));
 
             helper.succeed();
         } finally {
             MarketDb.close(realDao);
+            restoreEconomy(prevEconomy);
+        }
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void placeRollsBackFeeWhenSqliteInsertTriggerAborts(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEconomy = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.on(ledger.connection());
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        try {
+            try (Statement st = ledger.connection().createStatement()) {
+                st.execute("CREATE TRIGGER test_abort_listing_insert BEFORE INSERT ON listings "
+                        + "BEGIN SELECT RAISE(ABORT, 'simulated sqlite insert failure'); END;");
+            } catch (SQLException e) {
+                throw new AssertionError("创建 SQLite BEFORE INSERT 触发器失败", e);
+            }
+
+            ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+            seller.getInventory().clearContent();
+            seller.getInventory().setItem(0, new ItemStack(Items.DIAMOND, STACK_COUNT));
+            EconomyServices.economyService().grant(seller, Currency.CREDIT, 1_000_000L);
+            long funded = ledger.balance(seller.getUUID(), Currency.CREDIT);
+
+            long expectedFee = MarketFee.listingFee(
+                    DefaultBaseValues.resolve("minecraft:diamond"), UNIT_PRICE, LISTED_COUNT);
+            helper.assertTrue(expectedFee > 0L, "预期挂单手续费必须为正");
+
+            boolean storeFailureBubbled = false;
+            try {
+                engine.place(seller, 0, LISTED_COUNT, UNIT_PRICE, MarketConstants.CURRENCY_CREDIT);
+            } catch (MarketStoreException expected) {
+                storeFailureBubbled = true;
+            }
+            helper.assertTrue(storeFailureBubbled,
+                    "真实 SQLite 触发器 ABORT 必须以 MarketStoreException 冒泡");
+
+            ItemStack afterFailure = seller.getInventory().getItem(0);
+            helper.assertTrue(afterFailure.is(Items.DIAMOND) && afterFailure.getCount() == STACK_COUNT,
+                    "SQLite 落库失败后卖家物品不得扣减, 实得 " + afterFailure);
+            helper.assertTrue(dao.listingsBySeller(seller.getUUID(), null).isEmpty(),
+                    "SQLite 落库失败后 listings 不得残留行");
+            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == funded,
+                    "SQLite 落库失败后手续费 " + expectedFee + " 必须回滚, 余额应为 "
+                            + funded + ", 实为 " + ledger.balance(seller.getUUID(), Currency.CREDIT));
+
+            helper.succeed();
+        } finally {
+            MarketDb.close(dao);
             restoreEconomy(prevEconomy);
         }
     }

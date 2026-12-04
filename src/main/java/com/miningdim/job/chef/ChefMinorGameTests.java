@@ -146,7 +146,7 @@ public final class ChefMinorGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void negativeMagnitudeEffectInNbtIsSkippedWithoutThrowing(GameTestHelper helper) {
         ItemStack badOnly = new ItemStack(Items.BREAD);
-        ChefQualityNbt.stamp(badOnly, ChefQuality.MID, List.of());
+        ChefQualityNbt.stamp(badOnly, ChefQuality.MEDIUM, List.of());
         CompoundTag negEntry = new CompoundTag();
         negEntry.putString("type", ChefEffectType.ENDURANCE.id());
         negEntry.putInt("mag", -1);

@@ -6,6 +6,7 @@ import com.miningdim.core.IInstanceManager;
 import com.miningdim.core.IMiningConfig;
 import com.miningdim.core.IMiningNetwork;
 import com.miningdim.core.InstanceState;
+import com.miningdim.core.MiningAbuseSeam;
 import com.miningdim.core.MobInstanceTag;
 import com.miningdim.core.RegionBox;
 import com.miningdim.testutil.MockGameTestPlayers;
@@ -353,6 +354,140 @@ public final class PressureGameTests {
             MockGameTestPlayers.logout(p2);
         }
         helper.succeed();
+    }
+
+    // ============================================================
+    // mine-instance-07: AFK 暂停、活体离区重入 danger 保留 (跳过 200t 冻结) 与死亡不覆盖 0.0f
+    // ============================================================
+
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void afkFrozenPlayerDoesNotAccrueTWinOrSpawnMobs(GameTestHelper helper) {
+        MobPressureSystem worker = new MobPressureSystem();
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        long instanceId = 907_001L;
+        InstanceState inst = new InstanceState(instanceId, 1L, Difficulty.HARD,
+                new RegionBox(origin.getX() - 32, origin.getY() - 8, origin.getZ() - 32, 64, 32, 64),
+                null, true, 0L, GenState.READY);
+        inst.setActive(true);
+        IInstanceManager mgr = new SingleInstanceManager(inst, new boolean[]{true});
+        IMiningConfig config = new SpawnTestConfig();
+        IMiningNetwork network = new NoopNetwork();
+
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        MiningAbuseSeam.Handler previous = MiningAbuseSeam.current();
+        try {
+            MiningAbuseSeam.bind(new MiningAbuseSeam.Handler() {
+                @Override public boolean isAfkFrozen(ServerPlayer p) { return true; }
+                @Override public void recordInstanceLeave(ServerPlayer p, long id, long t, float d) {}
+                @Override public float computeReentryDanger(ServerPlayer p, long id, float dec, long t) { return dec; }
+            });
+            player.moveTo(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5);
+            long now = 6_000L;
+            PlayerMiningData data = worker.danger().onEnter(player.getUUID(), instanceId, now - 40L);
+            data.setSpawnFreezeUntil(now - 1L);
+            data.setTWin(200);
+
+            worker.tickPlayer(player, level, mgr, config, network, now, 20);
+            int afterFirst = data.tWin();
+            worker.tickPlayer(player, level, mgr, config, network, now + 20L, 20);
+            int afterSecond = data.tWin();
+
+            helper.assertTrue(afterFirst < 200 && afterSecond < afterFirst,
+                    "AFK 冻结态连续两次评估 tWin 不得增加 (应按 decay 衰减): 200 -> " + afterFirst + " -> " + afterSecond);
+            helper.assertTrue(worker.spawnStateForTest(instanceId) == null,
+                    "AFK 冻结态必须跳过刷怪调度 (不得创建/推进 nextSpawnTick)");
+        } finally {
+            restoreAbuseSeam(previous);
+            discardTaggedMobs(level, origin, instanceId);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void liveLeaveRetainsReentryDangerAndSkipsFreezeViaBoundSeam(GameTestHelper helper) {
+        helper.assertTrue(MiningAbuseSeam.isBound(),
+                "运行服启动期 EconomySystem#onServerStarting 必须已绑定 MiningAbuseSeam");
+        MobPressureSystem worker = new MobPressureSystem();
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        long instanceId = 907_002L;
+        InstanceState inst = new InstanceState(instanceId, 1L, Difficulty.HARD,
+                new RegionBox(origin.getX() - 32, origin.getY() - 8, origin.getZ() - 32, 64, 32, 64),
+                null, true, 0L, GenState.READY);
+        inst.setActive(true);
+        boolean[] inside = {true};
+        IInstanceManager mgr = new SingleInstanceManager(inst, inside);
+        IMiningConfig config = new SpawnTestConfig();
+        IMiningNetwork network = new NoopNetwork();
+
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.moveTo(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5);
+            long leaveTick = 10_000L;
+            PlayerMiningData beforeLeave = worker.danger().onEnter(player.getUUID(), instanceId, leaveTick - 20L);
+            beforeLeave.setTWin(2000);
+            beforeLeave.setDanger(0.80f);
+            beforeLeave.setSpawnFreezeUntil(0L);
+
+            // 活体走出 region: 通过真实已绑定的 EconomySystem seam 记录 leaveDanger=0.80f。
+            inside[0] = false;
+            worker.tickPlayer(player, level, mgr, config, network, leaveTick, 20);
+            helper.assertTrue(worker.danger().get(player.getUUID()) == null, "离区后内存压力态应移除");
+
+            // 60 秒 (1200 tick) 内重入同一实例: 初始 danger >= 0.8 * 0.80 = 0.64, 反解 tWin 一致, 且不重赠 200t 冻结。
+            long reenterTick = leaveTick + 600L;
+            inside[0] = true;
+            worker.tickPlayer(player, level, mgr, config, network, reenterTick, 20);
+            PlayerMiningData reentered = worker.danger().get(player.getUUID());
+            helper.assertTrue(reentered != null, "重入后必须重建压力态");
+            float expectedMin = 0.80f * 0.80f - 1.0e-4f;
+            helper.assertTrue(reentered.danger() >= expectedMin,
+                    "重入初始 danger 须 >= 0.64 (0.8 * 离开值 0.80), 实得 " + reentered.danger());
+            float composed = Danger.compose(Difficulty.HARD, reentered.tWin(), 0.0f, config);
+            helper.assertTrue(composed >= expectedMin && reentered.tWin() > 0,
+                    "反解 tWin 后 compose 须 >= 0.64, 实得 tWin=" + reentered.tWin() + " composed=" + composed);
+            helper.assertFalse(reentered.inSpawnFreeze(reenterTick),
+                    "冷却内重入保留 danger 时不得重赠 200 tick 出生冻结");
+
+            // 模拟死亡清零: 设 lastLeaveDanger=0.0f 且直接清除压力态, 验证后续再离区/重入不会把旧高 danger 写回且恢复 200t 冻结。
+            long deathTick = reenterTick + 100L;
+            reentered.setDanger(0.85f);
+            MiningAbuseSeam.recordInstanceLeave(player, instanceId, deathTick, 0.0f);
+            ServerLevel miningLevel = helper.getLevel().getServer()
+                    .getLevel(com.miningdim.core.MiningConstants.MINING_LEVEL);
+            helper.assertTrue(miningLevel != null, "MINING_LEVEL 必须已加载");
+            // 经真实 onPlayerDeath 事件 (MINING_LEVEL 内) 清除压力态且不调 recordInstanceLeave, 验证不覆盖 0.0f。
+            ServerPlayer deadInMining = new ServerPlayer(helper.getLevel().getServer(), miningLevel,
+                    player.getGameProfile());
+            worker.onPlayerDeath(new net.minecraftforge.event.entity.living.LivingDeathEvent(
+                    deadInMining, miningLevel.damageSources().generic()));
+            helper.assertTrue(worker.danger().get(player.getUUID()) == null,
+                    "矿山内死亡必须立即清除内存压力态");
+            inside[0] = false;
+            worker.tickPlayer(player, level, mgr, config, network, deathTick + 1L, 20);
+            inside[0] = true;
+            long afterDeathTick = deathTick + 200L;
+            worker.tickPlayer(player, level, mgr, config, network, afterDeathTick, 20);
+            PlayerMiningData fresh = worker.danger().get(player.getUUID());
+            helper.assertTrue(fresh != null && fresh.danger() == 0.0f && fresh.tWin() == 0
+                            && fresh.inSpawnFreeze(afterDeathTick),
+                    "死亡清零后重入不得被旧 danger 覆盖且应恢复 200t 出生冻结, 实得 danger="
+                            + (fresh == null ? "null" : fresh.danger()) + " tWin=" + (fresh == null ? "null" : fresh.tWin()));
+        } finally {
+            discardTaggedMobs(level, origin, instanceId);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static void restoreAbuseSeam(MiningAbuseSeam.Handler previous) {
+        if (previous == null) {
+            MiningAbuseSeam.unbind();
+        } else {
+            MiningAbuseSeam.bind(previous);
+        }
     }
 
     private static void discardTaggedMobs(ServerLevel level, BlockPos center, long instanceId) {

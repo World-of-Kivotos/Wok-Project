@@ -2,6 +2,7 @@ package com.miningdim.economy;
 
 import com.miningdim.core.IInstanceManager;
 import com.miningdim.core.InstanceState;
+import com.miningdim.core.MiningAbuseSeam;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.core.Subsystem;
@@ -23,6 +24,7 @@ import net.minecraftforge.event.entity.living.LivingDropsEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.event.server.ServerStartingEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -90,6 +92,28 @@ public final class EconomySystem implements Subsystem {
     }
 
     @SubscribeEvent
+    public void onServerStarting(ServerStartingEvent event) {
+        // 每次服务端启动 (含单人二次进档) 重新绑定反滥用接缝, 与 onServerStopping 的 unbind 成对。
+        MiningAbuseSeam.bind(new MiningAbuseSeam.Handler() {
+            @Override
+            public boolean isAfkFrozen(ServerPlayer player) {
+                return stateOf(player).afkFrozen();
+            }
+
+            @Override
+            public void recordInstanceLeave(ServerPlayer player, long instanceId, long nowTick, float danger) {
+                stateOf(player).recordLeave(instanceId, nowTick, danger);
+            }
+
+            @Override
+            public float computeReentryDanger(ServerPlayer player, long targetInstanceId,
+                                              float decayedDanger, long nowTick) {
+                return abuseGuard.computeReentryDanger(stateOf(player), targetInstanceId, decayedDanger, nowTick);
+            }
+        });
+    }
+
+    @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         ServerLevel mining = event.getServer().getLevel(MiningConstants.MINING_LEVEL);
         if (mining == null) {
@@ -123,7 +147,8 @@ public final class EconomySystem implements Subsystem {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
-        // 清门面引用防跨存档/跨重启脏引用 (与 MiningServices.reset / JobServices.reset 同纪律)。
+        // 清门面与接缝引用防跨存档/跨重启脏引用 (onServerStarting 会在下次进档重新绑定)。
+        MiningAbuseSeam.unbind();
         EconomyServices.reset();
     }
 

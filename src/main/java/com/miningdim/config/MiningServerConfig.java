@@ -191,6 +191,7 @@ public final class MiningServerConfig {
         DANGER_WEIGHT_ZONE = b.comment("zoneDifficulty weight in danger = wZone*zone + wTime*time + wOre*ore")
                 .defineInRange("weightZoneDifficulty", 1.0, 0.0, 10.0);
         DANGER_WEIGHT_TIME = b.defineInRange("weightTimeSpent", 0.5, 0.0, 10.0);
+        // 暂无 IOreService 富集度门面, 保留已注册配置键不删, 运行期 oreTerm 恒按 0 计。
         DANGER_WEIGHT_ORE = b.defineInRange("weightOreRichness", 0.3, 0.0, 10.0);
         DANGER_TIME_SOFT_CAP = b.comment("timeSpent soft-cap convergence point in seconds: t' = cap*(1-e^(-t/cap))")
                 .defineInRange("timeSoftCap", 60.0, 1.0, 600.0);

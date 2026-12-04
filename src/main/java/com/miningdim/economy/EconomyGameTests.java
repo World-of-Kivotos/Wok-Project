@@ -1347,6 +1347,47 @@ public final class EconomyGameTests {
         helper.succeed();
     }
 
+    /** 18.4/18.5 (mine-instance-07): MiningAbuseSeam 在 ServerStopping 解绑后, 二次 ServerStarting 必须重新绑定 (防单人重进档失效)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void miningAbuseSeamRebindsAcrossServerRestart(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        IEconomyService prevEconomy = EconomyServices.isRegistered() ? EconomyServices.economyService() : null;
+        com.miningdim.core.MiningAbuseSeam.Handler prevSeam = com.miningdim.core.MiningAbuseSeam.current();
+        try {
+            EconomySystem system = new EconomySystem();
+            system.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
+            helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isBound(), "首次 ServerStarting 后必须绑定");
+
+            system.onServerStopping(new net.minecraftforge.event.server.ServerStoppingEvent(server));
+            helper.assertFalse(com.miningdim.core.MiningAbuseSeam.isBound(), "ServerStopping 后必须解绑");
+
+            system.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
+            helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isBound(), "二次 ServerStarting (单人重进档) 必须重新绑定");
+
+            system.playerState(player.getUUID()).setAfkFrozen(true);
+            helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isAfkFrozen(player),
+                    "重绑后 isAfkFrozen 必须读到同一 PlayerAbuseState");
+            com.miningdim.core.MiningAbuseSeam.recordInstanceLeave(player, 12L, 1_000L, 0.75f);
+            float retained = com.miningdim.core.MiningAbuseSeam.computeReentryDanger(player, 12L, 0.0f, 1_500L);
+            helper.assertTrue(retained >= 0.75f * (float) EconomyConstants.REENTRY_RETAIN_RATIO - 1.0e-4f,
+                    "重绑后冷却内同实例重入应保留 >= 0.8 * 0.75 = 0.60, 实得 " + retained);
+        } finally {
+            if (prevSeam != null) {
+                com.miningdim.core.MiningAbuseSeam.bind(prevSeam);
+            } else {
+                com.miningdim.core.MiningAbuseSeam.unbind();
+            }
+            if (prevEconomy != null) {
+                EconomyServices.registerEconomyService(prevEconomy);
+            } else {
+                EconomyServices.reset();
+            }
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
     /**
      * 测试用 {@link PlayerAbuseState} 解析器: 以 UUID 为键惰性建态 (与 {@link EconomySystem#playerState} 同纪律,
      * 未知 UUID 建新态而非返回 null), 供门面 {@link EconomyService#recordMinedOreDrops}/{@link

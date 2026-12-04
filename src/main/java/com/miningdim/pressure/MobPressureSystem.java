@@ -5,6 +5,7 @@ import com.miningdim.core.IInstanceManager;
 import com.miningdim.core.IMiningConfig;
 import com.miningdim.core.IMiningNetwork;
 import com.miningdim.core.InstanceState;
+import com.miningdim.core.MiningAbuseSeam;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.core.MobInstanceTag;
@@ -138,18 +139,26 @@ public final class MobPressureSystem {
         UUID playerId = player.getUUID();
         InstanceState instance = instances.regionAt(player.getBlockX(), player.getBlockZ());
         if (instance == null || !instance.active()) {
-            clearPlayerPressureAndSchedule(playerId);
+            recordLiveLeaveAndClear(player, now);
             return;
         }
 
         PlayerMiningData data = danger.get(playerId);
         if (data == null || data.instanceId() != instance.instanceId()) {
             if (data != null) {
-                clearSpawnSchedule(data.instanceId(), playerId);
+                recordLiveLeaveAndClear(player, now);
             }
-            // 首次观测或跨实例移动: 初始化压力态并起冻结窗口 (14.2 步骤 11 / 11.7)。
+            // 首次观测或跨实例移动: 初始化压力态; 18.5 冷却内同实例重入保留 danger 且不重赠 200t 出生冻结。
             data = danger.onEnter(playerId, instance.instanceId(), now);
-            data.setSpawnFreezeUntil(now + SPAWN_FREEZE_TICKS);
+            float retained = MiningAbuseSeam.computeReentryDanger(player, instance.instanceId(), 0.0f, now);
+            if (retained > 0.0f) {
+                Difficulty initialZone = Danger.zoneAt(player, instance.difficulty());
+                data.setTWin(Danger.invertTWinForDanger(initialZone, retained, 0.0f, config));
+                data.setDanger(retained);
+                data.setSpawnFreezeUntil(0L);
+            } else {
+                data.setSpawnFreezeUntil(now + SPAWN_FREEZE_TICKS);
+            }
         }
 
         // 按评估周期节流 (DG-4): 未到周期不重算 danger, 也不刷怪。
@@ -160,12 +169,11 @@ public final class MobPressureSystem {
         // zone 项按玩家实际所处难度子盒取 (10.2 zone 随实际 Y 变), 回退实例难度。
         Difficulty zone = Danger.zoneAt(player, instance.difficulty());
 
-        // 矿物富集度: 矿物子系统尚无 core 门面暴露富集度, 暂以 0 计入 oreTerm。
-        // 信息缺口: 需 core 增设读矿物富集度的门面 (如 IOreService.localOreRichness(level,pos)); 待其提供后接入。
+        // 矿物富集度: 暂无 IOreService 富集度门面, 配置键 danger.weightOreRichness 保留不动, 本项恒按 0 计。
         float oreRichness01 = 0.0f;
 
-        // 活跃判定: 玩家在 region 内即视为作业 (移动/挖掘细分待行为事件接入, 此处按在区作业累积)。
-        boolean activeInRegion = true;
+        // 18.4 反挂机: AFK 冻结态视为非活跃 (tWin 不再累积且跳过刷怪)。
+        boolean activeInRegion = !MiningAbuseSeam.isAfkFrozen(player);
 
         // 职业 danger 时间项系数 (Major 缺陷四): 经 pressure 自有 seam 取 (矿工耐压等职业子系统启动期 bind),
         // 缩放 tWin 累积/衰减。未接线 / 非耐压职业返回 1.0 (无缩放)。不硬 import 职业实现类 (模块化铁律 2)。
@@ -178,8 +186,8 @@ public final class MobPressureSystem {
         network.sendDanger(player, instance.instanceId(), dangerValue, (float) config.dangerMax(),
                 tier.hudTier(), tier.lightDimFactor());
 
-        // 冻结期不主动刷怪 (11.7); SAFE 档不刷怪 (10.4)。
-        if (data.inSpawnFreeze(now) || !tier.spawns()) {
+        // 冻结期 / AFK 冻结 (18.4) / SAFE 档 (10.4) 均不主动刷怪。
+        if (data.inSpawnFreeze(now) || !activeInRegion || !tier.spawns()) {
             return;
         }
 
@@ -447,26 +455,46 @@ public final class MobPressureSystem {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        clearPlayerPressureAndSchedule(event.getEntity().getUUID());
-    }
-
-    @SubscribeEvent
-    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
-        // 离开矿山维度即清压力态与刷怪节拍 (再进入时 onEnter 重建)。
-        if (event.getFrom().equals(MiningConstants.MINING_LEVEL)) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            recordLiveLeaveAndClear(player, player.serverLevel().getGameTime());
+        } else {
             clearPlayerPressureAndSchedule(event.getEntity().getUUID());
         }
     }
 
     @SubscribeEvent
+    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        // 活体离开矿山维度: 记录离区 danger (供 18.5 重入保留) 再清压力态与刷怪节拍。
+        if (event.getFrom().equals(MiningConstants.MINING_LEVEL)) {
+            if (event.getEntity() instanceof ServerPlayer player) {
+                recordLiveLeaveAndClear(player, player.serverLevel().getGameTime());
+            } else {
+                clearPlayerPressureAndSchedule(event.getEntity().getUUID());
+            }
+        }
+    }
+
+    @SubscribeEvent
     public void onPlayerDeath(LivingDeathEvent event) {
+        // 18.6 死亡清零由 EconomySystem#onDeath 写入 0.0f; 此处只清内存压力态与节拍, 绝不调 recordInstanceLeave 覆盖 0.0f。
         if (event.getEntity() instanceof ServerPlayer player
                 && player.level().dimension().equals(MiningConstants.MINING_LEVEL)) {
             clearPlayerPressureAndSchedule(player.getUUID());
         }
     }
 
-    /** 清理玩家压力态及其在当前实例的刷怪节拍条目。 */
+    /** 活体离区/换维/登出: 若仍有压力态, 先写入 18.5 离区记录, 再清压力态与刷怪节拍。 */
+    private void recordLiveLeaveAndClear(ServerPlayer player, long now) {
+        UUID playerId = player.getUUID();
+        PlayerMiningData prev = danger.get(playerId);
+        if (prev != null) {
+            MiningAbuseSeam.recordInstanceLeave(player, prev.instanceId(), now, prev.danger());
+            clearSpawnSchedule(prev.instanceId(), playerId);
+            danger.onLeave(playerId);
+        }
+    }
+
+    /** 清理玩家压力态及其在当前实例的刷怪节拍条目 (死亡路径专用, 不覆盖 EconomySystem 记录的 0.0f)。 */
     private void clearPlayerPressureAndSchedule(UUID playerId) {
         PlayerMiningData prev = danger.get(playerId);
         if (prev != null) {

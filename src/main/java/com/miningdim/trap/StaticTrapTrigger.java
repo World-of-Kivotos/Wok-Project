@@ -2,6 +2,7 @@ package com.miningdim.trap;
 
 import com.miningdim.core.MiningConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
@@ -17,8 +18,10 @@ import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.piston.PistonStructureResolver;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.PushReaction;
 import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.event.level.PistonEvent;
@@ -28,6 +31,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
@@ -88,7 +92,8 @@ public final class StaticTrapTrigger {
         if (!level.dimension().equals(MiningConstants.MINING_LEVEL)) {
             return;
         }
-        if (shouldCancelPistonMove(level, event.getPos(), event.getPistonMoveType(), event.getStructureHelper())) {
+        if (shouldCancelPistonMove(level, event.getPos(), event.getDirection(),
+                event.getPistonMoveType(), event.getStructureHelper())) {
             event.setCanceled(true);
         }
     }
@@ -128,24 +133,196 @@ public final class StaticTrapTrigger {
     /**
      * 活塞推拉绕过防线内核 (mine-worldgen-06, 包级可见供 GameTest 直调)。
      *
-     * <p>Forge 47.3.0 中 {@code PistonBaseBlock#triggerEvent} 在检查 {@code this.isSticky} 之前就派发
-     * {@code RETRACT} 的 {@link PistonEvent.Pre}，因此必须对普通活塞 ({@link Blocks#PISTON}) 收回早退，
-     * 否则普通活塞面对 2 格外陷阱时收回被取消会永久卡在伸出态。必须先调 {@link PistonStructureResolver#resolve()}
-     * 再读 {@code getToPush()} 与 {@code getToDestroy()} (自动覆盖粘液块/蜂蜜块连带推拉)。
+     * <p>规避三个 Forge 47.3.0 {@link PistonBaseBlock#triggerEvent} 源码坑:
+     * <ol>
+     *   <li>{@code triggerEvent} 在检查 {@code this.isSticky} 之前就派发 {@code RETRACT} 的
+     *       {@link PistonEvent.Pre}，必须对普通活塞 ({@link Blocks#PISTON}) 收回早退，否则会永久卡在伸出态。</li>
+     *   <li>{@code RETRACT} 的 {@code PistonEvent.Pre} 派发时，{@code pistonPos.relative(facing)} 仍是
+     *       {@link Blocks#PISTON_HEAD} ({@code PushReaction.BLOCK})，原版是在更晚的 {@code moveBlocks} 内才将其
+     *       暂置为空气；直接调 {@code event.getStructureHelper().resolve()} 会撞上活塞头恒返 {@code false}。
+     *       同时绝不能在事件内临时 {@code setBlock(headPos, AIR)}，因为 {@code PistonHeadBlock#onRemove} 会
+     *       顺手 {@code destroyBlock} 炸掉仍在原位的活塞底座。因此此处使用纯只读虚拟空位求解器
+     *       {@link StickyRetractResolver}，把 {@code headPos} 处的活塞头/移动中活塞视作空气。</li>
+     *   <li>{@code EXTEND} (及无活塞头的 {@code RETRACT}) 必须先调 {@link PistonStructureResolver#resolve()}
+     *       再读 {@code getToPush()} 与 {@code getToDestroy()} (自动覆盖粘液块/蜂蜜块连带推拉)。</li>
+     * </ol>
      */
-    static boolean shouldCancelPistonMove(ServerLevel level, BlockPos pistonPos,
+    static boolean shouldCancelPistonMove(ServerLevel level, BlockPos pistonPos, Direction facing,
                                           PistonEvent.PistonMoveType moveType,
                                           @Nullable PistonStructureResolver resolver) {
         if (moveType == PistonEvent.PistonMoveType.RETRACT && level.getBlockState(pistonPos).is(Blocks.PISTON)) {
             return false;
         }
-        if (resolver == null || !resolver.resolve()) {
-            return false;
+        List<BlockPos> toPush;
+        List<BlockPos> toDestroy;
+        if (moveType == PistonEvent.PistonMoveType.RETRACT && hasRetractingHead(level, pistonPos.relative(facing))) {
+            StickyRetractResolver retractResolver = new StickyRetractResolver(level, pistonPos, facing);
+            if (!retractResolver.resolve()) {
+                return false;
+            }
+            toPush = retractResolver.toPush;
+            toDestroy = retractResolver.toDestroy;
+        } else {
+            if (resolver == null || !resolver.resolve()) {
+                return false;
+            }
+            toPush = resolver.getToPush();
+            toDestroy = resolver.getToDestroy();
         }
         TrapRegistry registry = TrapRegistry.get(level);
-        boolean pushBlocked = scanPistonTargetsForTrap(level, registry, resolver.getToPush());
-        boolean destroyBlocked = scanPistonTargetsForTrap(level, registry, resolver.getToDestroy());
+        boolean pushBlocked = scanPistonTargetsForTrap(level, registry, toPush);
+        boolean destroyBlocked = scanPistonTargetsForTrap(level, registry, toDestroy);
         return pushBlocked || destroyBlocked;
+    }
+
+    private static boolean hasRetractingHead(ServerLevel level, BlockPos headPos) {
+        BlockState headState = level.getBlockState(headPos);
+        return headState.is(Blocks.PISTON_HEAD) || headState.is(Blocks.MOVING_PISTON);
+    }
+
+    /**
+     * 纯只读粘性活塞收回求解器：与原版 {@link PistonStructureResolver} 语义一致 (12 格上限、
+     * {@code canStickTo} 粘液/蜂蜜块分支、{@code PushReaction.DESTROY})，仅把待收回的 {@code headPos}
+     * ({@code PISTON_HEAD}/{@code MOVING_PISTON}) 在读视角视作空气，零世界写、不触发 {@code PistonHeadBlock#onRemove}。
+     */
+    private static final class StickyRetractResolver {
+        private final ServerLevel level;
+        private final BlockPos pistonPos;
+        private final BlockPos headPos;
+        private final BlockPos startPos;
+        private final Direction pistonDirection;
+        private final Direction pullDirection;
+        private final List<BlockPos> toPush = new ArrayList<>();
+        private final List<BlockPos> toDestroy = new ArrayList<>();
+
+        StickyRetractResolver(ServerLevel level, BlockPos pistonPos, Direction facing) {
+            this.level = level;
+            this.pistonPos = pistonPos.immutable();
+            this.headPos = pistonPos.relative(facing).immutable();
+            this.startPos = pistonPos.relative(facing, 2).immutable();
+            this.pistonDirection = facing;
+            this.pullDirection = facing.getOpposite();
+        }
+
+        private BlockState virtualState(BlockPos pos) {
+            return pos.equals(headPos) ? Blocks.AIR.defaultBlockState() : level.getBlockState(pos);
+        }
+
+        boolean resolve() {
+            BlockState startState = virtualState(startPos);
+            if (startState.isAir()
+                    || !PistonBaseBlock.isPushable(startState, level, startPos, pullDirection, false, pistonDirection)) {
+                return false;
+            }
+            if (startState.getPistonPushReaction() != PushReaction.NORMAL
+                    && !startState.is(Blocks.PISTON)
+                    && !startState.is(Blocks.STICKY_PISTON)) {
+                return false;
+            }
+            if (!addBlockLine(startPos, pullDirection)) {
+                return false;
+            }
+            for (int i = 0; i < toPush.size(); i++) {
+                BlockPos pos = toPush.get(i);
+                if (virtualState(pos).isStickyBlock() && !addBranchingBlocks(pos)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private boolean addBlockLine(BlockPos origin, Direction moveDir) {
+            BlockState state = virtualState(origin);
+            if (state.isAir()
+                    || !PistonBaseBlock.isPushable(state, level, origin, pullDirection, false, moveDir)
+                    || origin.equals(pistonPos)
+                    || toPush.contains(origin)) {
+                return true;
+            }
+            int stickyCount = 1;
+            if (stickyCount + toPush.size() > PistonStructureResolver.MAX_PUSH_DEPTH) {
+                return false;
+            }
+            while (state.isStickyBlock()) {
+                BlockPos back = origin.relative(pullDirection.getOpposite(), stickyCount);
+                BlockState prev = state;
+                state = virtualState(back);
+                if (state.isAir()
+                        || !(prev.canStickTo(state) && state.canStickTo(prev))
+                        || !PistonBaseBlock.isPushable(state, level, back, pullDirection, false,
+                                pullDirection.getOpposite())
+                        || back.equals(pistonPos)) {
+                    break;
+                }
+                stickyCount++;
+                if (stickyCount + toPush.size() > PistonStructureResolver.MAX_PUSH_DEPTH) {
+                    return false;
+                }
+            }
+            int added = 0;
+            for (int i = stickyCount - 1; i >= 0; i--) {
+                toPush.add(origin.relative(pullDirection.getOpposite(), i).immutable());
+                added++;
+            }
+            int step = 1;
+            while (true) {
+                BlockPos ahead = origin.relative(pullDirection, step).immutable();
+                int hitIdx = toPush.indexOf(ahead);
+                if (hitIdx > -1) {
+                    reorderAtCollision(added, hitIdx);
+                    for (int k = 0; k <= hitIdx + added; k++) {
+                        BlockPos pos = toPush.get(k);
+                        if (virtualState(pos).isStickyBlock() && !addBranchingBlocks(pos)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                BlockState aheadState = virtualState(ahead);
+                if (aheadState.isAir()) {
+                    return true;
+                }
+                if (!PistonBaseBlock.isPushable(aheadState, level, ahead, pullDirection, true, pullDirection)
+                        || ahead.equals(pistonPos)) {
+                    return false;
+                }
+                if (aheadState.getPistonPushReaction() == PushReaction.DESTROY) {
+                    toDestroy.add(ahead);
+                    return true;
+                }
+                if (toPush.size() >= PistonStructureResolver.MAX_PUSH_DEPTH) {
+                    return false;
+                }
+                toPush.add(ahead);
+                added++;
+                step++;
+            }
+        }
+
+        private void reorderAtCollision(int added, int hitIdx) {
+            List<BlockPos> prefix = new ArrayList<>(toPush.subList(0, hitIdx));
+            List<BlockPos> tail = new ArrayList<>(toPush.subList(toPush.size() - added, toPush.size()));
+            List<BlockPos> middle = new ArrayList<>(toPush.subList(hitIdx, toPush.size() - added));
+            toPush.clear();
+            toPush.addAll(prefix);
+            toPush.addAll(tail);
+            toPush.addAll(middle);
+        }
+
+        private boolean addBranchingBlocks(BlockPos pos) {
+            BlockState base = virtualState(pos);
+            for (Direction dir : Direction.values()) {
+                if (dir.getAxis() != pullDirection.getAxis()) {
+                    BlockPos neighbor = pos.relative(dir);
+                    BlockState neighborState = virtualState(neighbor);
+                    if (neighborState.canStickTo(base) && base.canStickTo(neighborState)
+                            && !addBlockLine(neighbor, dir)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
     }
 
     private static boolean scanPistonTargetsForTrap(ServerLevel level, TrapRegistry registry,

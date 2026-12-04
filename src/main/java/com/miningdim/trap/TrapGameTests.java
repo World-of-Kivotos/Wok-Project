@@ -604,13 +604,13 @@ public final class TrapGameTests {
             level.setBlock(slimeOrePos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(slimeBeyondPos, Blocks.AIR.defaultBlockState(), 3);
 
-            boolean normalBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+            boolean normalBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
                     PistonEvent.PistonMoveType.EXTEND,
                     new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
             helper.assertFalse(normalBlocked, "普通金矿必须允许活塞推动");
 
             reg.put(orePos, StaticTrapKind.FAKE_ORE);
-            boolean trapBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+            boolean trapBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
                     PistonEvent.PistonMoveType.EXTEND,
                     new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
             helper.assertTrue(trapBlocked, "已登记的伪装金矿必须取消活塞 EXTEND");
@@ -622,7 +622,7 @@ public final class TrapGameTests {
             level.setBlock(orePos, Blocks.SLIME_BLOCK.defaultBlockState(), 3);
             level.setBlock(slimeOrePos, Blocks.GOLD_ORE.defaultBlockState(), 3);
             reg.put(slimeOrePos, StaticTrapKind.LAVA_POCKET);
-            boolean slimeTrapBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+            boolean slimeTrapBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
                     PistonEvent.PistonMoveType.EXTEND,
                     new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
             helper.assertTrue(slimeTrapBlocked, "粘液块连带推动的伪装金矿必须取消活塞 EXTEND");
@@ -642,10 +642,11 @@ public final class TrapGameTests {
     public static void pistonRetractCancelsStickyPullOnTrapAndAllowsRegularPiston(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         TrapRegistry reg = TrapRegistry.get(level);
-        BlockPos pistonPos = helper.absolutePos(new BlockPos(0, 1, 0));
-        BlockPos headPos = helper.absolutePos(new BlockPos(1, 1, 0));
-        BlockPos trapDiamond = helper.absolutePos(new BlockPos(2, 1, 0));
+        BlockPos pistonPos = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos headPos = helper.absolutePos(new BlockPos(1, 2, 0));
+        BlockPos trapDiamond = helper.absolutePos(new BlockPos(2, 2, 0));
         try {
+            level.setBlock(helper.absolutePos(new BlockPos(2, 1, 0)), Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(trapDiamond, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
             reg.put(trapDiamond, StaticTrapKind.TNT_VEIN);
 
@@ -656,10 +657,32 @@ public final class TrapGameTests {
             level.setBlock(headPos, Blocks.PISTON_HEAD.defaultBlockState()
                     .setValue(PistonHeadBlock.FACING, Direction.EAST)
                     .setValue(PistonHeadBlock.TYPE, PistonType.STICKY), 2);
-            boolean stickyBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+            boolean stickyBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
                     PistonEvent.PistonMoveType.RETRACT,
                     new PistonStructureResolver(level, pistonPos, Direction.EAST, false));
-            helper.assertTrue(stickyBlocked, "粘性活塞 RETRACT 拉动伪装钻石陷阱必须被取消");
+            helper.assertTrue(stickyBlocked, "粘性活塞 RETRACT 拉动伪装钻石陷阱必须被取消 (即使 PISTON_HEAD 仍在位)");
+            helper.assertTrue(level.getBlockState(pistonPos).is(Blocks.STICKY_PISTON)
+                            && level.getBlockState(headPos).is(Blocks.PISTON_HEAD),
+                    "只读收回预检不得改动或破坏活塞底座与活塞头");
+
+            // 粘液块侧挂伪装钻石矿连带收回同样被拦截。
+            BlockPos sideTrap = helper.absolutePos(new BlockPos(2, 3, 0));
+            try {
+                reg.remove(trapDiamond);
+                level.setBlock(trapDiamond, Blocks.SLIME_BLOCK.defaultBlockState(), 3);
+                level.setBlock(sideTrap, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+                level.setBlock(helper.absolutePos(new BlockPos(1, 3, 0)), Blocks.AIR.defaultBlockState(), 3);
+                reg.put(sideTrap, StaticTrapKind.FAKE_ORE);
+                boolean slimeRetractBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
+                        PistonEvent.PistonMoveType.RETRACT,
+                        new PistonStructureResolver(level, pistonPos, Direction.EAST, false));
+                helper.assertTrue(slimeRetractBlocked, "粘性活塞经粘液块侧拉伪装钻石陷阱必须被取消");
+            } finally {
+                reg.remove(sideTrap);
+                level.setBlock(sideTrap, Blocks.AIR.defaultBlockState(), 3);
+                level.setBlock(trapDiamond, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+                reg.put(trapDiamond, StaticTrapKind.TNT_VEIN);
+            }
 
             // 普通活塞收回不拉方块 (Forge 47.3.0 在判 isSticky 前派发 Pre)，必须放行以防永久卡在伸出态。
             level.setBlock(pistonPos, Blocks.PISTON.defaultBlockState()
@@ -668,7 +691,7 @@ public final class TrapGameTests {
             level.setBlock(headPos, Blocks.PISTON_HEAD.defaultBlockState()
                     .setValue(PistonHeadBlock.FACING, Direction.EAST)
                     .setValue(PistonHeadBlock.TYPE, PistonType.DEFAULT), 2);
-            boolean regularBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+            boolean regularBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
                     PistonEvent.PistonMoveType.RETRACT,
                     new PistonStructureResolver(level, pistonPos, Direction.EAST, false));
             helper.assertFalse(regularBlocked, "普通活塞 RETRACT 不得被取消 (否则永久卡在伸出态)");
@@ -709,7 +732,7 @@ public final class TrapGameTests {
             level.setBlock(pistonPos, Blocks.PISTON.defaultBlockState()
                     .setValue(PistonBaseBlock.FACING, Direction.EAST)
                     .setValue(PistonBaseBlock.EXTENDED, false), 3);
-            boolean ghostBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+            boolean ghostBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos, Direction.EAST,
                     PistonEvent.PistonMoveType.EXTEND,
                     new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
             helper.assertFalse(ghostBlocked, "活塞命中幽灵条目不得取消推动");

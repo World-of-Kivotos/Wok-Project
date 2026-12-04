@@ -1071,6 +1071,206 @@ public final class MarriageGameTests {
     }
 
     // ============================================================
+    // quest-marriage-05: 共享背包取放瞬时快照差分审计日志 (miningdim/marriage-audit)
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditLogsPickupDepositMergeDeltaAndIgnoresBlockedItem(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_051L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), 9,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            String id = String.valueOf(state.marriageId());
+            String actor = player.getUUID().toString();
+
+            menu.setCarried(new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 10));
+            menu.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=10"),
+                    "首次放入 10 铁应记 1 条精确 DEPOSIT, 实得 " + lines);
+
+            // 同物合并 (Slot#safeInsert 就地 grow(5)): 必须记增量 5, 不是总量 15 也不是 0。
+            lines.clear();
+            menu.setCarried(new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 5));
+            menu.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=5"),
+                    "同物合并 5 铁应记精确增量 count=5, 实得 " + lines);
+
+            // 黑名单钻石被拒: 不得产生审计日志。
+            lines.clear();
+            menu.setCarried(new ItemStack(net.minecraft.world.item.Items.DIAMOND, 3));
+            menu.clicked(1, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            helper.assertTrue(lines.isEmpty(), "黑名单物品被拒不得记审计日志, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditLogsQuickMoveFullAndPartialWithdrawCounts(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_052L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            state.sharedInv().set(0, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 12));
+            player.getInventory().clearContent();
+            for (int i = 0; i < 36; i++) {
+                player.getInventory().setItem(i, new ItemStack(net.minecraft.world.item.Items.STONE, 64));
+            }
+            // 仅留 4 个铁锭可并入空间 (60 + 4 = 64)。
+            player.getInventory().setItem(9, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 60));
+
+            MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), 9,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            String id = String.valueOf(state.marriageId());
+            String actor = player.getUUID().toString();
+
+            menu.quickMoveStack(player, 0);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=4"),
+                    "部分 Shift 取出 4 铁 (余 8) 必须记 count=4 而非剩余量, 实得 " + lines);
+
+            lines.clear();
+            player.getInventory().setItem(10, ItemStack.EMPTY);
+            menu.quickMoveStack(player, 0);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=8"),
+                    "全量 Shift 取出余下 8 铁必须记 count=8 而非 EMPTY/0, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditLogsSwapAsWithdrawOldAndDepositNew(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_053L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            state.sharedInv().set(0, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 6));
+            player.getInventory().clearContent();
+            player.getInventory().setItem(0, new ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 4));
+
+            MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), 9,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            String id = String.valueOf(state.marriageId());
+            String actor = player.getUUID().toString();
+
+            menu.clicked(0, 0, net.minecraft.world.inventory.ClickType.SWAP, player);
+            helper.assertTrue(lines.size() == 2
+                            && lines.get(0).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=6")
+                            && lines.get(1).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:gold_ingot count=4"),
+                    "SWAP 异物交换必须同时记旧物 WITHDRAW 与新物 DEPOSIT, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditAttributesDualOpenSpousesWithoutCrossContamination(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer a = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer b = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_054L, a.getUUID(), b.getUUID(),
+                    overworld.getGameTime());
+            MarriageBackpackContainer shared = new MarriageBackpackContainer(state, registry);
+            MarriageBackpackSessions sessions = new MarriageBackpackSessions();
+            com.miningdim.menu.MenuValidity alwaysValid = com.miningdim.menu.MenuValidity.ofRemote(p -> true);
+            MarriageBackpackMenu menuA = new MarriageBackpackMenu(1, a.getInventory(), shared, 9, sessions, alwaysValid, a.getUUID());
+            MarriageBackpackMenu menuB = new MarriageBackpackMenu(2, b.getInventory(), shared, 9, sessions, alwaysValid, b.getUUID());
+            String id = String.valueOf(state.marriageId());
+
+            menuA.setCarried(new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 7));
+            menuA.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, a);
+
+            menuB.setCarried(new ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 3));
+            menuB.clicked(1, 0, net.minecraft.world.inventory.ClickType.PICKUP, b);
+
+            // A 右键取走 slot 1 一半 (ceil(3/2) = 2 个金锭)。
+            menuA.setCarried(ItemStack.EMPTY);
+            menuA.clicked(1, 1, net.minecraft.world.inventory.ClickType.PICKUP, a);
+
+            helper.assertTrue(lines.size() == 3
+                            && lines.get(0).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + a.getUUID() + " slot=0 item=minecraft:iron_ingot count=7")
+                            && lines.get(1).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + b.getUUID() + " slot=1 item=minecraft:gold_ingot count=3")
+                            && lines.get(2).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + a.getUUID() + " slot=1 item=minecraft:gold_ingot count=2"),
+                    "夫妻双开交替存取必须各自精确归属 actor 且不重复记录对方操作, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(a);
+            MockGameTestPlayers.logout(b);
+        }
+        helper.succeed();
+    }
+
+    private static AutoCloseable captureMarriageAuditLogs(List<String> sink) {
+        var coreLogger = (org.apache.logging.log4j.core.Logger)
+                org.apache.logging.log4j.LogManager.getLogger("miningdim/marriage-audit");
+        var appender = new org.apache.logging.log4j.core.appender.AbstractAppender(
+                "marriage-audit-test-" + UUID.randomUUID(), null, null, true,
+                org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY) {
+            @Override
+            public void append(org.apache.logging.log4j.core.LogEvent event) {
+                sink.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        coreLogger.addAppender(appender);
+        return () -> {
+            coreLogger.removeAppender(appender);
+            appender.stop();
+        };
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            throw new IllegalStateException("failed to detach marriage audit test appender", e);
+        }
+    }
+
+    // ============================================================
     // 10. 共享背包打开会话回收: 唯一打开者关窗即整条 session 回收; 多打开者只关一个则会话存续
     // ============================================================
 

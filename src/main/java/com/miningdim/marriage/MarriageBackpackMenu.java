@@ -6,6 +6,7 @@ import com.miningdim.menu.AbstractMiningMenu;
 import com.miningdim.menu.MenuValidity;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
@@ -14,9 +15,13 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.registries.ForgeRegistries;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.UUID;
 
@@ -37,6 +42,8 @@ import java.util.UUID;
  */
 public final class MarriageBackpackMenu extends AbstractMiningMenu {
 
+    private static final Logger AUDIT_LOGGER = LoggerFactory.getLogger("miningdim/marriage-audit");
+
     /** 容器槽区左上角像素 (玩家背包在其下方)。 */
     private static final int CONTAINER_ORIGIN_X = 8;
     private static final int CONTAINER_ORIGIN_Y = 18;
@@ -56,6 +63,9 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
      */
     @Nullable
     private final UUID viewerId;
+
+    /** 本次单次交互瞬时快照差分防重入标志 (仅主线程服务端交互期间为 true, 绝不跨点击缓存)。 */
+    private boolean auditing;
 
     /**
      * 服务端构造 (由 {@link Provider} 调)。绑真权威容器 + 婚龄等级派生可见格数 + 远程有效性谓词 + 槽级归属记账。
@@ -112,7 +122,7 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
      */
     private void addAuthoritativeBackpackSlots(MarriageBackpackContainer container, int visibleSlots, UUID viewerId) {
         for (int i = 0; i < visibleSlots; i++) {
-            this.addSlot(new DepositAccountingSlot(container, i, slotX(i), slotY(i), viewerId));
+            this.addSlot(new DepositAccountingSlot(this, container, i, slotX(i), slotY(i), viewerId));
         }
     }
 
@@ -139,11 +149,14 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
      */
     private static final class DepositAccountingSlot extends Slot {
 
+        private final MarriageBackpackMenu owner;
         private final MarriageBackpackContainer container;
         private final UUID viewerId;
 
-        private DepositAccountingSlot(MarriageBackpackContainer container, int slot, int x, int y, UUID viewerId) {
+        private DepositAccountingSlot(MarriageBackpackMenu owner, MarriageBackpackContainer container,
+                                      int slot, int x, int y, UUID viewerId) {
             super(container, slot, x, y);
+            this.owner = owner;
             this.container = container;
             this.viewerId = viewerId;
         }
@@ -156,17 +169,107 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
 
         @Override
         public void set(ItemStack stack) {
+            boolean capture = !owner.auditing;
+            ItemStack before = capture ? this.getItem().copy() : ItemStack.EMPTY;
             boolean wasEmpty = this.getItem().isEmpty();
             super.set(stack);
             if (wasEmpty && !stack.isEmpty()) {
                 container.claimSlot(this.getSlotIndex(), viewerId);
             }
+            if (capture) {
+                owner.emitSlotDiff(this.getSlotIndex(), before, this.getItem());
+            }
+        }
+
+        @Override
+        public ItemStack remove(int amount) {
+            boolean capture = !owner.auditing;
+            ItemStack before = capture ? this.getItem().copy() : ItemStack.EMPTY;
+            ItemStack removed = super.remove(amount);
+            if (capture) {
+                owner.emitSlotDiff(this.getSlotIndex(), before, this.getItem());
+            }
+            return removed;
         }
 
         /** 该槽当前归属 (合并入栈归属闸判据, 见 {@link MarriageBackpackMenu#moveItemStackTo}); 无归属为 null。 */
         UUID depositor() {
             return container.depositorOf(this.getSlotIndex());
         }
+    }
+
+    @Override
+    public void clicked(int slotId, int button, ClickType clickType, Player player) {
+        if (viewerId == null || auditing) {
+            super.clicked(slotId, button, clickType, player);
+            return;
+        }
+        ItemStack[] before = snapshotBackpack();
+        auditing = true;
+        try {
+            super.clicked(slotId, button, clickType, player);
+        } finally {
+            auditing = false;
+            emitAuditDiff(before);
+        }
+    }
+
+    @Override
+    public ItemStack quickMoveStack(Player player, int index) {
+        if (viewerId == null || auditing) {
+            return super.quickMoveStack(player, index);
+        }
+        ItemStack[] before = snapshotBackpack();
+        auditing = true;
+        try {
+            return super.quickMoveStack(player, index);
+        } finally {
+            auditing = false;
+            emitAuditDiff(before);
+        }
+    }
+
+    private ItemStack[] snapshotBackpack() {
+        int count = containerSlotCount();
+        ItemStack[] snap = new ItemStack[count];
+        for (int i = 0; i < count; i++) {
+            ItemStack current = this.slots.get(i).getItem();
+            snap[i] = current.isEmpty() ? ItemStack.EMPTY : current.copy();
+        }
+        return snap;
+    }
+
+    private void emitAuditDiff(ItemStack[] before) {
+        for (int i = 0; i < before.length; i++) {
+            emitSlotDiff(i, before[i], this.slots.get(i).getItem());
+        }
+    }
+
+    private void emitSlotDiff(int slotIndex, ItemStack before, ItemStack after) {
+        if (before.isEmpty() && after.isEmpty()) {
+            return;
+        }
+        if (!before.isEmpty() && !after.isEmpty() && ItemStack.isSameItemSameTags(before, after)) {
+            int delta = after.getCount() - before.getCount();
+            if (delta > 0) {
+                logAudit("DEPOSIT", slotIndex, after, delta);
+            } else if (delta < 0) {
+                logAudit("WITHDRAW", slotIndex, before, -delta);
+            }
+            return;
+        }
+        if (!before.isEmpty()) {
+            logAudit("WITHDRAW", slotIndex, before, before.getCount());
+        }
+        if (!after.isEmpty()) {
+            logAudit("DEPOSIT", slotIndex, after, after.getCount());
+        }
+    }
+
+    private void logAudit(String action, int slotIndex, ItemStack stack, int count) {
+        ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
+        AUDIT_LOGGER.info("[marriage-audit] action={} marriageId={} actor={} slot={} item={} count={}",
+                action, marriageId, viewerId, slotIndex, itemId == null ? "unknown" : itemId, count);
     }
 
     /** 按可见格数折算箱式底图行数 (1..6 行, 对应原版 generic_54.png 9..54 格)。 */

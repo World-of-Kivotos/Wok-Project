@@ -14,6 +14,7 @@ import com.miningdim.economy.IEconomyService;
 import com.miningdim.economy.PlayerAbuseState;
 import com.miningdim.economy.ShopPriceTable;
 import com.miningdim.economy.EconomyConstants.HighValueOre;
+import com.miningdim.job.ClientJobState;
 import com.miningdim.job.IJobService;
 import com.miningdim.job.JobId;
 import com.miningdim.job.JobProgress;
@@ -1198,6 +1199,42 @@ public final class MinerGameTests {
         } finally {
             // 清理共享 SavedData; 放 finally 是因为它会落盘, 断言失败时留下的条目会随 run/world 进下一轮。
             reg.remove(mid);
+        }
+        helper.succeed();
+    }
+
+    /** job-core-miner-01: BreakSpeed 在客户端读 ClientJobState 镜像，在服务端仍读权威 capability。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void breakSpeedLevelUsesClientMirrorOnClientSideAndCapabilityOnServerSide(GameTestHelper helper) {
+        Map<JobId, long[]> savedMirror = new java.util.EnumMap<>(JobId.class);
+        for (JobId job : JobId.values()) {
+            savedMirror.put(job, new long[]{ClientJobState.level(job), ClientJobState.xp(job)});
+        }
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Map<JobId, long[]> mirrored = new java.util.EnumMap<>(JobId.class);
+            mirrored.put(JobId.MINER, new long[]{10L, 61_900L});
+            ClientJobState.accept(mirrored);
+
+            MinerSystem sys = MinerSystem.get();
+            helper.assertTrue(sys.resolveBreakSpeedLevel(true, player) == 10,
+                    "客户端侧 BreakSpeed 必须读取 ClientJobState 镜像等级 10, 实得 "
+                            + sys.resolveBreakSpeedLevel(true, player));
+            helper.assertTrue(sys.resolveBreakSpeedLevel(false, player) == 1,
+                    "服务端侧 BreakSpeed 必须继续读取权威 capability 等级 1, 实得 "
+                            + sys.resolveBreakSpeedLevel(false, player));
+            helper.assertTrue(MinerSkills.digSpeedMultiplier(10) > MinerSkills.digSpeedMultiplier(1)
+                            && MinerSkills.immuneToMiningFatigue(10)
+                            && !MinerSkills.immuneToMiningFatigue(1),
+                    "L10 挖速倍率与抗疲劳判定必须严格高于 L1");
+
+            mirrored.put(JobId.MINER, new long[]{4L, 11_000L});
+            ClientJobState.accept(mirrored);
+            helper.assertTrue(sys.resolveBreakSpeedLevel(true, player) == 4,
+                    "在线升级刷新 ClientJobState 后客户端侧等级必须立即更新为 4");
+        } finally {
+            ClientJobState.accept(savedMirror);
+            MockGameTestPlayers.logout(player);
         }
         helper.succeed();
     }

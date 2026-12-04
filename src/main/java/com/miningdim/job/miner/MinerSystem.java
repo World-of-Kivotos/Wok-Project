@@ -5,6 +5,7 @@ import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.core.Subsystem;
 import com.miningdim.economy.EconomyServices;
+import com.miningdim.job.ClientJobState;
 import com.miningdim.job.JobId;
 import com.miningdim.job.JobServices;
 import com.miningdim.job.fisher.soup.OreSoupEffects;
@@ -146,6 +147,15 @@ public final class MinerSystem implements Subsystem {
         return JobServices.jobService().level(player, JobId.MINER);
     }
 
+    /**
+     * 解析 {@link PlayerEvent.BreakSpeed} 所用的矿工等级 (job-core-miner-01):
+     * 客户端 capability 不同步职业进度，改读由 {@code JobSyncS2C} 刷新的 {@link ClientJobState}
+     * (纯数据镜像，无任何客户端类依赖，专用服安全)；服务端仍读权威 capability。
+     */
+    int resolveBreakSpeedLevel(boolean clientSide, Player player) {
+        return clientSide ? ClientJobState.level(JobId.MINER) : minerLevel(player);
+    }
+
     // ============================================================
     // 挖速 + 抗疲劳 (BreakSpeed)
     // ============================================================
@@ -164,7 +174,7 @@ public final class MinerSystem implements Subsystem {
             }
             return;
         }
-        int level = minerLevel(player);
+        int level = resolveBreakSpeedLevel(player.level().isClientSide(), player);
 
         float speed = event.getNewSpeed();
         // 抗疲劳 (L4 里程碑): 把挖掘疲劳的减速抵消 —— 用原始速度 (未受疲劳折减的 getOriginalSpeed) 作基线。

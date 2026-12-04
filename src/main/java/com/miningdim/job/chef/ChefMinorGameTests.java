@@ -4,6 +4,9 @@ import com.miningdim.core.MiningConstants;
 import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
@@ -136,6 +139,52 @@ public final class ChefMinorGameTests {
         SeasoningTableBlockEntity.consumeSeasoningWithRemainder(slots, operator);
         helper.assertTrue(slots.getStackInSlot(SeasoningMenu.SLOT_SEASONING).isEmpty(),
                 "无容器调料糖消耗后调料槽应为空");
+
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void negativeMagnitudeEffectInNbtIsSkippedWithoutThrowing(GameTestHelper helper) {
+        ItemStack badOnly = new ItemStack(Items.BREAD);
+        ChefQualityNbt.stamp(badOnly, ChefQuality.MID, List.of());
+        CompoundTag negEntry = new CompoundTag();
+        negEntry.putString("type", ChefEffectType.ENDURANCE.id());
+        negEntry.putInt("mag", -1);
+        ListTag badList = badOnly.getOrCreateTag().getCompound(ChefQualityNbt.ROOT_TAG)
+                .getList("effects", Tag.TAG_COMPOUND);
+        badList.add(negEntry.copy());
+        badOnly.getOrCreateTag().getCompound(ChefQualityNbt.ROOT_TAG).put("effects", badList);
+
+        List<ChefEffectInstance> badResult = ChefQualityNbt.readEffects(badOnly);
+        helper.assertTrue(badResult.isEmpty(),
+                "仅含负数 mag=-1 条目的菜品 readEffects 应返回空列表且不抛异常, 实得 " + badResult);
+        helper.assertTrue(ChefEffectInstance.fromNbt(negEntry) == null,
+                "直接调用 fromNbt 遇到负数 mag 应返回 null");
+
+        ItemStack mixed = new ItemStack(Items.BREAD);
+        ChefQualityNbt.stamp(mixed, ChefQuality.HIGH,
+                List.of(new ChefEffectInstance(ChefEffectType.SATIATION, 200)));
+        CompoundTag negFive = new CompoundTag();
+        negFive.putString("type", ChefEffectType.ENDURANCE.id());
+        negFive.putInt("mag", -5);
+        ListTag mixedList = mixed.getOrCreateTag().getCompound(ChefQualityNbt.ROOT_TAG)
+                .getList("effects", Tag.TAG_COMPOUND);
+        mixedList.add(negFive);
+        mixed.getOrCreateTag().getCompound(ChefQualityNbt.ROOT_TAG).put("effects", mixedList);
+
+        List<ChefEffectInstance> mixedResult = ChefQualityNbt.readEffects(mixed);
+        helper.assertTrue(mixedResult.size() == 1
+                        && mixedResult.get(0).type() == ChefEffectType.SATIATION
+                        && mixedResult.get(0).magnitude() == 200,
+                "坏条目应被跳过且保留同菜品合法效果, 实得 " + mixedResult);
+
+        boolean threw = false;
+        try {
+            new ChefEffectInstance(ChefEffectType.ENDURANCE, -1);
+        } catch (IllegalArgumentException expected) {
+            threw = true;
+        }
+        helper.assertTrue(threw, "程序内直接构造负数 magnitude 的 ChefEffectInstance 仍应抛出 IllegalArgumentException");
 
         helper.succeed();
     }

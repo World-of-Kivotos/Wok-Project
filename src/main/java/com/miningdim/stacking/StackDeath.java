@@ -112,9 +112,13 @@ public final class StackDeath {
         spawnBatchedDrops(level, entity.blockPosition(), oneDrop);
         awardStackedExperience(level, entity, 1);
 
+        // 必须在 incr(-1) 之前判定是否带玩家自定义名，防止覆盖旧档已命名堆叠的玩家名。
+        boolean keepPlayerName = StackMerge.hasPlayerCustomName(entity);
         // incr(-1): 入口已保证 stackSize>1, 故剥 1 后 >=1; 若越界 incr 自身抛 IllegalArgumentException (异常必痛)。
         StackData.incr(entity, -1);
-        StackMerge.applyLabel(entity);
+        if (!keepPlayerName) {
+            StackMerge.applyLabel(entity);
+        }
         // 撤销原版移除: 恢复满血并取消死亡事件, 使幸存堆叠继续存活。
         entity.setHealth(entity.getMaxHealth());
         entity.setLastHurtByMob(null);

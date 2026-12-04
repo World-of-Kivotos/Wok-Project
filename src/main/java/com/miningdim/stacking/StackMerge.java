@@ -78,10 +78,29 @@ public final class StackMerge {
      * "现在能不能被吸收进别的堆叠", 与 "这还算不算一个合法堆叠" 是两个问题 (findings 1/3/5 回归修复)。
      */
     public static boolean canStack(Entity entity) {
-        if (!canSettleOnDeath(entity)) {
+        if (!canSettle(entity)) {
             return false;
         }
-        return entity.isAlive();
+        if (StackingConfig.EXCLUSIONS_NAMED.get() && hasPlayerCustomName(entity)) {
+            return false;
+        }
+        if (isEquipped(entity)) {
+            return false;
+        }
+        if (isBlacklisted(entity)) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 活体结算侧准入判据 (job-farmer-stacking-04): {@link #canSettleOnDeath} 叠存活闸，
+     * 供 {@link StackPassive}/{@link StackBreed}/{@link StackSplit} 使用。
+     * 不含命名、上鞍与配置 blacklist，确保旧档已命名/上鞍的堆叠仍可正常结算与拆分自救；
+     * 命名/上鞍/blacklist 仅保留在合并闸 {@link #canStack}/{@link #canMerge} 中。
+     */
+    public static boolean canSettle(Entity entity) {
+        return canSettleOnDeath(entity) && entity.isAlive();
     }
 
     /**
@@ -120,19 +139,10 @@ public final class StackMerge {
         if (MiningChampions.isChampion((LivingEntity) entity)) {
             return false;
         }
-        if (StackingConfig.EXCLUSIONS_NAMED.get() && entity.hasCustomName() && !isSelfAppliedLabel(entity)) {
-            return false;
-        }
         if (StackingConfig.EXCLUSIONS_TAMED.get() && isTamed(entity)) {
             return false;
         }
         if (StackingConfig.EXCLUSIONS_BOSS.get() && isBoss(entity)) {
-            return false;
-        }
-        if (isEquipped(entity)) {
-            return false;
-        }
-        if (isBlacklisted(entity)) {
             return false;
         }
         return true;
@@ -168,7 +178,7 @@ public final class StackMerge {
      * 若命名闸仍以 hasStackData 为准, 玩家给拆出个体命名后该闸会永久失效 —— 保护期一过, 这只被命名的动物会被当成
      * 普通合并候选, 名字要么被下一次 applyLabel 覆写, 要么随 discard 一起销毁。
      */
-    private static boolean isSelfAppliedLabel(Entity entity) {
+    static boolean isSelfAppliedLabel(Entity entity) {
         if (!entity.hasCustomName() || !StackData.hasStackData(entity)) {
             return false;
         }
@@ -181,6 +191,15 @@ public final class StackMerge {
                 .append(Component.literal(" x" + size));
         Component actual = entity.getCustomName();
         return actual != null && actual.getString().equals(expected.getString());
+    }
+
+    /**
+     * 实体是否持有玩家自定义名 (非本系统自打的 {@code xN} 堆叠标签)。
+     * 调用方若即将修改 {@code StackSize}，必须在 {@link StackData#incr} <b>之前</b>采样，
+     * 否则 {@link #isSelfAppliedLabel} 会拿新 {@code x(N-1)} 比对旧标签而误判为玩家名。
+     */
+    static boolean hasPlayerCustomName(Entity entity) {
+        return entity.hasCustomName() && !isSelfAppliedLabel(entity);
     }
 
     /**

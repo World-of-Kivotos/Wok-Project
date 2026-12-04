@@ -256,8 +256,8 @@ public final class ChampionPhaseWalkHandler {
         level.playSound(null, pos.x, pos.y, pos.z, SoundEvents.ENDERMAN_TELEPORT, SoundSource.HOSTILE, 0.9F, 0.6F);
         emitPhaseTrail(level, mob, pos);
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("skill-phasewalk enter {} tier{} target={} lastValid=[{},{},{}] dur={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("skill-phasewalk enter {} tier{} target={} lastValid=[{},{},{}] dur={}t",
                     mob.getType().getDescriptionId(), quality, target.getGameProfile().getName(),
                     state.lastValidPos.getX(), state.lastValidPos.getY(), state.lastValidPos.getZ(),
                     duration);
@@ -336,9 +336,9 @@ public final class ChampionPhaseWalkHandler {
             }
         }
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
             Vec3 pos = mob.position();
-            LOGGER.info("skill-phasewalk exit {} outcome={} at=[{},{},{}] (current={} ring={} lastValid={})",
+            LOGGER.debug("skill-phasewalk exit {} outcome={} at=[{},{},{}] (current={} ring={} lastValid={})",
                     mob.getType().getDescriptionId(), outcome,
                     String.format("%.1f", pos.x), String.format("%.1f", pos.y), String.format("%.1f", pos.z),
                     currentContainable, ringHasSolution, lastValidContainable);

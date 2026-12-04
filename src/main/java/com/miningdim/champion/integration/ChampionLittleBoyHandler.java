@@ -237,8 +237,8 @@ public final class ChampionLittleBoyHandler {
             return;
         }
         state.accumulatedPlayerDamage += amount;
-        if (ChampionDiagnostics.shouldTrace(event.getEntity())) {
-            LOGGER.info("skill-littleboy champion={} charge-hit +{} accum={} threshold={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, event.getEntity())) {
+            LOGGER.debug("skill-littleboy champion={} charge-hit +{} accum={} threshold={}",
                     event.getEntity().getType().getDescriptionId(), String.format("%.1f", amount),
                     String.format("%.1f", state.accumulatedPlayerDamage), String.format("%.1f", state.interruptThreshold));
         }
@@ -298,7 +298,7 @@ public final class ChampionLittleBoyHandler {
                 24, ChampionLittleBoyPlan.BLAST_RADIUS * 0.4D, 1.0D, ChampionLittleBoyPlan.BLAST_RADIUS * 0.4D, 0.0D);
         level.playSound(null, cx, cy, cz, SoundEvents.GENERIC_EXPLODE, SoundSource.HOSTILE, 4.0F, 0.9F);
 
-        boolean trace = ChampionDiagnostics.shouldTrace(champion);
+        boolean trace = ChampionDiagnostics.shouldTrace(LOGGER, champion);
         int hitCount = 0;
         for (ServerPlayer player : alivePlayersWithin(level, champion, ChampionLittleBoyPlan.BLAST_RADIUS)) {
             double distance = Math.sqrt(player.distanceToSqr(champion));
@@ -308,7 +308,7 @@ public final class ChampionLittleBoyHandler {
             AoeImmunityBuffer.grantIfNotBuffered(player);
             hitCount++;
             if (trace) {
-                LOGGER.info("skill-littleboy champion={} DETONATE hit player={} dist={} dmg={}",
+                LOGGER.debug("skill-littleboy champion={} DETONATE hit player={} dist={} dmg={}",
                         champion.getType().getDescriptionId(), player.getGameProfile().getName(),
                         String.format("%.1f", distance), String.format("%.1f", damage));
             }

@@ -175,8 +175,8 @@ public final class ChampionDeathMarkHandler {
         int pct = ChampionDeathMarkMath.progressPercent(state.progress, state.threshold);
         marked.displayClientMessage(Component.literal(
                 "命定之死 剩余 " + remainSec + "s  进度 " + pct + "%"), true);
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("skill-deathmark champion={} player={} remaining={}t progress={}/{} pct={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("skill-deathmark champion={} player={} remaining={}t progress={}/{} pct={}",
                     championName(champion), marked.getGameProfile().getName(),
                     ChampionDeathMarkMath.remainingTicks(nowTick, state.markTick),
                     String.format("%.1f", state.progress), String.format("%.1f", state.threshold), pct);

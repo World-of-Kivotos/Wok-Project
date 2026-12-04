@@ -153,8 +153,8 @@ public final class ChampionElectroChargeHandler {
             ServerPlayer target = resolveTarget(entity);
             if (target == null) {
                 // 蓄力期丢攻击目标 (目标死亡/脱离索敌): 取消本次不引爆, 回冷却重新充能。
-                if (ChampionDiagnostics.shouldTrace(entity)) {
-                    LOGGER.info("skill-electro cancel champion={} tier{} reason=target-lost",
+                if (ChampionDiagnostics.shouldTrace(LOGGER, entity)) {
+                    LOGGER.debug("skill-electro cancel champion={} tier{} reason=target-lost",
                             entity.getUUID(), state.star);
                 }
                 returnToCooldown(state);
@@ -244,8 +244,8 @@ public final class ChampionElectroChargeHandler {
                 SoundEvents.BEACON_ACTIVATE, SoundSource.HOSTILE, 0.8F, 1.4F);
         emitLandingRing(level, state); // 首帧落点环 (后续每 4 tick 由 advanceCharges 续描)。
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("skill-electro windup champion={} tier{} q={} target={} landing=[{},{},{}] in={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("skill-electro windup champion={} tier{} q={} target={} landing=[{},{},{}] in={}t",
                     mob.getUUID(), star, quality, target.getGameProfile().getName(),
                     fmt(state.landingX), fmt(state.landingY), fmt(state.landingZ), CHARGE_TICKS);
         }
@@ -287,8 +287,8 @@ public final class ChampionElectroChargeHandler {
             hitCount++;
         }
 
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("skill-electro detonate champion={} tier{} q={} at=[{},{},{}] hit={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("skill-electro detonate champion={} tier{} q={} at=[{},{},{}] hit={}",
                     champion.getUUID(), state.star, quality, fmt(cx), fmt(cy), fmt(cz), hitCount);
         }
     }

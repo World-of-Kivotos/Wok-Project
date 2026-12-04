@@ -129,8 +129,8 @@ public final class ChampionSelfRepairHandler {
             if (tick.heal() > 0.0D) {
                 applyHeal(entity, tick.heal());
                 emitHealParticles(entity);
-                if (ChampionDiagnostics.shouldTrace(entity)) {
-                    LOGGER.info("skill-repair heal {} +{}HP",
+                if (ChampionDiagnostics.shouldTrace(LOGGER, entity)) {
+                    LOGGER.debug("skill-repair heal {} +{}HP",
                             entity.getType().getDescriptionId(), String.format("%.1f", tick.heal()));
                 }
             }

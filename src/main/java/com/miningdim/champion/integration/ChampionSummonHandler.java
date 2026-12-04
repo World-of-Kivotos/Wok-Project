@@ -176,9 +176,9 @@ public final class ChampionSummonHandler {
             state.lastCastTick = nowTick;
             LOGGER.info("skill-summon cast owner={} ownerStar={} summonStar={} requested={} spawned={} aliveNow={}",
                     owner.getUUID(), champ.star(), summonStar, count, spawned, alive + spawned);
-        } else if (ChampionDiagnostics.shouldTrace(owner)) {
+        } else if (ChampionDiagnostics.shouldTrace(LOGGER, owner)) {
             // 全位置失败会逐周期重试 (不消 CD), 封闭空间下 1 行/秒 —— 非低频事件, 须经诊断门控防刷屏 (对抗审查)。
-            LOGGER.info("skill-summon cast-allfail owner={} ownerStar={} summonStar={} requested={} (no standable spot)",
+            LOGGER.debug("skill-summon cast-allfail owner={} ownerStar={} summonStar={} requested={} (no standable spot)",
                     owner.getUUID(), champ.star(), summonStar, count);
         }
     }

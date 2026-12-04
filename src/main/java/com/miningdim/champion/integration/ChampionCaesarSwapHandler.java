@@ -242,8 +242,8 @@ public final class ChampionCaesarSwapHandler {
         level.playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.ENDERMAN_STARE, SoundSource.HOSTILE, 0.9F, 0.8F);
 
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("{} champion={} TELEGRAPH target={} in={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("{} champion={} TELEGRAPH target={} in={}t",
                     SKILL_TAG, champion.getType().getDescriptionId(),
                     target.getGameProfile().getName(), TELEGRAPH_TICKS);
         }
@@ -271,17 +271,17 @@ public final class ChampionCaesarSwapHandler {
         boolean champDestSafe =
                 KnockbackSafetyGuard.evaluateLanding(level, playerBlock).outcome() == KnockbackSafetyGuard.Outcome.SAFE;
         boolean bothSafe = ChampionCaesarSwapPlan.bothLandingsSafe(playerDestSafe, champDestSafe);
-        boolean trace = ChampionDiagnostics.shouldTrace(champion);
+        boolean trace = ChampionDiagnostics.shouldTrace(LOGGER, champion);
         if (!ChampionCaesarSwapPlan.shouldSwap(targetLandingProtected, bothSafe)) {
             // 放弃本次 (落地保护窗内 或 落点危险), CD 照走。回充能等下个 CD (elapsed 已清零)。
             returnToCharging(state, nowTick);
             if (trace) {
                 if (targetLandingProtected) {
                     // 与 ChampionAttackHandler:399 同款早退, 避免玩家被连续两次拽走完全失去落点后的操作窗。
-                    LOGGER.info("{} champion={} ABANDON landing-protected target={}",
+                    LOGGER.debug("{} champion={} ABANDON landing-protected target={}",
                             SKILL_TAG, champion.getType().getDescriptionId(), target.getGameProfile().getName());
                 } else {
-                    LOGGER.info("{} champion={} ABANDON no-safe-landing playerDestSafe={} champDestSafe={}",
+                    LOGGER.debug("{} champion={} ABANDON no-safe-landing playerDestSafe={} champDestSafe={}",
                             SKILL_TAG, champion.getType().getDescriptionId(), playerDestSafe, champDestSafe);
                 }
             }
@@ -305,7 +305,7 @@ public final class ChampionCaesarSwapHandler {
 
         returnToCharging(state, nowTick);
         if (trace) {
-            LOGGER.info("{} champion={} SWAP player={} champ->[{},{},{}] player->[{},{},{}]",
+            LOGGER.debug("{} champion={} SWAP player={} champ->[{},{},{}] player->[{},{},{}]",
                     SKILL_TAG, champion.getType().getDescriptionId(), target.getGameProfile().getName(),
                     fmt(playerPos.x), fmt(playerPos.y), fmt(playerPos.z),
                     fmt(champPos.x), fmt(champPos.y), fmt(champPos.z));
@@ -320,8 +320,8 @@ public final class ChampionCaesarSwapHandler {
             target.removeEffect(MobEffects.GLOWING); // 目标仍在线 (取消因跑出缰绳): 撤发光免残留误导。
         }
         returnToCharging(state, nowTick);
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("{} champion={} CANCEL reason={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("{} champion={} CANCEL reason={}",
                     SKILL_TAG, champion.getType().getDescriptionId(), reason);
         }
     }

@@ -210,8 +210,8 @@ public final class ChampionBlinkHandler {
 
         if (chosen == null) {
             // 全候选被拒 (岩浆房/悬崖边): 本周期放弃, 保持 CHARGING 进下周期 (elapsed 已清零)。
-            if (ChampionDiagnostics.shouldTrace(mob)) {
-                LOGGER.info("blink give-up {} tier{} (no safe landing on ring)",
+            if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+                LOGGER.debug("blink give-up {} tier{} (no safe landing on ring)",
                         mob.getType().getDescriptionId(), quality);
             }
             return;
@@ -224,8 +224,8 @@ public final class ChampionBlinkHandler {
         emitPremonitionParticles(level, chosen);      // 预兆首帧落点标记 (后续每 tick 由 advancePremonitions 续喷)。
         level.playSound(null, chosen.getX() + 0.5D, chosen.getY() + 0.5D, chosen.getZ() + 0.5D,
                 SoundEvents.ENDERMAN_STARE, SoundSource.HOSTILE, 0.6F, 1.2F);
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("blink premon {} tier{} target={} landing=[{},{},{}] in={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("blink premon {} tier{} target={} landing=[{},{},{}] in={}t",
                     mob.getType().getDescriptionId(), quality, target.getGameProfile().getName(),
                     chosen.getX(), chosen.getY(), chosen.getZ(), PREMONITION_TICKS);
         }
@@ -261,8 +261,8 @@ public final class ChampionBlinkHandler {
         state.premonitionEndTick = Long.MIN_VALUE;
         state.lastTouchedTick = nowTick;
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("blink teleport {} to [{},{},{}]",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("blink teleport {} to [{},{},{}]",
                     mob.getType().getDescriptionId(),
                     String.format("%.1f", lx), String.format("%.1f", ly), String.format("%.1f", lz));
         }

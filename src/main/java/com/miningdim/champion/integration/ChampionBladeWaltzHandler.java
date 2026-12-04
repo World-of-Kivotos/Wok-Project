@@ -209,7 +209,7 @@ public final class ChampionBladeWaltzHandler {
      * 挥砍音 -&gt; 目标吃一击 SKILL_AOE 伤。全候选被拒则本段跳过 (不瞬移不结算, 序列继续)。
      */
     private void performStrike(Mob mob, ServerLevel level, ServerPlayer target, BladeWaltzState state, long nowTick) {
-        boolean trace = ChampionDiagnostics.shouldTrace(mob);
+        boolean trace = ChampionDiagnostics.shouldTrace(LOGGER, mob);
         List<ChampionBladeWaltzPlan.Landing> candidates =
                 ChampionBladeWaltzPlan.strikeCandidates(target.getX(), target.getY(), target.getZ());
         for (ChampionBladeWaltzPlan.Landing cand : candidates) {
@@ -233,7 +233,7 @@ public final class ChampionBladeWaltzHandler {
 
             applyStrikeDamage(mob, level, target, state.quality);
             if (trace) {
-                LOGGER.info("skill-blade-waltz strike champion={} target={} hit#{}/{} to=({},{},{})",
+                LOGGER.debug("skill-blade-waltz strike champion={} target={} hit#{}/{} to=({},{},{})",
                         mob.getType().getDescriptionId(), target.getGameProfile().getName(),
                         state.strikeIndex + 1, state.plannedStrikes, fmt(lx), fmt(ly), fmt(lz));
             }
@@ -241,7 +241,7 @@ public final class ChampionBladeWaltzHandler {
         }
         // 全拒: 本段无安全落点, 跳过 (不瞬移不结算, 序列继续; 本段仍消耗一个段位, 整套至多 N 段)。
         if (trace) {
-            LOGGER.info("skill-blade-waltz strike champion={} target={} hit#{}/{} no-safe-landing skip",
+            LOGGER.debug("skill-blade-waltz strike champion={} target={} hit#{}/{} no-safe-landing skip",
                     mob.getType().getDescriptionId(), target.getGameProfile().getName(),
                     state.strikeIndex + 1, state.plannedStrikes);
         }

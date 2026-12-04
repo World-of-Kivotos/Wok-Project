@@ -222,8 +222,8 @@ public final class ChampionThunderHandler {
 
         if (points.isEmpty()) {
             // 提案全被拒 (理论不出现: 预算 desiredCount×8 在 3-8 环内必凑出 ≥1 点): 本周期放弃, 保持 CHARGING。
-            if (ChampionDiagnostics.shouldTrace(mob)) {
-                LOGGER.info("skill-thunder champion={} tier{} give-up (empty scatter)",
+            if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+                LOGGER.debug("skill-thunder champion={} tier{} give-up (empty scatter)",
                         mob.getType().getDescriptionId(), quality);
             }
             return;
@@ -237,8 +237,8 @@ public final class ChampionThunderHandler {
 
         target.displayClientMessage(Component.literal("天雷 锁定! 散开!"), true);
         emitWarningRings(level, points, strikeY); // 预兆首帧 (后续由 advanceTelegraphs 隔帧续喷)。
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("skill-thunder champion={} tier{} telegraph target={} points={} in={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("skill-thunder champion={} tier{} telegraph target={} points={} in={}t",
                     mob.getType().getDescriptionId(), quality, target.getGameProfile().getName(),
                     points.size(), WARNING_TICKS);
         }
@@ -257,7 +257,7 @@ public final class ChampionThunderHandler {
                 .getHolderOrThrow(ChampionDamageTypes.CHAMPION_SKILL_AOE);
         DamageSource aoeSource = new DamageSource(aoeType, mob);
         AffixQuality quality = state.castQuality;
-        boolean trace = ChampionDiagnostics.shouldTrace(mob);
+        boolean trace = ChampionDiagnostics.shouldTrace(LOGGER, mob);
         int pointCount = state.strikePoints.size();
 
         int hits = 0;
@@ -288,7 +288,7 @@ public final class ChampionThunderHandler {
         state.lastTouchedTick = nowTick;
 
         if (trace) {
-            LOGGER.info("skill-thunder champion={} strike points={} hits={} tier{}",
+            LOGGER.debug("skill-thunder champion={} strike points={} hits={} tier{}",
                     mob.getType().getDescriptionId(), pointCount, hits, quality);
         }
     }

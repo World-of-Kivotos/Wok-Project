@@ -118,8 +118,8 @@ public final class ChampionBloodPoolHandler {
 
         // 诊断 (真服首验, 仅 10 格内有玩家的怪): 每次冠军受击打一行, 直观看伤害类别/各减伤源折算率(含复合装甲
         // 当前同源适应层折率)/连乘keep/净伤 (定位"减伤不生效"+验换类别重置)。
-        if (ChampionDiagnostics.shouldTrace(victim)) {
-            LOGGER.info("champion-hit {} cat={} incoming={} rates={} keep={} net={} flat[fort={},heavyT={}]",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, victim)) {
+            LOGGER.debug("champion-hit {} cat={} incoming={} rates={} keep={} net={} flat[fort={},heavyT={}]",
                     victim.getType().getDescriptionId(), plan.category, String.format("%.2f", incoming), plan.rates,
                     String.format("%.3f", keep), String.format("%.2f", netDamage),
                     plan.fortitudeCap, plan.heavyThreshold);

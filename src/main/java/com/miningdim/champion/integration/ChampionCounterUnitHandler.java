@@ -237,8 +237,8 @@ public final class ChampionCounterUnitHandler {
         double reflected = agg.admit(afterPrivate, nowTick);
 
         // 每笔反伤 = 逐击 (须诊断门控, 仅 10 格内有玩家的怪): 第 n 笔 -> 名义(含递增) -> 私窗剪后 -> 聚合器裁后。
-        if (ChampionDiagnostics.shouldTrace(victim)) {
-            LOGGER.info("skill-counter reflect champion={} attacker={} hit#{} nominal={} afterPrivate={} afterAgg={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, victim)) {
+            LOGGER.debug("skill-counter reflect champion={} attacker={} hit#{} nominal={} afterPrivate={} afterAgg={}",
                     victim.getUUID(), attacker.getGameProfile().getName(), state.privateCap.reflectedHits(),
                     String.format("%.2f", nominal), String.format("%.2f", afterPrivate),
                     String.format("%.2f", reflected));

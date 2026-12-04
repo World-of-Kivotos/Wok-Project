@@ -189,7 +189,7 @@ public final class ChampionTacticalBlinkHandler {
         double cx = champion.getX();
         double cy = champion.getY();
         double cz = champion.getZ();
-        boolean trace = ChampionDiagnostics.shouldTrace(champion);
+        boolean trace = ChampionDiagnostics.shouldTrace(LOGGER, champion);
 
         List<ChampionTacticalBlinkPlan.Landing> candidates =
                 ChampionTacticalBlinkPlan.candidates(px, py, pz, cx, cy, cz);
@@ -209,7 +209,7 @@ public final class ChampionTacticalBlinkHandler {
             }
             performBlink(level, champion, lx, ly, lz);
             if (trace) {
-                LOGGER.info("tactical-blink champion={} tier{} trigger={} from=({},{},{}) to=({},{},{})",
+                LOGGER.debug("tactical-blink champion={} tier{} trigger={} from=({},{},{}) to=({},{},{})",
                         champion.getUUID(), star, trigger,
                         fmt(cx), fmt(cy), fmt(cz), fmt(lx), fmt(ly), fmt(lz));
             }
@@ -217,7 +217,7 @@ public final class ChampionTacticalBlinkHandler {
         }
         // 全拒: 无安全脱离落点, 本次放弃 (周期已清零, 走冷却)。
         if (trace) {
-            LOGGER.info("tactical-blink champion={} tier{} trigger={} no-safe-landing (all {} candidates rejected)",
+            LOGGER.debug("tactical-blink champion={} tier{} trigger={} no-safe-landing (all {} candidates rejected)",
                     champion.getUUID(), star, trigger, candidates.size());
         }
     }

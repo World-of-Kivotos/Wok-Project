@@ -149,7 +149,7 @@ public final class MarketEngine {
          */
         IEconomyService economy = EconomyServices.economyService();
         long listingId = economy.inTransaction(() -> {
-            if (!economy.tryCharge(seller, Currency.CREDIT, listFee)) {
+            if (listFee > 0L && !economy.tryCharge(seller, Currency.CREDIT, listFee)) {
                 throw new IllegalStateException("信用点不足以支付挂单手续费 (需 " + listFee + ", 挂单未创建)");
             }
             return dao.insertListing(seller.getUUID(), seller.getName().getString(),

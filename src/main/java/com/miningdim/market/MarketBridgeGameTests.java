@@ -674,4 +674,36 @@ public final class MarketBridgeGameTests {
         }
         helper.succeed();
     }
+
+    /** economy-market-09: 挂单手续费四舍五入为 0 (1 CP 挂 1 泥土) 时跳过 tryCharge, 成功创建 ACTIVE 挂单且余额不变。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marketPlaceWithZeroRoundedListFeeSucceedsWithoutCharge(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEcon = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.openInMemory();
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            seller.getInventory().setItem(0, new ItemStack(Items.DIRT, 1));
+            long balanceBefore = EconomyServices.economyService().creditBalance(seller);
+            helper.assertTrue(balanceBefore == 0L, "零余额卖家也应能挂出 listFee=0 的低价单");
+
+            MarketEngine.PlaceResult placed = engine.place(seller, 0, 1, 1L, MarketConstants.CURRENCY_CREDIT);
+            helper.assertTrue(placed.listFee() == 0L,
+                    "1 CP 挂 1 泥土手续费应四舍五入为 0, 实得 " + placed.listFee());
+            helper.assertTrue(placed.listingId() > 0L, "应生成有效挂单 id");
+            helper.assertTrue(EconomyServices.economyService().creditBalance(seller) == balanceBefore,
+                    "listFee=0 时余额不得变化");
+            helper.assertTrue(seller.getInventory().getItem(0).isEmpty(), "泥土应已从背包转入托管");
+            ListingRow row = dao.findListing(placed.listingId());
+            helper.assertTrue(row != null && "ACTIVE".equals(row.status()),
+                    "挂单状态应为 ACTIVE, 实得 " + (row == null ? "null" : row.status()));
+        } finally {
+            MockGameTestPlayers.logout(seller);
+            restoreMarket(prevMarket);
+            restoreEconomy(prevEcon);
+        }
+        helper.succeed();
+    }
 }

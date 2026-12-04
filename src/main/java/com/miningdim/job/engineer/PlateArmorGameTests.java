@@ -673,6 +673,87 @@ public final class PlateArmorGameTests {
         helper.succeed();
     }
 
+    /** hot-reload-config-datapack-02: 板甲 18 元矩阵含越界值或长度不足时整表回落默认, 且兼容 TOML 整数 0。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void plateArmorMatrixWholeListValidationFallsBackToDefaultAndAcceptsIntZero(GameTestHelper helper) {
+        net.minecraftforge.common.ForgeConfigSpec.Builder builder =
+                new net.minecraftforge.common.ForgeConfigSpec.Builder();
+        com.miningdim.job.engineer.armor.PlateArmorConfig plateCfg =
+                com.miningdim.job.engineer.armor.PlateArmorConfig.define(builder);
+        net.minecraftforge.common.ForgeConfigSpec spec = builder.build();
+
+        com.electronwill.nightconfig.core.CommentedConfig mem =
+                com.electronwill.nightconfig.core.CommentedConfig.inMemory();
+        spec.correct(mem);
+
+        // 含 1.0 的 18 元列表与 17 元列表必须整表回落 18 元默认, 不可被 defineList 裁成 17 项。
+        java.util.List<Double> badRate = new java.util.ArrayList<>(18);
+        for (int i = 0; i < 18; i++) {
+            badRate.add(i == 5 ? 1.0D : 0.25D);
+        }
+        mem.set("plateArmor.ballisticProtectionR", badRate);
+
+        java.util.List<Double> shortList = new java.util.ArrayList<>(17);
+        for (int i = 0; i < 17; i++) {
+            shortList.add(0.30D);
+        }
+        mem.set("plateArmor.generalProtectionG", shortList);
+
+        // 合法 18 元列表含 TOML 整数 0 (Integer) 必须保留而不被误判回落。
+        java.util.List<Number> validWithIntZero = new java.util.ArrayList<>(18);
+        for (int i = 0; i < 18; i++) {
+            validWithIntZero.add(i == 0 ? Integer.valueOf(0) : 0.12D);
+        }
+        mem.set("plateArmor.armorPiercingBufferQ", validWithIntZero);
+
+        spec.correct(mem);
+        spec.setConfig(mem);
+        plateCfg.validateMatrices();
+
+        java.util.List<?> correctedR = mem.get("plateArmor.ballisticProtectionR");
+        java.util.List<?> correctedG = mem.get("plateArmor.generalProtectionG");
+        java.util.List<?> keptQ = mem.get("plateArmor.armorPiercingBufferQ");
+        helper.assertTrue(correctedR.size() == 18 && close(((Number) correctedR.get(0)).doubleValue(), 0.45D),
+                "含 1.0 的 R 矩阵必须整表回落 18 元默认, 实得 size=" + correctedR.size());
+        helper.assertTrue(correctedG.size() == 18 && close(((Number) correctedG.get(0)).doubleValue(), 0.35D),
+                "17 元 G 矩阵必须整表回落 18 元默认, 实得 size=" + correctedG.size());
+        helper.assertTrue(keptQ.size() == 18
+                        && close(((Number) keptQ.get(0)).doubleValue(), 0.0D)
+                        && close(((Number) keptQ.get(1)).doubleValue(), 0.12D),
+                "含整数 0 的合法 18 元 Q 矩阵必须通过校验并保留");
+        helper.assertTrue(spec.isCorrect(mem), "纠正后的配置必须满足 spec.isCorrect");
+        helper.assertTrue(close(plateCfg.ballisticProtection(
+                        com.miningdim.job.engineer.armor.PlateArmorTier.I,
+                        com.miningdim.job.engineer.armor.PlateArmorWeight.LIGHT), 0.45D),
+                "回落后读取 I-LIGHT R 应返默认 0.45 不抛异常");
+        helper.succeed();
+    }
+
+    /** hot-reload-config-datapack-02: 婚姻 4 个 5 元列表缺项或含越界值时整表回落默认, 不删元素错位。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marriageFiveElementListsWholeListValidationFallsBackToDefault(GameTestHelper helper) {
+        net.minecraftforge.common.ForgeConfigSpec spec = com.miningdim.config.MiningServerConfig.SPEC;
+        com.electronwill.nightconfig.core.CommentedConfig mem =
+                com.electronwill.nightconfig.core.CommentedConfig.inMemory();
+        spec.correct(mem);
+
+        mem.set("marriage.backpackUnlockDays", new java.util.ArrayList<>(java.util.List.of(0, 3, 7, 14)));
+        mem.set("marriage.backpackSlots", new java.util.ArrayList<>(java.util.List.of(9, 18, 27, 45, 99)));
+        mem.set("marriage.teleportChargeSeconds", new java.util.ArrayList<>(java.util.List.of(0, 7, 6, 5, 4)));
+        mem.set("marriage.teleportCooldownSeconds", new java.util.ArrayList<>(java.util.List.of(-1, 240, 180, 120, 60)));
+
+        spec.correct(mem);
+        helper.assertTrue(java.util.List.of(0, 3, 7, 14, 30).equals(mem.get("marriage.backpackUnlockDays")),
+                "缺项 backpackUnlockDays 应整表回落默认 5 元, 实得 " + mem.get("marriage.backpackUnlockDays"));
+        helper.assertTrue(java.util.List.of(9, 18, 27, 45, 54).equals(mem.get("marriage.backpackSlots")),
+                "越界 backpackSlots 应整表回落默认 5 元, 实得 " + mem.get("marriage.backpackSlots"));
+        helper.assertTrue(java.util.List.of(8, 7, 6, 5, 4).equals(mem.get("marriage.teleportChargeSeconds")),
+                "越界 teleportChargeSeconds 应整表回落默认 5 元, 实得 " + mem.get("marriage.teleportChargeSeconds"));
+        helper.assertTrue(java.util.List.of(300, 240, 180, 120, 60).equals(mem.get("marriage.teleportCooldownSeconds")),
+                "越界 teleportCooldownSeconds 应整表回落默认 5 元, 实得 " + mem.get("marriage.teleportCooldownSeconds"));
+        helper.succeed();
+    }
+
     private static boolean close(double actual, double expected) {
         return Math.abs(actual - expected) < EPS;
     }

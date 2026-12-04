@@ -643,7 +643,8 @@
         "data/miningdim/recipes/munitions",
         "assets/miningdim/textures/gui/gunsmith",
         "data/miningdim/gunsmith/components",
-        "data/tacz/recipe_filters"
+        "data/tacz/recipe_filters",
+        "data/create/tags/blocks"
       ],
       "resourceNamePrefixes": [
         "gunsmith_",

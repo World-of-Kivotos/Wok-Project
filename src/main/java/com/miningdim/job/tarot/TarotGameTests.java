@@ -2493,4 +2493,15 @@ public final class TarotGameTests {
         helper.succeed();
     }
 
+    /** stub-sweep-04: 校验 22 张大阿卡纳竖版卡面贴图资源均打包完整 (不引用客户端 Screen 类)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void allTwentyTwoTarotCardFaceTexturesExist(GameTestHelper helper) {
+        for (int id = 0; id < TarotArcana.COUNT; id++) {
+            String path = String.format("/assets/miningdim/textures/gui/tarot/cards/%02d.png", id);
+            helper.assertTrue(TarotArcana.class.getResource(path) != null,
+                    "缺少塔罗卡面贴图资源: " + path);
+        }
+        helper.succeed();
+    }
+
 }

@@ -1123,7 +1123,8 @@ public final class EngineerGameTests {
             }
             net.minecraftforge.items.IItemHandler top = be.getCapability(
                     net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER,
-                    net.minecraft.core.Direction.UP).orElseThrow();
+                    net.minecraft.core.Direction.UP)
+                    .orElseThrow(() -> new AssertionError("missing ITEM_HANDLER for side UP"));
             ItemStack remainder = top.insertItem(0, new ItemStack(Items.NETHERITE_INGOT, 3), false);
             helper.assertTrue(remainder.isEmpty(), "insertItem 投入同类矿石应全部接收, 余 " + remainder);
             helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount() == 8,

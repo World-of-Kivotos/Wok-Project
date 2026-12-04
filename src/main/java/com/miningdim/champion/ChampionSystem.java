@@ -128,7 +128,10 @@ public final class ChampionSystem implements Subsystem {
         ChampionCommands.register(event.getDispatcher());
     }
 
-    /** 服务端停止: 清纯逻辑层运行态 (血池/贡献账本/聚合器/锁定登记/落地保护与 AOE 缓冲账本) + 解 seam 绑定, 防跨存档/跨重启脏引用。 */
+    /**
+     * 服务端停止: 仅清每存档运行态 (血池/贡献账本/聚合器/锁定登记/落地保护与 AOE 缓冲账本/回声跳队列),
+     * 保留 {@link ChampionSpawnSeam} 的无状态进程级升格器绑定, 避免单人/局域网同进程二次进档不再刷精英怪。
+     */
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
         BloodPoolRegistry.reset();
@@ -143,6 +146,5 @@ public final class ChampionSystem implements Subsystem {
         AoeImmunityBuffer.reset();
         // 批4 波1 回声跳静态队列: 持强实体引用, 不清则跨存档泄漏旧服务端实体。
         ChampionAttackHandler.reset();
-        ChampionSpawnSeam.unbind();
     }
 }

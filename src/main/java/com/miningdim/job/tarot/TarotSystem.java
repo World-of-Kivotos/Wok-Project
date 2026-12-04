@@ -266,11 +266,12 @@ public final class TarotSystem implements Subsystem {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
-        // 清运行期态防跨存档脏引用 (与 MiningServices.reset / JobServices.reset 同纪律)。
+        // 仅清每存档运行态 (读条/冷却), 保留 TarotRuntime 进程级静态绑定:
+        // TarotRuntime 持有本类构造期创建的 final 子系统实例, 只在 register() 装配一次;
+        // 单人/局域网同进程二次进档不会重跑 register(), 停服 reset 会导致用牌/开包/合成全部报错。
         // 经济门面引用由 economy 子系统经 EconomyServices.reset 自清 (本职业不再持悬空 seam)。
         castManager.clear();
         cooldown.clearAll();
-        TarotRuntime.reset();
     }
 
     private void cleanup(ServerPlayer player) {

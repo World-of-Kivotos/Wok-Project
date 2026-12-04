@@ -445,6 +445,57 @@ public final class BrewBuffStoreGameTests {
         helper.succeed();
     }
 
+    /** server-lifecycle-statics-04: 停服清理保留 BrewerRuntime 进程级绑定, 单人二次进档不失能。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "brewer_lifecycle_statics")
+    public static void onServerStoppingPreservesBrewerRuntimeBinding(GameTestHelper helper) {
+        GinMaxHealthManager prevGin = BrewerRuntime.ginMaxHealth();
+        BrewPermanentBuffs prevBuffs = BrewerRuntime.permanentBuffs();
+        try {
+            new BrewerSystem().onServerStopping(
+                    new net.minecraftforge.event.server.ServerStoppingEvent(helper.getLevel().getServer()));
+            helper.assertTrue(BrewerRuntime.isReady(),
+                    "onServerStopping 后 BrewerRuntime.isReady() 必须仍为 true");
+            helper.assertTrue(BrewerRuntime.permanentBuffs() == prevBuffs,
+                    "onServerStopping 后 BrewerRuntime.permanentBuffs() 必须保持原进程级绑定");
+        } finally {
+            BrewerRuntime.init(prevGin, prevBuffs);
+        }
+        helper.succeed();
+    }
+
+    /** server-lifecycle-statics-04: BrewerRuntime 未就绪时喝闪耀酒必须快速失败抛 IllegalStateException, 禁止静默吞层。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "brewer_lifecycle_statics")
+    public static void brilliantWineThrowsWhenBrewerRuntimeNotReady(GameTestHelper helper) {
+        BrewerConfig.ensureLoadedForTest();
+        GinMaxHealthManager prevGin = BrewerRuntime.ginMaxHealth();
+        BrewPermanentBuffs prevBuffs = BrewerRuntime.permanentBuffs();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        UUID id = player.getUUID();
+        BrewBuffStore store = freshStore(helper);
+        try {
+            net.minecraft.world.item.ItemStack stack = new net.minecraft.world.item.ItemStack(
+                    net.minecraft.world.item.Items.GLASS_BOTTLE);
+            WineNbt.stamp(stack, WineQuality.BRILLIANT, id);
+            WineNbt.setVintage(stack, 10.0D);
+
+            BrewerRuntime.reset();
+            boolean threw = false;
+            try {
+                BrewEffectEngine.applyOnDrink(player, WineType.RUM, stack);
+            } catch (IllegalStateException expected) {
+                threw = true;
+            }
+            helper.assertTrue(threw, "BrewerRuntime 未就绪时喝闪耀酒必须抛 IllegalStateException 而非静默 return");
+            helper.assertTrue(store.layers(id, WineType.RUM) == 0, "未就绪抛错不得写入永久层数");
+        } finally {
+            BrewerRuntime.init(prevGin, prevBuffs);
+            player.removeAllEffects();
+            store.clearAll(id);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
     // ---- helpers ----
 
     /** 取 overworld 的共享 store (用随机 UUID 隔离, 不需清表)。 */

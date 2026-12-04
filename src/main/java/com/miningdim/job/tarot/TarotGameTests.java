@@ -2470,4 +2470,27 @@ public final class TarotGameTests {
         helper.succeed();
     }
 
+    /** server-lifecycle-statics-04: 停服清理仅清每存档运行态, 保留 TarotRuntime 进程级绑定供单人二次进档复用。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "tarot_lifecycle_statics")
+    public static void onServerStoppingPreservesTarotRuntimeBinding(GameTestHelper helper) {
+        TarotCooldownManager prevCooldown = TarotRuntime.cooldown();
+        TarotCastManager prevCast = TarotRuntime.castManager();
+        ScheduledEffectManager prevScheduler = TarotRuntime.scheduler();
+        MaxHealthModifierManager prevMaxHp = TarotRuntime.maxHealth();
+        com.miningdim.job.tarot.card.TarotCardLoader prevLoader = TarotRuntime.cardLoader();
+        TarotEffectEngine prevEngine = TarotRuntime.effectEngine();
+        com.miningdim.job.tarot.pack.PackGachaService prevGacha = TarotRuntime.gacha();
+        com.miningdim.job.tarot.craft.TarotCraftService prevCraft = TarotRuntime.craft();
+        try {
+            new TarotSystem().onServerStopping(
+                    new net.minecraftforge.event.server.ServerStoppingEvent(helper.getLevel().getServer()));
+            helper.assertTrue(TarotRuntime.cardLoader() == prevLoader,
+                    "onServerStopping 后 TarotRuntime.cardLoader() 必须保持原进程级绑定");
+        } finally {
+            TarotRuntime.init(prevCooldown, prevCast, prevScheduler, prevMaxHp,
+                    prevLoader, prevEngine, prevGacha, prevCraft);
+        }
+        helper.succeed();
+    }
+
 }

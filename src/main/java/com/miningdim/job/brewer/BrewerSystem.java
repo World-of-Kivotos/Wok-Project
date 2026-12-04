@@ -60,7 +60,7 @@ public final class BrewerSystem implements Subsystem {
         // 阶段 5: 永久层数系统 + 9 种闪耀永久特殊。
         // 运行期服务装配 (本包静态访问点; 喝酒固化/酿酒台发茅台加成经验经此取用)。
         BrewerRuntime.init(ginMaxHealth, permanentBuffs);
-        // 死亡清 / 登录重挂 / 周期回血 + ServerStopping reset 接线。
+        // 死亡清 / 登录重挂 / 周期回血接线 (BrewerRuntime 进程级绑定不在停服清空)。
         forgeBus.register(permanentBuffHandlers);
         forgeBus.register(this);
         // 伏特加烈酒钝感: 注册为命名减伤源连乘进玩家受击单点结算 (范式同凝脂)。
@@ -88,8 +88,9 @@ public final class BrewerSystem implements Subsystem {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
-        // 清运行期态防跨存档脏引用 (与 TarotRuntime.reset 同纪律)。
-        BrewerRuntime.reset();
+        // BrewerRuntime 持有本类构造期创建的进程级 final 子系统实例, 只在 register() 装配一次;
+        // 停服不清空绑定, 避免单人/局域网同进程二次进档时闪耀酒无法固化永久层。
+        // 每存档持久层数由 SavedData (BrewBuffStore) 随世界生命周期管理, 玩家属性由死亡/登录重挂处理。
     }
 
     private void onClientSetup(FMLClientSetupEvent event) {

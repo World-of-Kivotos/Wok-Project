@@ -9,8 +9,9 @@ import com.miningdim.job.tarot.pack.PackGachaService;
  * 塔罗师运行期单例服务持有 (本包内静态访问点)。{@link TarotCardItem} / 卡包 / 合成等 use 入口需要取用
  * 冷却管理 / 调度器 / 最大生命管理 / 牌效加载器 / 效果引擎, 但这些是有状态的运行期对象, 不宜每处 new。
  *
- * 由 {@link TarotSystem} 在 register 内 {@link #init} 一次性装配 (服务端单进程), 本包类经 getter 取用;
- * 未 init 即取用抛 IllegalStateException (装配缺陷暴露, 异常纪律)。{@link #reset} 在 ServerStopping 清引用。
+ * 由 {@link TarotSystem} 在 register 内 {@link #init} 一次性装配 (进程级 final 实例), 本包类经 getter 取用;
+ * 未 init 即取用抛 IllegalStateException (装配缺陷暴露, 异常纪律)。{@link #reset} 仅保留给测试隔离,
+ * 停服不清空进程级绑定, 避免单人/局域网同进程二次进档失效 (每存档运行态由 onServerStopping 清理)。
  *
  * 仅本包内访问 (package-private getter 不外泄), 跨子系统协作仍走 JobServices/seam (模块化铁律 2)。
  */

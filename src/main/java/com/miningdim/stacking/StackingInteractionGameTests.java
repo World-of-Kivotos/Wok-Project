@@ -773,4 +773,119 @@ public final class StackingInteractionGameTests {
         }
         helper.succeed();
     }
+
+    // ============================================================
+    // job-farmer-stacking-05: 幼崽堆叠不掉成年战利品且遵循 doMobLoot
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void babyCowStackDeathDropsNoLootWhileAdultStackDoes(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        GameRules.BooleanValue doMobLoot = level.getGameRules().getRule(GameRules.RULE_DOMOBLOOT);
+        boolean prevLoot = doMobLoot.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        doMobLoot.set(true, level.getServer());
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow baby = helper.spawn(EntityType.COW, rel);
+            baby.setBaby(true);
+            StackData.setStackSize(baby, 8);
+            baby.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int babyDrops = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF) || e.getItem().is(Items.LEATHER))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(babyDrops == 0,
+                    "幼牛堆叠 x8 击杀不得掉落任何生牛肉或皮革, 实得 " + babyDrops);
+
+            Cow adult = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(adult, 8);
+            adult.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int adultBeef = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(adultBeef >= 8,
+                    "同条件下成年牛堆叠 x8 击杀应至少掉落 8 份生牛肉, 实得 " + adultBeef);
+        } finally {
+            doMobLoot.set(prevLoot, level.getServer());
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void adultCowStackRespectsDoMobLootFalse(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        GameRules.BooleanValue doMobLoot = level.getGameRules().getRule(GameRules.RULE_DOMOBLOOT);
+        boolean prevLoot = doMobLoot.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        doMobLoot.set(false, level.getServer());
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow adult = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(adult, 8);
+            adult.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int lootCount = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF) || e.getItem().is(Items.LEATHER))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(lootCount == 0,
+                    "doMobLoot=false 时成年牛堆叠 x8 击杀不得掉落任何生牛肉或皮革, 实得 " + lootCount);
+        } finally {
+            doMobLoot.set(prevLoot, level.getServer());
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void babyCowStackOnePerKillPeelsWithoutDroppingLoot(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        GameRules.BooleanValue doMobLoot = level.getGameRules().getRule(GameRules.RULE_DOMOBLOOT);
+        boolean prevLoot = doMobLoot.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.ONE_PER_KILL);
+        doMobLoot.set(true, level.getServer());
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow baby = helper.spawn(EntityType.COW, rel);
+            baby.setBaby(true);
+            StackData.setStackSize(baby, 3);
+            StackMerge.applyLabel(baby);
+            baby.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+
+            helper.assertTrue(baby.isAlive() && StackData.getStackSize(baby) == 2,
+                    "ONE_PER_KILL 击杀幼牛 x3 应剥离为存活的 x2, 实得 alive="
+                            + baby.isAlive() + ", size=" + StackData.getStackSize(baby));
+            int babyDrops = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF) || e.getItem().is(Items.LEATHER))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(babyDrops == 0,
+                    "ONE_PER_KILL 剥离幼牛不得掉落任何生牛肉或皮革, 实得 " + babyDrops);
+        } finally {
+            doMobLoot.set(prevLoot, level.getServer());
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
 }

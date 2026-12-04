@@ -9,6 +9,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
@@ -89,12 +90,22 @@ public final class StackDeath {
     }
 
     /**
+     * 复刻原版 {@code LivingEntity#dropAllDeathLoot} 的掉落前置门 (job-farmer-stacking-05):
+     * 幼崽不掉战利品 ({@code !isBaby()}) 且遵循 {@link GameRules#RULE_DOMOBLOOT}。
+     */
+    static boolean shouldDropStackedLoot(ServerLevel level, LivingEntity entity) {
+        return !entity.isBaby() && level.getGameRules().getBoolean(GameRules.RULE_DOMOBLOOT);
+    }
+
+    /**
      * INSTANT_ALL (FR-2.5): 原版掉 1 份并移除实体, 本方法补其余 N-1 份掉落 + (N-1)x 经验。整堆一次清空。
      */
     private void handleInstantAll(ServerLevel level, LivingEntity entity, DamageSource source, int stackSize) {
         int extraIndividuals = stackSize - 1;
-        List<ItemStack> extraDrops = rollStackedLoot(level, entity, source, extraIndividuals);
-        spawnBatchedDrops(level, entity.blockPosition(), extraDrops);
+        if (shouldDropStackedLoot(level, entity)) {
+            List<ItemStack> extraDrops = rollStackedLoot(level, entity, source, extraIndividuals);
+            spawnBatchedDrops(level, entity.blockPosition(), extraDrops);
+        }
         awardStackedExperience(level, entity, extraIndividuals);
     }
 
@@ -108,8 +119,10 @@ public final class StackDeath {
         if (!(entity.level() instanceof ServerLevel level)) {
             return;
         }
-        List<ItemStack> oneDrop = rollStackedLoot(level, entity, event.getSource(), 1);
-        spawnBatchedDrops(level, entity.blockPosition(), oneDrop);
+        if (shouldDropStackedLoot(level, entity)) {
+            List<ItemStack> oneDrop = rollStackedLoot(level, entity, event.getSource(), 1);
+            spawnBatchedDrops(level, entity.blockPosition(), oneDrop);
+        }
         awardStackedExperience(level, entity, 1);
 
         // 必须在 incr(-1) 之前判定是否带玩家自定义名，防止覆盖旧档已命名堆叠的玩家名。

@@ -212,6 +212,7 @@ final class ResetJob {
         Throwable cause = (err instanceof java.util.concurrent.CompletionException && err.getCause() != null)
                 ? err.getCause() : err;
         instance.setGenState(GenState.FAILED);
+        MiningServices.instanceManager().markFailed(instance.instanceId());
         completion.completeExceptionally(cause);
         LOGGER.warn("[miningdim] instance {} reset FAILED: {}", instance.instanceId(), cause.toString());
     }

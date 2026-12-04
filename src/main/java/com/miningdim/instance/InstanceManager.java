@@ -88,9 +88,13 @@ public final class InstanceManager implements IInstanceManager {
     private static final long QUEUE_TTL_TICKS = 1200L;
 
     public InstanceManager(MinecraftServer server, ServerLevel miningLevel) {
+        this(server, miningLevel, MiningSavedData.get(miningLevel));
+    }
+
+    InstanceManager(MinecraftServer server, ServerLevel miningLevel, MiningSavedData savedData) {
         this.server = server;
         this.miningLevel = miningLevel;
-        this.savedData = MiningSavedData.get(miningLevel);
+        this.savedData = savedData;
         this.instances = savedData.instances();
         this.regionGrid = new RegionGrid();
     }
@@ -158,6 +162,11 @@ public final class InstanceManager implements IInstanceManager {
                 }
                 case FAILED -> {
                     LOGGER.warn("[miningdim] instance {} FAILED at shutdown; destroying and freeing region", inst.instanceId());
+                    if (fixedIds.contains(inst.instanceId()) && savedData.hasRegionFrontier()) {
+                        // 固定实例在 hasRegionFrontier 为真时会由 ensureFixedInstances 从游标新建不重叠的新坐标,
+                        // 销毁前必须登记旧 region 待磁盘回收; 尚未初始化游标时会复用初始固定原点, 不得误入队。
+                        savedData.retireRegion(box.originX(), box.originZ());
+                    }
                     orphansToDestroy.add(inst.instanceId());
                 }
                 case RECYCLED -> orphansToDestroy.add(inst.instanceId());
@@ -570,6 +579,17 @@ public final class InstanceManager implements IInstanceManager {
     public long deriveNextResetSeed(long instanceId) {
         int generation = savedData.incrementResetGeneration();
         return SeedUtil.deriveSeed(savedData.globalSeed(), instanceId, generation);
+    }
+
+    @Override
+    public void markFailed(long instanceId) {
+        InstanceState inst = instances.get(instanceId);
+        if (inst == null) {
+            return;
+        }
+        inst.setGenState(GenState.FAILED);
+        savedData.setDirty();
+        onInstanceTerminalState(inst);
     }
 
     // ---- 引用计数与离开路径 (12.6) ----

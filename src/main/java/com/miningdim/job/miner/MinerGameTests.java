@@ -1505,6 +1505,7 @@ public final class MinerGameTests {
             @Override public long nextSeedFor(long id) { throw new UnsupportedOperationException(); }
             @Override public RegionBox slideRegion(long id, long s) { throw new UnsupportedOperationException(); }
             @Override public long deriveNextResetSeed(long id) { throw new UnsupportedOperationException(); }
+            @Override public void markFailed(long id) { throw new UnsupportedOperationException(); }
         };
     }
 

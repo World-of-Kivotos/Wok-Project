@@ -167,7 +167,7 @@ public final class ChampionCounterUnitHandler {
         // 表现 (spec 9A.5 反击单元: Glowing 高亮目标 + 警告 + 音): 窗口关闭或冠军死亡时显式撤除。
         target.addEffect(new MobEffectInstance(
                 MobEffects.GLOWING, (int) ChampionCounterUnitWindow.WINDOW_TICKS, 0, false, false));
-        target.displayClientMessage(Component.literal("反击单元锁定!"), true);
+        target.displayClientMessage(Component.translatable("message.miningdim.champion.counter_unit.lock"), true);
         // 变调低音经验球音 (pitch 0.5): 低沉预警, 区别于拾取正反馈的高音。
         level.playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.HOSTILE, 0.8F, 0.5F);

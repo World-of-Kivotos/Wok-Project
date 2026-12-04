@@ -1,5 +1,8 @@
 package com.miningdim.champion.integration;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.miningdim.champion.AffixDef;
 import com.miningdim.champion.AffixQuality;
 import com.miningdim.champion.ChampionCounterUnitWindow;
@@ -28,10 +31,15 @@ import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -340,6 +348,151 @@ public final class ChampionCombatMinorGameTests {
             repairMob.discard();
         }
         helper.succeed();
+    }
+
+    /** champion-active-skills-11: 六个主动技能 handler 全部 10 处预警均发送可翻译 lang 键，且中英 lang 与占位符合法。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void championSkillWarningsUseTranslatableKeysAcrossAllSixHandlers(GameTestHelper helper) {
+        String[] requiredKeys = {
+                "message.miningdim.champion.self_repair.channeling",
+                "message.miningdim.champion.thunder.lock",
+                "message.miningdim.champion.little_boy.charging",
+                "message.miningdim.champion.little_boy.interrupted",
+                "message.miningdim.champion.death_mark.start",
+                "message.miningdim.champion.death_mark.progress",
+                "message.miningdim.champion.death_mark.cleared",
+                "message.miningdim.champion.counter_unit.lock",
+                "message.miningdim.champion.blade_waltz.lock",
+                "message.miningdim.champion.caesar_swap.lock"
+        };
+        assertSkillLangValid(helper, "/assets/miningdim/lang/zh_cn.json", requiredKeys);
+        assertSkillLangValid(helper, "/assets/miningdim/lang/en_us.json", requiredKeys);
+
+        ServerLevel level = helper.getLevel();
+        BlockPos anchor = helper.absolutePos(new BlockPos(1, 2, 1));
+        double ax = anchor.getX() + 0.5D;
+        double ay = anchor.getY();
+        double az = anchor.getZ() + 0.5D;
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        Zombie mob = Objects.requireNonNull(EntityType.ZOMBIE.create(level));
+        try {
+            player.teleportTo(level, ax + 3.0D, ay, az, 0.0F, 0.0F);
+            mob.moveTo(ax, ay, az, 0.0F, 0.0F);
+            level.addFreshEntity(mob);
+            mob.setTarget(player);
+            EmbeddedChannel ch = (EmbeddedChannel) player.connection.connection.channel();
+            long t0 = level.getGameTime();
+
+            // 1. Thunder
+            clearOutbound(ch);
+            new ChampionThunderHandler().beginTelegraphForTest(mob, level, player, AffixQuality.COMMON, t0);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.thunder.lock"),
+                    "天雷预兆应发送 thunder.lock");
+
+            // 2. LittleBoy (charging + interrupted)
+            Map<AffixDef, AffixQuality> lbAffixes = new EnumMap<>(AffixDef.class);
+            lbAffixes.put(AffixDef.LITTLE_BOY, AffixQuality.COMMON);
+            ChampionPromoter.applyChampion(mob, 5, lbAffixes);
+            mob.setHealth(mob.getMaxHealth() * 0.4F);
+            ChampionLittleBoyHandler littleBoy = new ChampionLittleBoyHandler();
+            clearOutbound(ch);
+            littleBoy.maybeIgnite(mob, level, t0);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.little_boy.charging"),
+                    "小男孩起手应发送 little_boy.charging");
+            clearOutbound(ch);
+            littleBoy.onChampionHurtDuringCharge(
+                    new LivingHurtEvent(mob, level.damageSources().playerAttack(player), 500.0F));
+            littleBoy.advanceCharges(level.getServer(), t0 + 1L);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.little_boy.interrupted"),
+                    "小男孩打断应发送 little_boy.interrupted");
+
+            // 3. BladeWaltz
+            Map<AffixDef, AffixQuality> bwAffixes = new EnumMap<>(AffixDef.class);
+            bwAffixes.put(AffixDef.BLADE_WALTZ, AffixQuality.COMMON);
+            ChampionPromoter.applyChampion(mob, 5, bwAffixes);
+            mob.setTarget(player);
+            clearOutbound(ch);
+            new ChampionBladeWaltzHandler().applyBladeWaltzScan(level, mob, t0);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.blade_waltz.lock"),
+                    "利刃华尔兹起手应发送 blade_waltz.lock");
+
+            // 4. CaesarSwap (start + tick continuation)
+            ChampionCaesarSwapHandler swap = new ChampionCaesarSwapHandler();
+            clearOutbound(ch);
+            swap.beginTelegraphForTest(mob, level, player, t0);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.caesar_swap.lock"),
+                    "凯撒换位起手应发送 caesar_swap.lock");
+            clearOutbound(ch);
+            swap.advanceTelegraphsForTest(level.getServer(), t0 + 1L);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.caesar_swap.lock"),
+                    "凯撒换位续帧应发送 caesar_swap.lock");
+
+            // 5. CounterUnit
+            Map<AffixDef, AffixQuality> cuAffixes = new EnumMap<>(AffixDef.class);
+            cuAffixes.put(AffixDef.COUNTER_UNIT, AffixQuality.COMMON);
+            ChampionPromoter.applyChampion(mob, 5, cuAffixes);
+            mob.setTarget(player);
+            clearOutbound(ch);
+            new ChampionCounterUnitHandler().applyCounterTick(level, mob, t0);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.counter_unit.lock"),
+                    "反击单元开窗应发送 counter_unit.lock");
+            ChampionTargetLocks.release(player.getUUID(), mob.getUUID());
+
+            // 6. DeathMark (start + progress + cleared)
+            Map<AffixDef, AffixQuality> dmAffixes = new EnumMap<>(AffixDef.class);
+            dmAffixes.put(AffixDef.DEATH_MARK, AffixQuality.EPIC);
+            ChampionPromoter.applyChampion(mob, 5, dmAffixes);
+            ChampionDeathMarkHandler deathMark = new ChampionDeathMarkHandler();
+            deathMark.onPlayerDamageChampion(
+                    new LivingHurtEvent(mob, level.damageSources().playerAttack(player), 10.0F));
+            clearOutbound(ch);
+            deathMark.applyDeathMarkTick(mob, t0);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.death_mark.start"),
+                    "命定之死起手应发送 death_mark.start");
+            clearOutbound(ch);
+            deathMark.applyDeathMarkTick(mob, t0 + 20L);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.death_mark.progress"),
+                    "命定之死进行中应发送 death_mark.progress");
+            clearOutbound(ch);
+            deathMark.onMarkedPlayerHurtChampion(
+                    new LivingHurtEvent(mob, level.damageSources().playerAttack(player), 1_000_000.0F));
+            deathMark.applyDeathMarkTick(mob, t0 + 40L);
+            helper.assertTrue(drainActionbarKeys(ch).contains("message.miningdim.champion.death_mark.cleared"),
+                    "命定之死解除应发送 death_mark.cleared");
+        } finally {
+            ChampionTargetLocks.release(player.getUUID(), mob.getUUID());
+            MockGameTestPlayers.logout(player);
+            mob.discard();
+        }
+        helper.succeed();
+    }
+
+    private static void assertSkillLangValid(GameTestHelper helper, String resourcePath, String[] keys) {
+        try (InputStream in = ChampionCombatMinorGameTests.class.getResourceAsStream(resourcePath)) {
+            helper.assertTrue(in != null, "缺少语言文件: " + resourcePath);
+            try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                JsonObject obj = JsonParser.parseReader(reader).getAsJsonObject();
+                for (String key : keys) {
+                    JsonElement el = obj.get(key);
+                    helper.assertTrue(el != null && el.isJsonPrimitive() && !el.getAsString().isBlank(),
+                            resourcePath + " 缺少或为空的键: " + key);
+                }
+                String progress = obj.get("message.miningdim.champion.death_mark.progress").getAsString();
+                String formattedProgress = String.format(progress, 5, 50);
+                helper.assertTrue(formattedProgress.contains("5") && formattedProgress.contains("50%"),
+                        resourcePath + " death_mark.progress 占位符或 %% 转义错误: " + formattedProgress);
+                String start = obj.get("message.miningdim.champion.death_mark.start").getAsString();
+                String formattedStart = String.format(start, 8, 320);
+                helper.assertTrue(formattedStart.contains("8") && formattedStart.contains("320"),
+                        resourcePath + " death_mark.start 占位符错误: " + formattedStart);
+                String charging = obj.get("message.miningdim.champion.little_boy.charging").getAsString();
+                String formattedCharging = String.format(charging, 120, 4);
+                helper.assertTrue(formattedCharging.contains("120") && formattedCharging.contains("4"),
+                        resourcePath + " little_boy.charging 占位符错误: " + formattedCharging);
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("读取语言文件失败: " + resourcePath, e);
+        }
     }
 
     private static void clearOutbound(EmbeddedChannel channel) {

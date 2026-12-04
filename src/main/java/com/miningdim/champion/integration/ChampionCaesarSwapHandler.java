@@ -168,7 +168,7 @@ public final class ChampionCaesarSwapHandler {
         // 预兆进行中: 双方脚下旋环 + 刷目标 actionbar (发光已在起预兆时短挂 20t, 自灭)。
         emitTelegraphRing(level, champion.getX(), champion.getY(), champion.getZ(), nowTick);
         emitTelegraphRing(level, target.getX(), target.getY(), target.getZ(), nowTick);
-        target.displayClientMessage(Component.literal("凯撒转换器锁定: 即将换位!"), true);
+        target.displayClientMessage(Component.translatable("message.miningdim.champion.caesar_swap.lock"), true);
     }
 
     /**
@@ -235,7 +235,7 @@ public final class ChampionCaesarSwapHandler {
         applyTelegraphGlow(target);
         emitTelegraphRing(level, champion.getX(), champion.getY(), champion.getZ(), nowTick);
         emitTelegraphRing(level, target.getX(), target.getY(), target.getZ(), nowTick);
-        target.displayClientMessage(Component.literal("凯撒转换器锁定: 即将换位!"), true);
+        target.displayClientMessage(Component.translatable("message.miningdim.champion.caesar_swap.lock"), true);
         // 警告音: 双方位置各播一次末影凝视 (与换位的末影传送音同主题, 一起一落听感连贯)。
         level.playSound(null, champion.getX(), champion.getY(), champion.getZ(),
                 SoundEvents.ENDERMAN_STARE, SoundSource.HOSTILE, 0.9F, 0.8F);
@@ -332,6 +332,17 @@ public final class ChampionCaesarSwapHandler {
         state.targetId = null;
         state.telegraphEndTick = Long.MIN_VALUE;
         state.lastTouchedTick = nowTick;
+    }
+
+    /** 供同包 GameTest 直接触发凯撒换位预兆与续帧预警。 */
+    void beginTelegraphForTest(Mob champion, ServerLevel level, ServerPlayer target, long nowTick) {
+        SwapState state = stateByChampion.computeIfAbsent(champion.getUUID(), k -> new SwapState(level.dimension()));
+        beginTelegraph(champion, level, target, state, nowTick);
+    }
+
+    /** 供同包 GameTest 推进一次预兆续帧预警。 */
+    void advanceTelegraphsForTest(MinecraftServer server, long nowTick) {
+        advanceTelegraphs(server, nowTick);
     }
 
     /** 冠军死亡: 摘 per-冠军状态防泄漏。 */

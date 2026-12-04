@@ -235,7 +235,7 @@ public final class ChampionThunderHandler {
         state.castQuality = quality;
         state.warningEndTick = nowTick + WARNING_TICKS;
 
-        target.displayClientMessage(Component.literal("天雷 锁定! 散开!"), true);
+        target.displayClientMessage(Component.translatable("message.miningdim.champion.thunder.lock"), true);
         emitWarningRings(level, points, strikeY); // 预兆首帧 (后续由 advanceTelegraphs 隔帧续喷)。
         if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
             LOGGER.debug("skill-thunder champion={} tier{} telegraph target={} points={} in={}t",
@@ -346,6 +346,12 @@ public final class ChampionThunderHandler {
             double pz = centerZ + radius * Math.sin(angle);
             level.sendParticles(ParticleTypes.ELECTRIC_SPARK, px, y + 0.1D, pz, 1, 0.0D, 0.0D, 0.0D, 0.0D);
         }
+    }
+
+    void beginTelegraphForTest(Mob mob, ServerLevel level, ServerPlayer target,
+                               AffixQuality quality, long nowTick) {
+        ThunderState state = stateByChampion.computeIfAbsent(mob.getUUID(), k -> new ThunderState(level.dimension()));
+        beginTelegraphOrSkip(mob, level, target, quality, state, nowTick);
     }
 
     void seedTelegraphForTest(Mob mob, ServerLevel level, double x, double y, double z,

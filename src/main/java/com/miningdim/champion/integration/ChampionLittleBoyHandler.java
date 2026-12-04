@@ -275,7 +275,7 @@ public final class ChampionLittleBoyHandler {
                 40, 1.2D, 1.0D, 1.2D, 0.05D);
         level.playSound(null, champion.getX(), champion.getY(), champion.getZ(),
                 SoundEvents.FIRE_EXTINGUISH, SoundSource.HOSTILE, 1.0F, 0.8F);
-        Component msg = Component.literal("小男孩已被打断!");
+        Component msg = Component.translatable("message.miningdim.champion.little_boy.interrupted");
         for (ServerPlayer player : alivePlayersWithin(level, champion, NEARBY_PLAYER_RADIUS)) {
             player.displayClientMessage(msg, true);
         }
@@ -337,8 +337,8 @@ public final class ChampionLittleBoyHandler {
     private void warnNearbyPlayers(ServerLevel level, LivingEntity champion, ChargeState state, long nowTick) {
         long remainTicks = Math.max(0L, state.chargeEndTick - nowTick);
         int remainSec = (int) Math.ceil(remainTicks / (double) ChampionLittleBoyPlan.TICKS_PER_SECOND);
-        Component msg = Component.literal("小男孩充能中: 打出 " + (long) Math.ceil(state.interruptThreshold)
-                + " 伤害可打断! (剩余 " + remainSec + "s)");
+        Component msg = Component.translatable("message.miningdim.champion.little_boy.charging",
+                (long) Math.ceil(state.interruptThreshold), remainSec);
         for (ServerPlayer player : alivePlayersWithin(level, champion, NEARBY_PLAYER_RADIUS)) {
             player.displayClientMessage(msg, true);
         }

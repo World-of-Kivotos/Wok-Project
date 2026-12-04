@@ -277,7 +277,7 @@ public final class ChampionBladeWaltzHandler {
     }
 
     /** 对一只实体 (若是装配利刃华尔兹的本工程冠军且处 CHARGING) CD 就绪 + 缰绳内则起手预兆。 */
-    private void applyBladeWaltzScan(ServerLevel level, LivingEntity entity, long nowTick) {
+    void applyBladeWaltzScan(ServerLevel level, LivingEntity entity, long nowTick) {
         MiningChampionData champ = MiningChampions.get(entity).orElse(null);
         if (champ == null || !champ.isChampion()) {
             return; // 非本工程冠军。
@@ -328,7 +328,7 @@ public final class ChampionBladeWaltzHandler {
         int glowTicks = (int) (ChampionBladeWaltzPlan.TELEGRAPH_TICKS
                 + (long) plannedStrikes * ChampionBladeWaltzPlan.STRIKE_INTERVAL_TICKS);
         mob.addEffect(new MobEffectInstance(MobEffects.GLOWING, glowTicks));
-        target.displayClientMessage(Component.literal("利刃华尔兹锁定!"), true);
+        target.displayClientMessage(Component.translatable("message.miningdim.champion.blade_waltz.lock"), true);
         level.playSound(null, mob.getX(), mob.getY(), mob.getZ(),
                 SoundEvents.GRINDSTONE_USE, SoundSource.HOSTILE, 0.9F, 0.8F);
         emitTelegraphParticles(level, target); // 预兆首帧 (后续每 5t 由 advanceTelegraph 续喷)。

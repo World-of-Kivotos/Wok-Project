@@ -5101,7 +5101,17 @@ function mockQuestRefresh(payload: QuestRefreshPayload): QuestRefreshResult {
       size: String(rows.length),
     })
   }
+  const current = rows[payload.slot]
+  if (current === undefined) {
+    throw businessFailure('quest.refresh', 'SLOT_OUT_OF_RANGE', '任务槽位超出范围', false, {
+      slot: String(payload.slot),
+      size: String(rows.length),
+    })
+  }
   const cost = source === 'daily' ? QUEST_DAILY_REFRESH_COST : QUEST_WEEKLY_REFRESH_COST
+  if (current.claimed) {
+    return { outcome: 'ALREADY_CLAIMED', cost, replacement: null }
+  }
   if (wallet.credit < cost) {
     return { outcome: 'NOT_ENOUGH_CREDIT', cost, replacement: null }
   }

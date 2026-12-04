@@ -3113,7 +3113,7 @@ export interface QuestRefreshPayload {
   slot: number
 }
 
-export type QuestRefreshOutcome = 'REFRESHED' | 'NOT_ENOUGH_CREDIT'
+export type QuestRefreshOutcome = 'REFRESHED' | 'NOT_ENOUGH_CREDIT' | 'ALREADY_CLAIMED'
 
 export interface QuestRefreshResult {
   outcome: QuestRefreshOutcome

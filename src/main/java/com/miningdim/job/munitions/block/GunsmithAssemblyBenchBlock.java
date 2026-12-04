@@ -8,11 +8,13 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.Containers;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.BlockGetter;
@@ -32,6 +34,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.block.state.properties.EnumProperty;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -208,6 +211,55 @@ public final class GunsmithAssemblyBenchBlock extends Block implements EntityBlo
                         state.setValue(PART, part).setValue(ACTIVE, false), Block.UPDATE_CLIENTS);
             }
         }
+        if (!level.isClientSide && placer instanceof Player player
+                && level.getBlockEntity(pos) instanceof GunsmithAssemblyBenchBlockEntity be) {
+            be.setOwner(player.getUUID());
+        }
+    }
+
+    @Override
+    public float getDestroyProgress(BlockState state, Player player, BlockGetter level, BlockPos pos) {
+        if (!mayPlayerBreak(state, level, pos, player)) {
+            return 0.0F;
+        }
+        return super.getDestroyProgress(state, player, level, pos);
+    }
+
+    @Override
+    public boolean onDestroyedByPlayer(BlockState state, Level level, BlockPos pos, Player player,
+                                       boolean willHarvest, FluidState fluid) {
+        if (!mayPlayerBreak(state, level, pos, player)) {
+            return false;
+        }
+        return super.onDestroyedByPlayer(state, level, pos, player, willHarvest, fluid);
+    }
+
+    @Override
+    public float getExplosionResistance(BlockState state, BlockGetter level, BlockPos pos, Explosion explosion) {
+        if (lockedBench(state, level, pos) != null) {
+            return Blocks.BEDROCK.getExplosionResistance();
+        }
+        return super.getExplosionResistance(state, level, pos, explosion);
+    }
+
+    @Override
+    public boolean canEntityDestroy(BlockState state, BlockGetter level, BlockPos pos, Entity entity) {
+        if (lockedBench(state, level, pos) != null) {
+            return false;
+        }
+        return super.canEntityDestroy(state, level, pos, entity);
+    }
+
+    private static boolean mayPlayerBreak(BlockState state, BlockGetter level, BlockPos pos, Player player) {
+        GunsmithAssemblyBenchBlockEntity be = lockedBench(state, level, pos);
+        return be == null || be.isOwner(player) || player.hasPermissions(2);
+    }
+
+    @Nullable
+    private static GunsmithAssemblyBenchBlockEntity lockedBench(BlockState state, BlockGetter level, BlockPos pos) {
+        return level.getBlockEntity(mainPos(pos, state)) instanceof GunsmithAssemblyBenchBlockEntity be && be.isLocked()
+                ? be
+                : null;
     }
 
     @Override
@@ -268,13 +320,32 @@ public final class GunsmithAssemblyBenchBlock extends Block implements EntityBlo
             return InteractionResult.CONSUME;
         }
         BlockPos mainPos = mainPos(pos, state);
-        if (level.getBlockEntity(mainPos) instanceof GunsmithAssemblyBenchBlockEntity be) {
-            if (be.isAnimating()) {
-                player.displayClientMessage(
-                        Component.translatable("message.miningdim.gunsmith_assembly_bench.busy"), true);
-            } else if (player instanceof ServerPlayer serverPlayer) {
-                NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(mainPos));
+        if (!(player instanceof ServerPlayer serverPlayer)
+                || !(level.getBlockEntity(mainPos) instanceof GunsmithAssemblyBenchBlockEntity be)) {
+            return InteractionResult.CONSUME;
+        }
+        if (player.isShiftKeyDown() && player.getItemInHand(hand).isEmpty()) {
+            if (be.isOwner(player)) {
+                boolean nowLocked = be.toggleLocked();
+                serverPlayer.displayClientMessage(Component.translatable(nowLocked
+                        ? "message.miningdim.munitions.locked"
+                        : "message.miningdim.munitions.unlocked"), true);
+            } else {
+                serverPlayer.displayClientMessage(
+                        Component.translatable("message.miningdim.munitions.not_owner"), true);
             }
+            return InteractionResult.CONSUME;
+        }
+        if (!be.canAccess(serverPlayer)) {
+            serverPlayer.displayClientMessage(
+                    Component.translatable("message.miningdim.munitions.locked_no_access"), true);
+            return InteractionResult.CONSUME;
+        }
+        if (be.isAnimating()) {
+            serverPlayer.displayClientMessage(
+                    Component.translatable("message.miningdim.gunsmith_assembly_bench.busy"), true);
+        } else {
+            NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(mainPos));
         }
         return InteractionResult.CONSUME;
     }

@@ -41,6 +41,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public final class GunsmithPressBlockEntity extends BlockEntity implements MenuProvider {
 
@@ -75,6 +76,10 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
      * 没有图纸的平台, 冲出来的组件装不上任何枪, 工费照收就是给玩家挖坑; 以后给它们补了图纸会自动放行。
      */
     private static final Set<GunsmithPlatform> BLUEPRINT_PLATFORMS = blueprintPlatforms();
+
+    @Nullable
+    private UUID ownerUUID;
+    private boolean locked;
 
     private GunsmithPlatform selectedPlatform = GunsmithPlatform.AR;
     private GunsmithPressPart selectedPart = GunsmithPressPart.CORE;
@@ -142,6 +147,38 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
 
     public GunsmithPressBlockEntity(BlockPos pos, BlockState state) {
         super(ModMunitionsBlockEntities.GUNSMITH_PRESS.get(), pos, state);
+    }
+
+    public void setOwner(@Nullable UUID owner) {
+        this.ownerUUID = owner;
+        setChanged();
+    }
+
+    @Nullable
+    public UUID owner() {
+        return ownerUUID;
+    }
+
+    public boolean isOwner(Player player) {
+        return ownerUUID != null && ownerUUID.equals(player.getUUID());
+    }
+
+    public boolean toggleLocked() {
+        this.locked = !this.locked;
+        setChanged();
+        return this.locked;
+    }
+
+    public boolean isLocked() {
+        return locked;
+    }
+
+    /** 是否允许该玩家访问 (开 GUI / 取物): 未锁恒允许; 锁定时仅主人或 OP。 */
+    public boolean canAccess(ServerPlayer player) {
+        if (!locked) {
+            return true;
+        }
+        return isOwner(player) || player.hasPermissions(2);
     }
 
     public ItemStackHandler inventory() {
@@ -511,6 +548,8 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
         return new GunsmithPressMenu(windowId, inv, worldPosition);
     }
 
+    private static final String K_OWNER = "Owner";
+    private static final String K_LOCKED = "Locked";
     private static final String K_INV = "Inv";
     private static final String K_PLATFORM = "SelectedPlatform";
     private static final String K_PART = "SelectedPart";
@@ -523,6 +562,10 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
     @Override
     protected void saveAdditional(CompoundTag tag) {
         super.saveAdditional(tag);
+        if (ownerUUID != null) {
+            tag.putUUID(K_OWNER, ownerUUID);
+        }
+        tag.putBoolean(K_LOCKED, locked);
         tag.put(K_INV, inventory.serializeNBT());
         tag.put(K_PRESSED_MATERIALS, ContainerHelper.saveAllItems(new CompoundTag(), pressedMaterials));
         tag.putString(K_PLATFORM, selectedPlatform.id());
@@ -536,6 +579,9 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
     @Override
     public void load(CompoundTag tag) {
         super.load(tag);
+        // 旧档缺 Owner/Locked 键时视为无主未上锁 (D3 3.4 向后兼容)。
+        ownerUUID = tag.hasUUID(K_OWNER) ? tag.getUUID(K_OWNER) : null;
+        locked = tag.getBoolean(K_LOCKED);
         if (tag.contains(K_INV)) {
             inventory.deserializeNBT(tag.getCompound(K_INV));
         }

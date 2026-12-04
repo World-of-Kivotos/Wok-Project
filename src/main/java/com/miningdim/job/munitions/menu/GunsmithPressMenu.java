@@ -152,8 +152,19 @@ public final class GunsmithPressMenu extends AbstractMiningMenu {
     }
 
     @Override
+    public boolean stillValid(Player player) {
+        if (!super.stillValid(player)) {
+            return false;
+        }
+        return !(player instanceof ServerPlayer serverPlayer)
+                || blockEntity == null
+                || blockEntity.canAccess(serverPlayer);
+    }
+
+    @Override
     public boolean clickMenuButton(Player player, int id) {
-        if (!(player instanceof ServerPlayer serverPlayer) || blockEntity == null) {
+        if (!(player instanceof ServerPlayer serverPlayer) || blockEntity == null
+                || !blockEntity.canAccess(serverPlayer)) {
             return false;
         }
         if (inRange(id, BUTTON_PART_BASE, BUTTON_PART_CAPACITY)) {

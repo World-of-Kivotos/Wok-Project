@@ -133,7 +133,7 @@ public final class ChampionPromoter implements ChampionSpawnSeam.Promoter {
      * (形如 minecraft:zombie), 转 String 喂纯逻辑 {@link SizeAffixEligibility}。反查不到注册 id (理论上不发生,
      * 实体已在世界内) 按不合格处理 (不给体型), 与 {@link SizeAffixEligibility#isEligible} 对 null 的兜底一致。
      */
-    private static boolean sizeEligibleOf(Mob mob) {
+    static boolean sizeEligibleOf(Mob mob) {
         ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(mob.getType());
         return SizeAffixEligibility.isEligible(key == null ? null : key.toString());
     }

@@ -272,7 +272,7 @@ public final class ChampionSummonHandler {
 
         // 盖章 (自然升格/命令召唤共用入口): 词条剥离技能/支援后写 capability + 接管基础血量。
         StarRank rank = StarRank.ofStar(summonStar);
-        List<AffixSelection> rolled = AffixRoller.roll(rank, rng);
+        List<AffixSelection> rolled = rollSummonAffixes(owner, rank, rng);
         Map<AffixDef, AffixQuality> summonAffixes = new EnumMap<>(AffixDef.class);
         for (AffixSelection sel : ChampionSummonPlan.retainSummonableAffixes(rolled)) {
             summonAffixes.put(sel.affix(), sel.quality());
@@ -287,6 +287,11 @@ public final class ChampionSummonHandler {
         state.lastNearTick.put(sid, nowTick);
         emitSummonSpawnEffects(level, sx, sy, sz);
         return true;
+    }
+
+    /** 按主人实体类型的体型词条白名单资格抽取召唤物词条 (spec 9A.4)。同包可见供 GameTest 直接验证。 */
+    static List<AffixSelection> rollSummonAffixes(Mob owner, StarRank rank, RandomSource rng) {
+        return AffixRoller.roll(rank, rng, ChampionPromoter.sizeEligibleOf(owner));
     }
 
     /** 主人死亡: 名下全部召唤物 discard + 消散粒子 + 摘状态。非 owner (无状态) 的死亡直接早退。 */

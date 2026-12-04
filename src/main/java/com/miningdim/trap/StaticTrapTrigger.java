@@ -2,8 +2,14 @@ package com.miningdim.trap;
 
 import com.miningdim.core.MiningConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
@@ -78,29 +84,83 @@ public final class StaticTrapTrigger {
         return true;
     }
 
+    /** 静态陷阱触发瞬间的预警表现 (音效 + 粒子; TR-1 / 设计文档 9.4)。 */
+    public record WarningCue(
+            SoundEvent sound,
+            SoundSource source,
+            float volume,
+            float pitch,
+            ParticleOptions particle,
+            double yOffset,
+            int particleCount,
+            double spreadXZ,
+            double spreadY,
+            double speed) {
+    }
+
     /**
-     * 触发某坐标的静态陷阱: 吞掉方块 (无掉落, {@link Level#destroyBlock} 不 post BreakEvent 故不递归) + 反应窗口后落地效果。
-     * 供 BreakEvent 路径 (取消原破坏后自行清块) 与连锁引擎 (未揭示陷阱被连锁触及时) 共用。调用方须已从注册表移除该条目。
+     * 各静态陷阱种类的预警线索纯映射 (对齐设计文档 9.4 与 {@link DynamicTrapEngine} 惯例)。
+     */
+    public static WarningCue cueFor(StaticTrapKind kind) {
+        return switch (kind) {
+            case TNT_VEIN -> new WarningCue(SoundEvents.TNT_PRIMED, SoundSource.BLOCKS, 1.0f, 1.0f,
+                    DustParticleOptions.REDSTONE, 0.5, 12, 0.3, 0.3, 0.02);
+            case COLLAPSING_TUNNEL -> new WarningCue(SoundEvents.SAND_BREAK, SoundSource.BLOCKS, 1.0f, 0.8f,
+                    ParticleTypes.SMOKE, 1.2, 10, 0.3, 0.2, 0.01);
+            case FAKE_ORE -> new WarningCue(SoundEvents.STONE_BREAK, SoundSource.BLOCKS, 1.0f, 0.5f,
+                    ParticleTypes.SMOKE, 0.5, 8, 0.25, 0.25, 0.02);
+            case LAVA_POCKET -> new WarningCue(SoundEvents.LAVA_POP, SoundSource.BLOCKS, 1.0f, 0.9f,
+                    ParticleTypes.FLAME, 0.5, 10, 0.25, 0.25, 0.02);
+        };
+    }
+
+    /**
+     * 各静态陷阱爆炸的地形交互口径 (设计文档 9.4): {@code TNT_VEIN} 用 {@link Level.ExplosionInteraction#MOB}
+     * (受 {@code mobGriefing} 约束), {@code FAKE_ORE} 用 {@link Level.ExplosionInteraction#NONE}
+     * (仅伤实体、不毁周围矿脉与箱子), 绝不使用无视 {@code mobGriefing} 的 {@code BLOCK}。
+     */
+    public static Level.ExplosionInteraction explosionInteractionFor(StaticTrapKind kind) {
+        return switch (kind) {
+            case TNT_VEIN -> Level.ExplosionInteraction.MOB;
+            case FAKE_ORE, LAVA_POCKET, COLLAPSING_TUNNEL -> Level.ExplosionInteraction.NONE;
+        };
+    }
+
+    /**
+     * 触发某坐标的静态陷阱: 吞掉方块 (无掉落, {@link Level#destroyBlock} 不 post BreakEvent 故不递归) +
+     * 立即播预警音效与粒子 + 反应窗口后落地效果。供 BreakEvent 路径 (取消原破坏后自行清块) 与连锁引擎
+     * (未揭示陷阱被连锁触及时) 共用。调用方须已从注册表移除该条目。
      */
     public static void detonate(ServerLevel level, BlockPos pos, StaticTrapKind kind) {
         level.destroyBlock(pos, false);
+        emitWarningCue(level, pos, kind);
         long dueTick = level.getGameTime() + kind.trapType().reactionWindowTicks();
         TrapSystem.get().scheduleDelayed(dueTick, () -> fire(level, pos, kind));
     }
 
-    /** 反应窗口到点后落地陷阱效果 (主线程执行, 由 TrapSystem 延迟队列驱动)。 */
-    private static void fire(ServerLevel level, BlockPos pos, StaticTrapKind kind) {
+    private static void emitWarningCue(ServerLevel level, BlockPos pos, StaticTrapKind kind) {
+        WarningCue cue = cueFor(kind);
+        double cx = pos.getX() + 0.5;
+        double cy = pos.getY() + 0.5;
+        double cz = pos.getZ() + 0.5;
+        level.playSound(null, cx, cy, cz, cue.sound(), cue.source(), cue.volume(), cue.pitch());
+        level.sendParticles(cue.particle(), cx, pos.getY() + cue.yOffset(), cz,
+                cue.particleCount(), cue.spreadXZ(), cue.spreadY(), cue.spreadXZ(), cue.speed());
+    }
+
+    /** 反应窗口到点后落地陷阱效果 (主线程执行, 由 TrapSystem 延迟队列驱动; 包级可见供测试同步触发)。 */
+    static void fire(ServerLevel level, BlockPos pos, StaticTrapKind kind) {
         switch (kind) {
-            case TNT_VEIN, FAKE_ORE -> explode(level, pos, kind.trapType().damage());
+            case TNT_VEIN, FAKE_ORE -> explode(level, pos, kind.trapType().damage(), explosionInteractionFor(kind));
             case LAVA_POCKET -> revealLava(level, pos);
             case COLLAPSING_TUNNEL -> collapseCeiling(level, pos);
         }
     }
 
     /** 非玩家爆炸 (source null -> DamageTypes.EXPLOSION, 非 PLAYER_EXPLOSION): power = TrapType.damage。 */
-    private static void explode(ServerLevel level, BlockPos pos, float power) {
-        level.explode(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, power,
-                Level.ExplosionInteraction.BLOCK);
+    private static void explode(ServerLevel level, BlockPos pos, float power,
+                                Level.ExplosionInteraction interaction) {
+        level.explode(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, power, interaction);
     }
 
     /** 原位喷出一格岩浆 (体积 <= 2x2x2 取 1 格, 9.4); 接触走原版 LAVA 伤害。挖后该格已成空气, 仅当仍为空气时放。 */

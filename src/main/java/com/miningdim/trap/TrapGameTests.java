@@ -6,9 +6,12 @@ import com.miningdim.job.miner.ChainMiningEngine;
 import com.miningdim.job.miner.MinerSurvival;
 import com.miningdim.job.miner.TrapScanService;
 import com.miningdim.registry.ModBlocks;
+import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
 import com.miningdim.trap.block.TrapOreBlock;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -16,14 +19,19 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.fml.LogicalSide;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -412,6 +420,88 @@ public final class TrapGameTests {
         fresh.invalidate(4321L);
         helper.assertTrue(fresh.lastEvalTick() == firstTick,
                 "实例失效不得把全局降频时钟拨回哨兵 (期望 " + firstTick + ", 实际 " + fresh.lastEvalTick() + ")");
+        helper.succeed();
+    }
+
+    // ============================================================
+    // mine-worldgen-04: 静态陷阱预警线索与爆炸地形交互口径
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void staticTrapCueForCoversAllKindsWithExpectedCues(GameTestHelper helper) {
+        for (StaticTrapKind kind : StaticTrapKind.values()) {
+            StaticTrapTrigger.WarningCue cue = StaticTrapTrigger.cueFor(kind);
+            helper.assertTrue(cue != null && cue.sound() != null && cue.source() != null && cue.particle() != null,
+                    "静态陷阱 " + kind + " 的预警线索、音效与粒子不得为 null");
+            helper.assertTrue(cue.volume() > 0.0f && cue.pitch() > 0.0f && cue.particleCount() > 0,
+                    "静态陷阱 " + kind + " 的预警音量/音调/粒子数必须为正, 实得 " + cue);
+        }
+        StaticTrapTrigger.WarningCue tnt = StaticTrapTrigger.cueFor(StaticTrapKind.TNT_VEIN);
+        helper.assertTrue(tnt.sound() == SoundEvents.TNT_PRIMED && DustParticleOptions.REDSTONE.equals(tnt.particle()),
+                "TNT_VEIN 预警应为 TNT_PRIMED + REDSTONE 红尘, 实得 " + tnt);
+        StaticTrapTrigger.WarningCue collapse = StaticTrapTrigger.cueFor(StaticTrapKind.COLLAPSING_TUNNEL);
+        helper.assertTrue(collapse.sound() == SoundEvents.SAND_BREAK && collapse.yOffset() > 0.5,
+                "COLLAPSING_TUNNEL 预警应为 SAND_BREAK 且顶部偏移, 实得 " + collapse);
+        StaticTrapTrigger.WarningCue fake = StaticTrapTrigger.cueFor(StaticTrapKind.FAKE_ORE);
+        helper.assertTrue(fake.sound() == SoundEvents.STONE_BREAK && fake.pitch() < 1.0f,
+                "FAKE_ORE 预警应为低音调 STONE_BREAK, 实得 " + fake);
+        StaticTrapTrigger.WarningCue lava = StaticTrapTrigger.cueFor(StaticTrapKind.LAVA_POCKET);
+        helper.assertTrue(lava.sound() == SoundEvents.LAVA_POP && lava.particle() == ParticleTypes.FLAME,
+                "LAVA_POCKET 预警应为 LAVA_POP + FLAME, 实得 " + lava);
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void staticTrapExplosionPreservesAdjacentStoneWhenMobGriefingDisabled(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos center = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos adjacentStone = helper.absolutePos(new BlockPos(1, 1, 0));
+        AABB sampleBox = new AABB(center).inflate(3.0);
+        GameRules.BooleanValue mobGriefing = level.getGameRules().getRule(GameRules.RULE_MOBGRIEFING);
+        boolean prevMobGriefing = mobGriefing.get();
+        EntityBaseline<ItemEntity> drops = EntityBaseline.capture(level, ItemEntity.class, sampleBox);
+        try {
+            level.setBlock(center, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(adjacentStone, Blocks.STONE.defaultBlockState(), 3);
+
+            mobGriefing.set(false, level.getServer());
+            StaticTrapTrigger.fire(level, center, StaticTrapKind.FAKE_ORE);
+            helper.assertTrue(level.getBlockState(adjacentStone).is(Blocks.STONE),
+                    "mobGriefing=false 时 FAKE_ORE 引爆不得炸毁相邻石头");
+            StaticTrapTrigger.fire(level, center, StaticTrapKind.TNT_VEIN);
+            helper.assertTrue(level.getBlockState(adjacentStone).is(Blocks.STONE),
+                    "mobGriefing=false 时 TNT_VEIN (MOB 交互) 引爆不得炸毁相邻石头");
+            helper.assertTrue(drops.fresh().isEmpty(),
+                    "mobGriefing=false 时静态陷阱引爆不得产生方块掉落物, 实得 " + drops.fresh().size());
+
+            // FAKE_ORE 使用 NONE 交互，即使 mobGriefing=true 也不毁周围矿脉与箱子。
+            mobGriefing.set(true, level.getServer());
+            StaticTrapTrigger.fire(level, center, StaticTrapKind.FAKE_ORE);
+            helper.assertTrue(level.getBlockState(adjacentStone).is(Blocks.STONE),
+                    "mobGriefing=true 时 FAKE_ORE (NONE 交互) 引爆仍不得炸毁相邻石头");
+            helper.assertTrue(drops.fresh().isEmpty(),
+                    "FAKE_ORE (NONE 交互) 引爆不得产生掉落物, 实得 " + drops.fresh().size());
+        } finally {
+            mobGriefing.set(prevMobGriefing, level.getServer());
+            level.setBlock(adjacentStone, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(center, Blocks.AIR.defaultBlockState(), 3);
+            drops.discardFresh();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void staticTrapExplosionInteractionNeverUsesBlock(GameTestHelper helper) {
+        helper.assertTrue(StaticTrapTrigger.explosionInteractionFor(StaticTrapKind.TNT_VEIN)
+                        == Level.ExplosionInteraction.MOB,
+                "TNT_VEIN 爆炸交互必须对齐规格 9.4 为 MOB");
+        helper.assertTrue(StaticTrapTrigger.explosionInteractionFor(StaticTrapKind.FAKE_ORE)
+                        == Level.ExplosionInteraction.NONE,
+                "FAKE_ORE 爆炸交互必须为 NONE (仅伤实体不毁方块)");
+        for (StaticTrapKind kind : StaticTrapKind.values()) {
+            helper.assertTrue(StaticTrapTrigger.explosionInteractionFor(kind) != Level.ExplosionInteraction.BLOCK,
+                    "静态陷阱 " + kind + " 严禁使用无视 mobGriefing 的 BLOCK 爆炸交互");
+        }
         helper.succeed();
     }
 

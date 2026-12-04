@@ -10,6 +10,7 @@ import net.minecraft.tags.StructureTags;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -34,7 +35,9 @@ public final class QuestEventHooks {
     @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
         // 玩家自己死在矿洞里: 本趟行程作废, 之后即使走出去也不算撤离 (死了被抬出去不是撤离)。
+        // 跳过 FakePlayer, 防止与真人同 UUID 的机械手死亡作废真人的矿洞行程 (automation-create-bypass-02)。
         if (event.getEntity() instanceof ServerPlayer dying
+                && !(dying instanceof FakePlayer)
                 && dying.level().dimension().equals(MiningConstants.MINING_LEVEL)) {
             QuestMiningVisits.onDiedInMining(dying);
         }
@@ -52,7 +55,7 @@ public final class QuestEventHooks {
      */
     @SubscribeEvent
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        if (!(event.getEntity() instanceof ServerPlayer player) || player instanceof FakePlayer) {
             return;
         }
         boolean toMining = event.getTo().equals(MiningConstants.MINING_LEVEL);
@@ -73,7 +76,7 @@ public final class QuestEventHooks {
     /** 掉线: 丢弃在途行程。掉线不是撤离。 */
     @SubscribeEvent
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
+        if (event.getEntity() instanceof ServerPlayer player && !(player instanceof FakePlayer)) {
             QuestMiningVisits.onLoggedOut(player);
         }
     }
@@ -86,7 +89,7 @@ public final class QuestEventHooks {
      */
     @SubscribeEvent
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
+        if (event.getEntity() instanceof ServerPlayer player && !(player instanceof FakePlayer)) {
             QuestMiningVisits.onReconnect(player);
         }
     }
@@ -120,6 +123,7 @@ public final class QuestEventHooks {
      */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onBlockPlace(BlockEvent.EntityPlaceEvent event) {
+        // 刻意不排除 FakePlayer (automation-create-bypass-02): 机械手放下的矿石照样记入防刷表, 防真人挖取刷任务。
         if (!(event.getEntity() instanceof ServerPlayer)) {
             return;
         }
@@ -149,7 +153,9 @@ public final class QuestEventHooks {
      */
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)) {
+        if (event.phase != TickEvent.Phase.END
+                || !(event.player instanceof ServerPlayer player)
+                || player instanceof FakePlayer) {
             return;
         }
         if (!QuestServices.active() || isEconomyFrozen(player)) {
@@ -180,6 +186,11 @@ public final class QuestEventHooks {
      */
     static void post(QuestFacts facts) {
         ServerPlayer player = facts.player();
+        // 排除 FakePlayer (automation-create-bypass-02): Create 机械手等假玩家携带放置者 UUID,
+        // 统一在此短路可同时覆盖原版事件与 QuestTaczHooks。
+        if (player instanceof FakePlayer) {
+            return;
+        }
         if (!QuestServices.active() || isEconomyFrozen(player)) {
             return;
         }

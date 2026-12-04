@@ -169,10 +169,14 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
         }
     }
 
-    /** 玩家背包区左上 y: 容器槽行数下方留 14px 间隙 (标准箱式布局)。 */
+    /** 按可见格数折算箱式底图行数 (1..6 行, 对应原版 generic_54.png 9..54 格)。 */
+    public static int rowCount(int visibleSlots) {
+        return Math.max(1, Math.min(6, (visibleSlots + COLS - 1) / COLS));
+    }
+
+    /** 玩家背包区左上 y: 容器槽行数下方留 13px 间隙, 逐像素对齐原版 ChestMenu (31 + rows * 18)。 */
     private static int playerInvOriginY(int visibleSlots) {
-        int rows = Math.max(1, (visibleSlots + COLS - 1) / COLS);
-        return CONTAINER_ORIGIN_Y + rows * SLOT_PX + 14;
+        return CONTAINER_ORIGIN_Y + rowCount(visibleSlots) * SLOT_PX + 13;
     }
 
     public long marriageId() {
@@ -328,7 +332,7 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
         }
     }
 
-    /** 客户端背景贴图 (像素留 runClient; 与 agent 面板同 placeholder 路线)。 */
+    /** 客户端背景贴图: 复用原版 1..6 行通用箱式底图 generic_54.png, 避免缺失贴图紫黑底。 */
     public static final net.minecraft.resources.ResourceLocation BG =
-            new net.minecraft.resources.ResourceLocation(MiningConstants.MODID, "textures/gui/container/marriage_backpack.png");
+            new net.minecraft.resources.ResourceLocation("minecraft", "textures/gui/container/generic_54.png");
 }

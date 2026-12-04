@@ -979,6 +979,98 @@ public final class MarriageGameTests {
     }
 
     // ============================================================
+    // quest-marriage-03: 共享背包复用 generic_54.png 且 1..6 行槽位坐标与原版 ChestMenu 逐像素一致
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackSlotPositionsMatchVanillaChestMenuForAllRowCounts(GameTestHelper helper) {
+        helper.assertTrue(
+                new net.minecraft.resources.ResourceLocation("minecraft", "textures/gui/container/generic_54.png")
+                        .equals(MarriageBackpackMenu.BG),
+                "BG 必须指向原版 generic_54.png, 实得 " + MarriageBackpackMenu.BG);
+
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            MarriageState state = new MarriageState(990_003L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            MarriageBackpackContainer container = new MarriageBackpackContainer(state, registry);
+            MarriageBackpackSessions sessions = new MarriageBackpackSessions();
+            com.miningdim.menu.MenuValidity alwaysValid = com.miningdim.menu.MenuValidity.ofRemote(p -> true);
+
+            for (int rows = 1; rows <= 6; rows++) {
+                int visibleSlots = rows * 9;
+                MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                        rows, player.getInventory(), container, visibleSlots, sessions, alwaysValid, player.getUUID());
+                net.minecraft.world.inventory.ChestMenu vanilla = switch (rows) {
+                    case 1 -> net.minecraft.world.inventory.ChestMenu.oneRow(rows, player.getInventory());
+                    case 2 -> net.minecraft.world.inventory.ChestMenu.twoRows(rows, player.getInventory());
+                    case 3 -> net.minecraft.world.inventory.ChestMenu.threeRows(rows, player.getInventory());
+                    case 4 -> net.minecraft.world.inventory.ChestMenu.fourRows(rows, player.getInventory());
+                    case 5 -> net.minecraft.world.inventory.ChestMenu.fiveRows(rows, player.getInventory());
+                    default -> net.minecraft.world.inventory.ChestMenu.sixRows(rows, player.getInventory());
+                };
+                helper.assertTrue(menu.slots.size() == vanilla.slots.size(),
+                        rows + " 行槽总数应与 ChestMenu 一致: " + menu.slots.size() + " vs " + vanilla.slots.size());
+                for (int i = 0; i < vanilla.slots.size(); i++) {
+                    var actual = menu.slots.get(i);
+                    var expected = vanilla.slots.get(i);
+                    helper.assertTrue(actual.x == expected.x && actual.y == expected.y,
+                            rows + " 行槽 #" + i + " 坐标应为 (" + expected.x + "," + expected.y + "), 实得 ("
+                                    + actual.x + "," + actual.y + ")");
+                }
+            }
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackClientAndServerConstructorsKeepSymmetricSlotCoordinatesAndRowCount(GameTestHelper helper) {
+        helper.assertTrue(MarriageBackpackMenu.rowCount(0) == 1
+                        && MarriageBackpackMenu.rowCount(1) == 1
+                        && MarriageBackpackMenu.rowCount(9) == 1
+                        && MarriageBackpackMenu.rowCount(10) == 2
+                        && MarriageBackpackMenu.rowCount(45) == 5
+                        && MarriageBackpackMenu.rowCount(54) == 6
+                        && MarriageBackpackMenu.rowCount(72) == 6,
+                "rowCount 必须将 0..54+ 钳在 1..6 行");
+
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        net.minecraft.network.FriendlyByteBuf buf =
+                new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        try {
+            MarriageState state = new MarriageState(990_004L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            int visibleSlots = 27;
+            MarriageBackpackMenu serverMenu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), visibleSlots,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            buf.writeLong(state.marriageId());
+            buf.writeVarInt(visibleSlots);
+            MarriageBackpackMenu clientMenu = new MarriageBackpackMenu(1, player.getInventory(), buf);
+            helper.assertTrue(clientMenu.slots.size() == serverMenu.slots.size()
+                            && clientMenu.marriageId() == state.marriageId(),
+                    "客户端与服务端构造器槽数与 marriageId 必须对称");
+            for (int i = 0; i < serverMenu.slots.size(); i++) {
+                var s = serverMenu.slots.get(i);
+                var c = clientMenu.slots.get(i);
+                helper.assertTrue(s.x == c.x && s.y == c.y,
+                        "槽 #" + i + " 两端坐标不一致: server=(" + s.x + "," + s.y + ") client=(" + c.x + "," + c.y + ")");
+            }
+        } finally {
+            buf.release();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
     // 10. 共享背包打开会话回收: 唯一打开者关窗即整条 session 回收; 多打开者只关一个则会话存续
     // ============================================================
 

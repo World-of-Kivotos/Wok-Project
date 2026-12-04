@@ -138,6 +138,8 @@ import type {
   MarketCancelResult,
   MarketCategoriesPayload,
   MarketCategoriesResult,
+  MarketCategoryItemsPayload,
+  MarketCategoryItemsResult,
   MarketFeePreviewPayload,
   MarketFeePreviewResult,
   MarketHistoryPayload,
@@ -273,6 +275,7 @@ type WebUiContractMap = {
   'market.history': { payload: MarketHistoryPayload; result: MarketHistoryResult }
   'market.baseValue': { payload: MarketBaseValuePayload; result: MarketBaseValueResult }
   'market.categories': { payload: MarketCategoriesPayload; result: MarketCategoriesResult }
+  'market.categoryItems': { payload: MarketCategoryItemsPayload; result: MarketCategoryItemsResult }
   'market.feePreview': { payload: MarketFeePreviewPayload; result: MarketFeePreviewResult }
   'market.p2pCap': { payload: MarketP2pCapPayload; result: MarketP2pCapResult }
   'market.pendingPayout': { payload: MarketPendingPayoutPayload; result: MarketPendingPayoutResult }

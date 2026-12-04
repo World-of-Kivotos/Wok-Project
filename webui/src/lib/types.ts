@@ -2153,10 +2153,11 @@ export interface MarketBaseValueResult {
 /** market.categories 入参 (MarketActions.CATEGORIES, :239) —— 不读 payload。 */
 export type MarketCategoriesPayload = EmptyPayload
 
-/** 分支节点 (分类, 无 itemId 键): 分支 label 是固定中文字面量, 恒有 children 且非空 (空分支不输出)。 */
+/** 分支节点 (分类, 无 itemId 键): 分支 label 是固定中文字面量, 骨架 children 可为空, 叶子经 market.categoryItems 懒加载。 */
 export interface CategoryBranchNode {
   id: string
   label: string
+  leafCount: number
   children: CategoryNode[]
 }
 
@@ -2170,11 +2171,28 @@ export interface CategoryLeafNode {
 export type CategoryNode = CategoryBranchNode | CategoryLeafNode
 
 /**
- * market.categories 回执 (MarketActions.CATEGORIES, :239 + MarketCategoryTree.java:95-160)。
- * 陷阱: 顶层直接是数组, 不包外层对象 —— `JSON.parse(resultJson)` 直接得到 CategoryNode[], 不要按
- * `{categories: [...]}` 解。
+ * market.categories 回执 (MarketActions.CATEGORIES + MarketCategoryTree#buildSkeleton)。
+ * 顶层直接是数组, 不包外层对象 —— `JSON.parse(resultJson)` 直接得到 CategoryNode[] 骨架。
  */
 export type MarketCategoriesResult = CategoryNode[]
+
+/** market.categoryItems 入参 (MarketActions.CATEGORY_ITEMS)。 */
+export interface MarketCategoryItemsPayload {
+  categoryId: string
+  /** 缺省 0。 */
+  page?: number
+  /** 缺省 20, 服务端钳在 1..100。 */
+  pageSize?: number
+}
+
+/** market.categoryItems 回执 (MarketActions.CATEGORY_ITEMS)。 */
+export interface MarketCategoryItemsResult {
+  categoryId: string
+  items: CategoryLeafNode[]
+  page: number
+  pageSize: number
+  total: number
+}
 
 /** market.feePreview 入参 (MarketActions.FEE_PREVIEW)。与 market.baseValue 同一索引口径 (物品注册 id)。 */
 export interface MarketFeePreviewPayload {

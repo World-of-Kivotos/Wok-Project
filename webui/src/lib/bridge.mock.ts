@@ -146,6 +146,8 @@ import type {
   MarketCancelPayload,
   MarketCancelResult,
   MarketCategoriesResult,
+  MarketCategoryItemsPayload,
+  MarketCategoryItemsResult,
   MarketFeePreviewPayload,
   MarketFeePreviewResult,
   MarketHistoryPayload,
@@ -982,18 +984,59 @@ function buildCategories(): MarketCategoriesResult {
   const roots: CategoryNode[] = []
   for (const top of CATEGORY_TREE) {
     const children: CategoryNode[] = []
+    let leafCount = categoryLeaves(top.id, null).length
     for (const sub of top.subs) {
-      const leaves = categoryLeaves(top.id, sub.id)
-      if (leaves.length > 0) {
-        children.push({ id: sub.id, label: sub.label, children: leaves })
+      const subCount = categoryLeaves(top.id, sub.id).length
+      if (subCount > 0) {
+        leafCount += subCount
+        children.push({ id: sub.id, label: sub.label, leafCount: subCount, children: [] })
       }
     }
-    children.push(...categoryLeaves(top.id, null))
-    if (children.length > 0) {
-      roots.push({ id: top.id, label: top.label, children })
+    if (leafCount > 0) {
+      roots.push({ id: top.id, label: top.label, leafCount, children })
     }
   }
   return roots
+}
+
+function mockCategoryItems(payload: MarketCategoryItemsPayload): MarketCategoryItemsResult {
+  const { categoryId } = payload
+  const topMatch = CATEGORY_TREE.find((top) => top.id === categoryId)
+  let leaves: CategoryLeafNode[] | null = null
+  if (topMatch !== undefined) {
+    leaves = MOCK_ITEMS.filter((item) => item.top === topMatch.id)
+      .sort((left, right) => compareIds(left.itemId, right.itemId))
+      .map((item) => ({
+        id: `i_${item.itemId.replace(':', '_')}`,
+        label: marketDescriptionId(item),
+        itemId: item.itemId,
+      }))
+  } else {
+    for (const top of CATEGORY_TREE) {
+      const subMatch = top.subs.find((sub) => sub.id === categoryId)
+      if (subMatch !== undefined) {
+        leaves = categoryLeaves(top.id, subMatch.id)
+        break
+      }
+    }
+  }
+  if (leaves === null) {
+    throw new WebUiCallError('market.categoryItems', SERVER_FAILURE_CODE, '未知的分类 id', {
+      errorCode: 'INVALID_REQUEST',
+      retrySameOpeningId: false,
+      params: { field: 'categoryId', value: categoryId },
+    })
+  }
+  const page = Math.max(0, Math.trunc(payload.page ?? 0))
+  const pageSize = Math.max(1, Math.min(100, Math.trunc(payload.pageSize ?? 20)))
+  const offset = page * pageSize
+  return {
+    categoryId,
+    items: leaves.slice(offset, offset + pageSize),
+    page,
+    pageSize,
+    total: leaves.length,
+  }
 }
 
 // ============================================================
@@ -6434,6 +6477,8 @@ function resolveMock(action: WebUiActionName, payload: unknown): unknown {
       return mockBaseValue(payload as MarketBaseValuePayload)
     case 'market.categories':
       return buildCategories()
+    case 'market.categoryItems':
+      return mockCategoryItems(payload as MarketCategoryItemsPayload)
     case 'admin.setBaseValue':
       return mockAdminSetBaseValue(payload as AdminSetBaseValuePayload)
     case 'admin.listItems':

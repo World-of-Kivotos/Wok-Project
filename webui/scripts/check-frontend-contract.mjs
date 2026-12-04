@@ -765,6 +765,39 @@ runCheck(
 )
 
 // ============================================================
+// 14. [webui-frontend-01] 市场浏览页必须接线 market.categoryItems 懒加载、可编辑搜索与 PAGE_SIZE=20
+// ============================================================
+
+runCheck(
+  'webui-frontend-01-market-category-items',
+  'BrowsePage.tsx 必须引用 market.categoryItems 懒加载叶子、去掉只读 onRequestEdit 且 actions.ts 已登记',
+  () => {
+    const actionsText = requireFile('lib/actions.ts')
+    assert.ok(
+      actionsText.includes("'market.categoryItems'"),
+      "lib/actions.ts 的 SERVER_ACTIONS 必须登记 'market.categoryItems'",
+    )
+    const browseText = requireFile('pages/market/BrowsePage.tsx')
+    const hits = findOccurrences(browseText, "'market.categoryItems'")
+    assert.ok(
+      hits.length >= 1,
+      "pages/market/BrowsePage.tsx 必须调用 'market.categoryItems' 懒加载分类骨架叶子",
+    )
+    assert.equal(
+      findOccurrences(browseText, 'onRequestEdit').length,
+      0,
+      'pages/market/BrowsePage.tsx 搜索框不得再传 onRequestEdit 锁死只读',
+    )
+    assert.match(
+      browseText,
+      /const\s+PAGE_SIZE\s*=\s*20\b/,
+      'pages/market/BrowsePage.tsx 的 PAGE_SIZE 应为 20',
+    )
+    return `BrowsePage.tsx 命中 'market.categoryItems' ${String(hits.length)} 次 (行 ${hits.join(', ')}), onRequestEdit 0 次, PAGE_SIZE=20`
+  },
+)
+
+// ============================================================
 // 汇总输出
 // ============================================================
 

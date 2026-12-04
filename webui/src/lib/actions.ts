@@ -97,6 +97,7 @@ export const SERVER_ACTIONS = [
   'market.buy',
   'market.cancel',
   'market.categories',
+  'market.categoryItems',
   'market.feePreview',
   'market.history',
   'market.list',

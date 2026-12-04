@@ -196,7 +196,7 @@ export function MinerPanel(): ReactElement {
             />
             <Stat label="挖掘疲劳" value={data.miningFatigueImmune ? '已免疫' : '未免疫'} />
           </div>
-          <p className="text-muted-foreground text-xs">三个开关暂不可在此调整, 这里只显示当前状态</p>
+          <p className="text-muted-foreground text-xs">开关请用矿工快捷键切换 (见按键设置)</p>
         </div>
       </Panel>
 

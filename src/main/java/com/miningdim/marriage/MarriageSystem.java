@@ -93,10 +93,13 @@ public final class MarriageSystem implements Subsystem {
         new MarriageCommands(proposals, backpackSessions).register(event.getDispatcher());
     }
 
-    /** 客户端 setup: 注册共享背包 Screen (经 DistExecutor 双箭头隔离, 范式同 AgentSystem.onClientSetup)。 */
+    /** 客户端 setup: 注册共享背包 Screen 与婚戒距离共鸣渲染监听 (经 DistExecutor 双箭头隔离)。 */
     private void onClientSetup(FMLClientSetupEvent event) {
-        event.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-                () -> () -> com.miningdim.marriage.client.MarriageBackpackClient.registerScreens()));
+        event.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> {
+            com.miningdim.marriage.client.MarriageBackpackClient.registerScreens();
+            com.miningdim.marriage.client.RingResonanceClient.register(
+                    net.minecraftforge.common.MinecraftForge.EVENT_BUS);
+        }));
     }
 
     // ============================================================
@@ -273,21 +276,24 @@ public final class MarriageSystem implements Subsystem {
     }
 
     /**
-     * 校正玩家 capability 婚姻指针: 若指针指向 Registry 中已不存在 / 不含本玩家的关系, 清为未婚 (自愈)。
-     * 离线配偶在另一方离婚后, 其指针在此被清。公开静态供测试与离线侧复用。
+     * 校正玩家 capability 婚姻指针并回收已解除关系的旧婚戒 (quest-marriage-06):
+     * 若指针指向 Registry 中已不存在 / 不含本玩家的关系，先按旧 marriageId 回收主背包与副手婚戒再清指针；
+     * 随后补扫主背包与副手中 marriageId 已不在 Registry (或不含本人) 的孤立旧婚戒换回空白订婚戒指。
      */
     public static void reconcileMarriagePointer(ServerPlayer player) {
-        IMiningPlayerData data = MiningCapabilities.get(player).orElse(null);
-        if (data == null || data.marriageId() == IMiningPlayerData.NO_MARRIAGE) {
-            return;
-        }
         ServerLevel overworld = player.getServer().overworld();
         MarriageRegistry registry = MarriageRegistry.get(overworld);
-        MarriageState state = registry.byId(data.marriageId());
-        if (state == null || !state.involves(player.getUUID())) {
-            data.setMarriageId(IMiningPlayerData.NO_MARRIAGE);
-            data.setSpouseUUID(null);
+        IMiningPlayerData data = MiningCapabilities.get(player).orElse(null);
+        if (data != null && data.marriageId() != IMiningPlayerData.NO_MARRIAGE) {
+            long oldMarriageId = data.marriageId();
+            MarriageState state = registry.byId(oldMarriageId);
+            if (state == null || !state.involves(player.getUUID())) {
+                MarriageDivorce.recycleRings(player, oldMarriageId);
+                data.setMarriageId(IMiningPlayerData.NO_MARRIAGE);
+                data.setSpouseUUID(null);
+            }
         }
+        MarriageDivorce.recycleOrphanRings(player, registry);
     }
 
     @SubscribeEvent

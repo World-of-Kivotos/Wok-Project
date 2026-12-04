@@ -322,7 +322,8 @@ public final class WineCellarGameTests {
             CompoundTag original = cellar.saveWithFullMetadata();
             original.putString("RecoveryMarker", UUID.randomUUID().toString());
             for (var bad : List.of(net.minecraft.nbt.StringTag.valueOf("unknown"),
-                    net.minecraft.nbt.IntTag.valueOf(-1), net.minecraft.nbt.IntTag.valueOf(Integer.MAX_VALUE))) {
+                    net.minecraft.nbt.IntTag.valueOf(-1),
+                    net.minecraft.nbt.IntTag.valueOf(BrewerConstants.FUEL_SLOT_CAPACITY - 7 + 1))) {
                 original.put("FuelReserve", bad);
                 var restored = net.minecraft.world.level.block.entity.BlockEntity.loadStatic(pos, cellar.getBlockState(), original);
                 helper.assertTrue(restored instanceof WineCellarBlockEntity locked && locked.isLocked()
@@ -330,10 +331,9 @@ public final class WineCellarGameTests {
             }
             cellar.load(original);
             cellar.settleNow();
-            cellar.depositFuel();
-            cellar.withdrawFuel();
             menu.clicked(0, 0, ClickType.PICKUP, player);
             helper.assertTrue(menu.getCarried().isEmpty() && !menu.stillValid(player)
+                    && !menu.clickMenuButton(player, WineCellarMenu.DEPOSIT)
                     && !menu.clickMenuButton(player, WineCellarMenu.WITHDRAW)
                     && cellar.createMenu(2, player.getInventory(), player) == null, "new and existing menus stay locked");
             player.gameMode.destroyBlock(pos);

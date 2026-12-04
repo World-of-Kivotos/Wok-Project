@@ -566,7 +566,7 @@ public final class MarketBridgeGameTests {
         try {
             EconomyServices.economyService().grant(seller, Currency.CREDIT, 100_000L);
             seller.getInventory().setItem(0, new ItemStack(Items.IRON_INGOT, 4));
-            long balanceBefore = EconomyServices.economyService().balance(seller, Currency.CREDIT);
+            long balanceBefore = EconomyServices.economyService().creditBalance(seller);
 
             JsonObject stalePayload = new JsonObject();
             stalePayload.addProperty("slot", 0);
@@ -587,7 +587,7 @@ public final class MarketBridgeGameTests {
                     "SLOT_CHANGED 拒绝后槽位物品与数量不得变化");
             helper.assertTrue(dao.listingsBySeller(seller.getUUID(), "ACTIVE").isEmpty(),
                     "SLOT_CHANGED 拒绝后不得写入挂单表");
-            helper.assertTrue(EconomyServices.economyService().balance(seller, Currency.CREDIT) == balanceBefore,
+            helper.assertTrue(EconomyServices.economyService().creditBalance(seller) == balanceBefore,
                     "SLOT_CHANGED 拒绝后不得扣费");
 
             JsonObject matchPayload = new JsonObject();

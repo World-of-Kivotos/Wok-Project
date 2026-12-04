@@ -236,4 +236,64 @@ public final class RegionSlideGameTests {
         }
         helper.succeed();
     }
+
+    /** mine-instance-09: slideRegion 与 rebuildFromStorage(FAILED) 均须将旧 RegionBox 实际尺寸传入 retireRegion。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "instance_retire_size")
+    public static void slideRegionAndFailedRebuildRecordActualBoxSizeInRetiredRegions(GameTestHelper helper) {
+        MinecraftServer server = helper.getLevel().getServer();
+        ServerLevel miningLevel = server.getLevel(MiningConstants.MINING_LEVEL);
+        if (miningLevel == null) {
+            helper.fail("矿山维度 miningdim:mining 缺失");
+            return;
+        }
+
+        MiningSavedData scratch = new MiningSavedData();
+        scratch.initGlobalSeedIfAbsent(99L);
+        scratch.initRegionFrontierIfAbsent(4_104_800);
+
+        long failedId = 990_001L;
+        long slideId = 990_002L;
+        long hardId = 990_003L;
+        scratch.putInstance(new InstanceState(failedId, 1L, Difficulty.EASY,
+                new RegionBox(4_100_000, MiningConstants.REGION_MIN_Y, 0,
+                        128, MiningConstants.REGION_HEIGHT, 128),
+                null, true, 0L, GenState.FAILED));
+        scratch.setFixedInstanceId(Difficulty.EASY, failedId);
+
+        scratch.putInstance(new InstanceState(slideId, 2L, Difficulty.MEDIUM,
+                new RegionBox(4_101_600, MiningConstants.REGION_MIN_Y, 0,
+                        128, MiningConstants.REGION_HEIGHT, 128),
+                null, true, 0L, GenState.READY));
+        scratch.setFixedInstanceId(Difficulty.MEDIUM, slideId);
+
+        scratch.putInstance(new InstanceState(hardId, 3L, Difficulty.HARD,
+                new RegionBox(4_103_200, MiningConstants.REGION_MIN_Y, 0,
+                        MiningConstants.REGION_SIZE_X, MiningConstants.REGION_HEIGHT, MiningConstants.REGION_SIZE_Z),
+                null, true, 0L, GenState.READY));
+        scratch.setFixedInstanceId(Difficulty.HARD, hardId);
+
+        RegionLayout.Snapshot prevLayout = RegionLayout.current();
+        try {
+            InstanceManager manager = new InstanceManager(server, miningLevel, scratch);
+            manager.rebuildFromStorage();
+            manager.slideRegion(slideId, 12345L);
+
+            helper.assertTrue(scratch.retiredRegions().size() == 2,
+                    "应记录 rebuildFromStorage 与 slideRegion 两条退役条目, 实得 "
+                            + scratch.retiredRegions().size());
+            MiningSavedData.RetiredRegion fromRebuild = scratch.retiredRegions().get(0);
+            MiningSavedData.RetiredRegion fromSlide = scratch.retiredRegions().get(1);
+            helper.assertTrue(fromRebuild.originX() == 4_100_000
+                            && fromRebuild.sizeX() == 128 && fromRebuild.sizeZ() == 128,
+                    "rebuildFromStorage 退役条目必须保留旧盒尺寸 128x128, 实得 "
+                            + fromRebuild.sizeX() + "x" + fromRebuild.sizeZ());
+            helper.assertTrue(fromSlide.originX() == 4_101_600
+                            && fromSlide.sizeX() == 128 && fromSlide.sizeZ() == 128,
+                    "slideRegion 退役条目必须保留旧盒尺寸 128x128, 实得 "
+                            + fromSlide.sizeX() + "x" + fromSlide.sizeZ());
+        } finally {
+            RegionLayout.set(prevLayout);
+        }
+        helper.succeed();
+    }
 }

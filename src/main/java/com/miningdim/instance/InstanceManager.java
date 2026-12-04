@@ -165,7 +165,7 @@ public final class InstanceManager implements IInstanceManager {
                     if (fixedIds.contains(inst.instanceId()) && savedData.hasRegionFrontier()) {
                         // 固定实例在 hasRegionFrontier 为真时会由 ensureFixedInstances 从游标新建不重叠的新坐标,
                         // 销毁前必须登记旧 region 待磁盘回收; 尚未初始化游标时会复用初始固定原点, 不得误入队。
-                        savedData.retireRegion(box.originX(), box.originZ());
+                        savedData.retireRegion(box.originX(), box.originZ(), box.sizeX(), box.sizeZ());
                     }
                     orphansToDestroy.add(inst.instanceId());
                 }
@@ -549,7 +549,7 @@ public final class InstanceManager implements IInstanceManager {
         RegionBox oldBox = inst.regionBox();
         // 旧 region 登记待回收: 滑动方案的代价是旧坐标那 16x16 个区块原样留在 .mca 里, 不登记就是每次重置
         // 泄漏一整块 region 的磁盘。实际清除由 RetiredRegionGc 在区块卸载后分批做, 此处只入队。
-        savedData.retireRegion(oldBox.originX(), oldBox.originZ());
+        savedData.retireRegion(oldBox.originX(), oldBox.originZ(), oldBox.sizeX(), oldBox.sizeZ());
         inst.relocate(newBox, newSeed);
         // 几何一改立刻广播失效 (分支复核 finding #11): 陷阱静态表/铺矿表/出生池/刷怪调度态四个子系统
         // 按 instanceId 缓存的都是旧几何/旧种子, 必须在 genState 变回 enterable 之前失效, 否则生成完成

@@ -640,7 +640,7 @@ public final class TarotEffectEngine {
         scheduler.scheduleOnce(caster, op.durationTicks(), p -> settleReflectAccum(p, radius));
     }
 
-    /** 窗口结束结算: 抽干账本, 对半径内仍在场的攻击者各回击累计伤害的 percent (封顶), 用 magic 源 (不触吸血/反伤递归)。 */
+    /** 窗口结束结算: 抽干账本, 对半径内仍在场的攻击者各回击累计伤害的 percent (封顶), 故意用无主 magic 源防反伤递归。 */
     private void settleReflectAccum(ServerPlayer caster, double radius) {
         java.util.Map<UUID, Double> retaliations = TarotCombatState.drainReflectAccum(caster.getUUID());
         if (retaliations.isEmpty() || !(caster.level() instanceof ServerLevel level)) {
@@ -715,10 +715,21 @@ public final class TarotEffectEngine {
         }
     }
 
+    /** 塔罗主动对敌牌伤统一来源: 归属施法者 (供精英贡献/闪耀卡包/击杀经验结算), 由 {@link TarotCombatHandlers} 豁免吸血。 */
+    static DamageSource tarotEnemyDamageSource(ServerLevel level, ServerPlayer caster) {
+        return level.damageSources().indirectMagic(caster, caster);
+    }
+
+    /** 测试钩子 (同包可见): 直接施加单条牌效 op。 */
+    void applyOpForTest(ServerLevel level, ServerPlayer caster, TarotEffectOp op) {
+        applyOp(level, caster, op);
+    }
+
     private void aoeEnemyDamage(ServerLevel level, ServerPlayer caster, TarotEffectOp op) {
         float dmg = (float) op.amount();
+        DamageSource source = tarotEnemyDamageSource(level, caster);
         for (LivingEntity enemy : enemiesInRadius(level, caster, op.radius())) {
-            enemy.hurt(level.damageSources().magic(), dmg);
+            enemy.hurt(source, dmg);
         }
     }
 
@@ -760,9 +771,10 @@ public final class TarotEffectEngine {
     }
 
     private void aoeEnemyMissingHealthDamage(ServerLevel level, ServerPlayer caster, TarotEffectOp op) {
+        DamageSource source = tarotEnemyDamageSource(level, caster);
         for (LivingEntity enemy : enemiesInRadius(level, caster, op.radius())) {
             double missing = Math.max(0.0D, enemy.getMaxHealth() - enemy.getHealth());
-            enemy.hurt(level.damageSources().magic(), (float) (op.amount() + missing * op.percent()));
+            enemy.hurt(source, (float) (op.amount() + missing * op.percent()));
         }
     }
 
@@ -775,13 +787,14 @@ public final class TarotEffectEngine {
      */
     private void aoeExecuteBelowPct(ServerLevel level, ServerPlayer caster, TarotEffectOp op) {
         List<LivingEntity> enemies = enemiesInRadius(level, caster, op.radius());
+        DamageSource source = tarotEnemyDamageSource(level, caster);
         int executed = 0;
         int killedEliteCount = 0;
         for (LivingEntity enemy : enemies) {
             float maxHp = enemy.getMaxHealth();
             if (maxHp > 0.0F && enemy.getHealth() / maxHp < op.percent()) {
                 boolean elite = isEliteForReward(enemy);
-                enemy.hurt(level.damageSources().magic(), enemy.getHealth()); // 处决: 一击至 0。
+                enemy.hurt(source, enemy.getHealth()); // 处决: 一击至 0。
                 executed++;
                 if (elite) {
                     killedEliteCount++;
@@ -792,7 +805,7 @@ public final class TarotEffectEngine {
             // 无处决目标: 全体敌各 amount 穿刺 (spec "无目标则全体 50 穿刺")。
             float dmg = (float) op.amount();
             for (LivingEntity enemy : enemies) {
-                enemy.hurt(level.damageSources().magic(), dmg);
+                enemy.hurt(source, dmg);
             }
             return;
         }
@@ -830,7 +843,7 @@ public final class TarotEffectEngine {
             return;
         }
         LivingEntity target = enemies.get(caster.getRandom().nextInt(enemies.size()));
-        target.hurt(level.damageSources().magic(), (float) op.amount());
+        target.hurt(tarotEnemyDamageSource(level, caster), (float) op.amount());
     }
 
     /**
@@ -842,10 +855,11 @@ public final class TarotEffectEngine {
         if (target == null) {
             return;
         }
+        DamageSource source = tarotEnemyDamageSource(level, caster);
         if (target.getHealth() < op.threshold()) {
-            target.hurt(level.damageSources().magic(), target.getHealth()); // 处决: 一击至 0。
+            target.hurt(source, target.getHealth()); // 处决: 一击至 0。
         } else {
-            target.hurt(level.damageSources().magic(), (float) op.amount());
+            target.hurt(source, (float) op.amount());
         }
     }
 
@@ -885,8 +899,9 @@ public final class TarotEffectEngine {
             level.addFreshEntity(lightning);
         }
         List<LivingEntity> targets = enemiesAroundPoint(level, caster, center, op.radius());
+        DamageSource source = tarotEnemyDamageSource(level, caster);
         for (LivingEntity enemy : targets) {
-            enemy.hurt(level.damageSources().lightningBolt(), (float) op.amount());
+            enemy.hurt(source, (float) op.amount());
             if (op.periodTicks() > 0) {
                 enemy.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, op.periodTicks(), 0));
             }
@@ -1058,15 +1073,16 @@ public final class TarotEffectEngine {
         tickAoeAllyHeal(caster, amount, radius);
     }
 
-    /** 单跳灼敌: 对 caster 当前半径内每个敌按 clamp 后伤害施加 (magic 源, 与一次性 aoeEnemyDamage 同口径)。 */
+    /** 单跳灼敌: 对 caster 当前半径内每个敌按 clamp 后伤害施加 (归属施法者的 indirectMagic 源, 与一次性 aoeEnemyDamage 同口径)。 */
     private void tickAoeEnemyDamage(ServerPlayer caster, double amount, double radius) {
         if (!(caster.level() instanceof ServerLevel level)) {
             return;
         }
+        DamageSource source = tarotEnemyDamageSource(level, caster);
         for (LivingEntity enemy : enemiesInRadius(level, caster, radius)) {
             float dmg = (float) clampDotPerTick(amount, enemy.getMaxHealth());
             if (dmg > 0.0F) {
-                enemy.hurt(level.damageSources().magic(), dmg);
+                enemy.hurt(source, dmg);
             }
         }
     }

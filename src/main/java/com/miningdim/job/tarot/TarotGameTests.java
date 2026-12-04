@@ -2058,4 +2058,272 @@ public final class TarotGameTests {
         });
     }
 
+    // ============================================================
+    // job-tarot-05: 7 处主动对敌牌伤统一归属施法者 (indirectMagic) 且不触发吸血
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tarotActiveEnemyDamageRecordsChampionContributionForAllSevenOps(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer caster = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        double cx = origin.getX() + 0.5D;
+        double cy = origin.getY();
+        double cz = origin.getZ() + 0.5D;
+        net.minecraft.world.phys.AABB cleanupBox = new net.minecraft.world.phys.AABB(origin).inflate(5.0D);
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.item.ItemEntity> itemBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.item.ItemEntity.class, cleanupBox);
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.ExperienceOrb> xpBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.ExperienceOrb.class, cleanupBox);
+
+        net.minecraft.world.entity.monster.Zombie champA = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie champB = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie dummy = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie execTargetA = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie execTargetB = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        for (net.minecraft.world.entity.monster.Zombie z : List.of(champA, champB, dummy, execTargetA, execTargetB)) {
+            z.setNoAi(true);
+            z.setSilent(true);
+            z.setBaby(false);
+        }
+
+        List<net.minecraft.world.damagesource.DamageSource> capturedSources = new ArrayList<>();
+        java.util.Set<java.util.UUID> trackedTargets = java.util.Set.of(
+                champA.getUUID(), champB.getUUID(), dummy.getUUID(), execTargetA.getUUID(), execTargetB.getUUID());
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingHurtEvent> probe = e -> {
+            if (trackedTargets.contains(e.getEntity().getUUID())) {
+                capturedSources.add(e.getSource());
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.HIGHEST,
+                false,
+                net.minecraftforge.event.entity.living.LivingHurtEvent.class,
+                probe);
+        try {
+            TarotCombatState.clearAll(caster.getUUID());
+            caster.setPos(cx, cy, cz);
+            caster.setYRot(0.0F);
+            caster.setXRot(0.0F);
+            caster.setYHeadRot(0.0F);
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+
+            // 1) aoeEnemyDamage -> 6 星精英计入 ContributionTracker
+            champA.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            level.addFreshEntity(champA);
+            com.miningdim.champion.integration.ChampionPromoter.applyChampion(champA, 6, java.util.Map.of());
+            com.miningdim.champion.reward.ContributionTracker.discard(champA.getUUID());
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_DAMAGE, "", 0, 0, 12.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeEnemyDamage", capturedSources, caster);
+            List<com.miningdim.champion.reward.DamageContribution> contribA =
+                    com.miningdim.champion.reward.ContributionTracker.peek(champA.getUUID(), id -> true);
+            helper.assertTrue(contribA.stream().anyMatch(c -> c.playerId().equals(caster.getUUID()) && c.effectiveDamage() > 0.0D),
+                    "6 星精英吃 aoeEnemyDamage 后 ContributionTracker 必须记有施法者贡献, 实得 " + contribA);
+            champA.discard();
+
+            // 2) aoeEnemyRandomDamage (第 7 处主动敌伤) -> 6 星精英计入 ContributionTracker
+            champB.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            level.addFreshEntity(champB);
+            com.miningdim.champion.integration.ChampionPromoter.applyChampion(champB, 6, java.util.Map.of());
+            com.miningdim.champion.reward.ContributionTracker.discard(champB.getUUID());
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_RANDOM_DAMAGE, "", 0, 0, 12.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeEnemyRandomDamage", capturedSources, caster);
+            List<com.miningdim.champion.reward.DamageContribution> contribB =
+                    com.miningdim.champion.reward.ContributionTracker.peek(champB.getUUID(), id -> true);
+            helper.assertTrue(contribB.stream().anyMatch(c -> c.playerId().equals(caster.getUUID()) && c.effectiveDamage() > 0.0D),
+                    "6 星精英吃 aoeEnemyRandomDamage 后 ContributionTracker 必须记有施法者贡献, 实得 " + contribB);
+            champB.discard();
+
+            // 3..7) 其余 5 处主动敌伤 (含 execute 与 pierce 两分支) 全部校验归属 caster 且为 INDIRECT_MAGIC
+            dummy.moveTo(cx, cy, cz + 1.8D, 0.0F, 0.0F);
+            level.addFreshEntity(dummy);
+
+            dummy.setHealth(15.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_MISSING_HEALTH_DAMAGE, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.2D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeEnemyMissingHealthDamage", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_EXECUTE_BELOW_PCT, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.1D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeExecuteBelowPct(pierce)", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.ENEMY_TARGET_DAMAGE, "", 0, 0, 2.0D, 6.0D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 1.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "targetDamage(pierce)", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.TARGET_TOWER_STRIKE, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "towerStrike", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.tickAoeEnemyDamageForTest(caster, 2.0D, 2.5D);
+            assertAttributedTarotHit(helper, "tickAoeEnemyDamage", capturedSources, caster);
+            dummy.discard();
+
+            execTargetA.moveTo(cx, cy, cz + 1.8D, 0.0F, 0.0F);
+            execTargetA.setHealth(1.0F);
+            level.addFreshEntity(execTargetA);
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_EXECUTE_BELOW_PCT, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.5D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeExecuteBelowPct(execute)", capturedSources, caster);
+            execTargetA.discard();
+
+            execTargetB.moveTo(cx, cy, cz + 1.8D, 0.0F, 0.0F);
+            execTargetB.setHealth(1.0F);
+            level.addFreshEntity(execTargetB);
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.ENEMY_TARGET_DAMAGE, "", 0, 0, 2.0D, 6.0D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 5.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "targetDamage(execute)", capturedSources, caster);
+            execTargetB.discard();
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            for (net.minecraft.world.entity.monster.Zombie z : List.of(champA, champB, dummy, execTargetA, execTargetB)) {
+                com.miningdim.champion.bloodpool.BloodPoolRegistry.remove(z.getUUID());
+                com.miningdim.champion.reward.ContributionTracker.discard(z.getUUID());
+                if (!z.isRemoved()) {
+                    z.discard();
+                }
+            }
+            itemBaseline.discardFresh();
+            xpBaseline.discardFresh();
+            TarotCombatState.clearAll(caster.getUUID());
+            MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
+    private static void assertAttributedTarotHit(GameTestHelper helper, String label,
+                                                 List<net.minecraft.world.damagesource.DamageSource> sources,
+                                                 ServerPlayer caster) {
+        helper.assertTrue(sources.size() == 1, label + " 应命中目标 1 次, 实得 " + sources.size());
+        net.minecraft.world.damagesource.DamageSource src = sources.get(0);
+        helper.assertTrue(src.getEntity() == caster && src.getDirectEntity() == caster
+                        && src.is(net.minecraft.world.damagesource.DamageTypes.INDIRECT_MAGIC),
+                label + " 伤害源必须为归属 caster 的 INDIRECT_MAGIC, 实得 type="
+                        + src.getMsgId() + ", entity=" + src.getEntity() + ", direct=" + src.getDirectEntity());
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tarotEnemyDamageKillSetsKillCreditAndDropsExperienceOrbs(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer caster = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        double cx = origin.getX() + 0.5D;
+        double cy = origin.getY();
+        double cz = origin.getZ() + 0.5D;
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(origin).inflate(4.0D);
+        net.minecraft.world.level.GameRules.BooleanValue doMobLoot =
+                level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_DOMOBLOOT);
+        boolean prevDoMobLoot = doMobLoot.get();
+        doMobLoot.set(true, level.getServer());
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.ExperienceOrb> xpBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.ExperienceOrb.class, box);
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.item.ItemEntity> itemBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.item.ItemEntity.class, box);
+        net.minecraft.world.entity.monster.Zombie zombie = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        try {
+            caster.setPos(cx, cy, cz);
+            zombie.setNoAi(true);
+            zombie.setSilent(true);
+            zombie.setBaby(false);
+            zombie.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            zombie.setHealth(2.0F);
+            level.addFreshEntity(zombie);
+
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_DAMAGE, "", 0, 0, 10.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+
+            helper.assertFalse(zombie.isAlive(), "aoeEnemyDamage 应击杀 2 血僵尸");
+            helper.assertTrue(zombie.getKillCredit() == caster,
+                    "塔罗牌伤击杀后 getKillCredit 必须指向施法者, 实得 " + zombie.getKillCredit());
+            int totalXp = xpBaseline.fresh().stream()
+                    .mapToInt(net.minecraft.world.entity.ExperienceOrb::getValue).sum();
+            helper.assertTrue(totalXp > 0, "塔罗牌伤击杀普通僵尸必须掉落经验球, 实得 totalXp=" + totalXp);
+        } finally {
+            doMobLoot.set(prevDoMobLoot, level.getServer());
+            if (!zombie.isRemoved()) {
+                zombie.discard();
+            }
+            xpBaseline.discardFresh();
+            itemBaseline.discardFresh();
+            TarotCombatState.clearAll(caster.getUUID());
+            MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tarotEnemyDamageDoesNotTriggerLifestealWindow(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer caster = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        double cx = origin.getX() + 0.5D;
+        double cy = origin.getY();
+        double cz = origin.getZ() + 0.5D;
+        net.minecraft.world.entity.monster.Zombie zombie = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        try {
+            TarotCombatState.clearAll(caster.getUUID());
+            caster.setPos(cx, cy, cz);
+            caster.setHealth(10.0F);
+            TarotCombatState.openLifesteal(caster, 200, 0.5D);
+
+            zombie.setNoAi(true);
+            zombie.setSilent(true);
+            zombie.setBaby(false);
+            zombie.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            zombie.setHealth(20.0F);
+            level.addFreshEntity(zombie);
+
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_DAMAGE, "", 0, 0, 6.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            helper.assertTrue(zombie.getHealth() < 20.0F, "前提校验: 塔罗牌伤应对僵尸生效");
+            helper.assertTrue(Math.abs(caster.getHealth() - 10.0F) < 1e-4F,
+                    "塔罗主动牌伤不得触发吸血窗回血, 实得 health=" + caster.getHealth());
+
+            // 对照: 普通玩家攻击在同一吸血窗内必须照常吸血。
+            zombie.invulnerableTime = 0;
+            zombie.hurt(level.damageSources().playerAttack(caster), 6.0F);
+            helper.assertTrue(caster.getHealth() > 10.0F,
+                    "对照校验: 吸血窗对普通 playerAttack 必须正常回血, 实得 health=" + caster.getHealth());
+        } finally {
+            if (!zombie.isRemoved()) {
+                zombie.discard();
+            }
+            TarotCombatState.clearAll(caster.getUUID());
+            MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
 }

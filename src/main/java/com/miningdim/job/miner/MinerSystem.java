@@ -90,6 +90,8 @@ public final class MinerSystem implements Subsystem {
         });
         // 网络包注册推迟到 FMLCommonSetupEvent.enqueueWork (线程安全窗口, 与 NetworkSystem 同纪律)。
         modBus.addListener((FMLCommonSetupEvent event) -> event.enqueueWork(MinerNetwork::register));
+        // 手挖自动入包/自动熔炼全局战利品修饰器 (job-core-miner-06)。
+        MinerLootModifiers.register(modBus);
         // 平板矿工页的 job.miner.state / job.miner.scan (进程级静态注册, 与本子系统单例就绪无关:
         // 派发时若单例未就绪, MinerSystem.get() 自然抛, 由 webui Gateway 兜底)。
         MinerWebUiActions.registerAll();

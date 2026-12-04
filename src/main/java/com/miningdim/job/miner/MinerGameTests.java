@@ -1299,6 +1299,160 @@ public final class MinerGameTests {
         helper.succeed();
     }
 
+    /**
+     * job-core-miner-06: L6 矿工在矿洞 region 内手挖铁矿：
+     * (a) 双开自动入包与自动熔炼 -> 背包 +1 铁锭且破坏点零 ItemEntity 落地；
+     * (b) 关闭开关 -> 粗铁照常落地且背包不增。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void minerConvenienceGlmCollectsAndSmeltsHandMinedIronInRegion(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        helper.assertTrue(miningLevel != null, "前提校验: 矿山维度必须已加载");
+        BlockPos pos = new BlockPos(12, 64, 12);
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(pos).inflate(4.0);
+
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                900_406L, 1L, Difficulty.MEDIUM, new RegionBox(-64, 0, -64, 128, 128, 128),
+                null, true, 0L, com.miningdim.core.GenState.READY);
+        fakeInst.setActive(true);
+        com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.item.ItemEntity> drops =
+                com.miningdim.testutil.EntityBaseline.capture(
+                        miningLevel, net.minecraft.world.entity.item.ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            player.teleportTo(miningLevel, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0.0f, 0.0f);
+            player.getInventory().clearContent();
+            JobProgress progress = com.miningdim.entry.MiningCapabilities.get(player).orElseThrow()
+                    .jobProgress(JobId.MINER);
+            for (long day = 1L; progress.level() < 6; day++) {
+                progress.grantXp(2_000L, day);
+            }
+            helper.assertTrue(MinerSystem.get().minerLevel(player) >= 6, "矿工等级应达到 >= L6");
+
+            MinerChargeState state = MinerSystem.get().stateOf(player);
+            if (!state.toggled(MinerSkill.AUTO_COLLECT)) {
+                state.flipToggle(MinerSkill.AUTO_COLLECT);
+            }
+            if (!state.toggled(MinerSkill.AUTO_SMELT)) {
+                state.flipToggle(MinerSkill.AUTO_SMELT);
+            }
+            ItemStack pick = new ItemStack(Items.IRON_PICKAXE);
+            Block.dropResources(Blocks.IRON_ORE.defaultBlockState(), miningLevel, pos, null, player, pick);
+
+            int ingots = countItemInInv(player, Items.IRON_INGOT);
+            int rawIron = countItemInInv(player, Items.RAW_IRON);
+            helper.assertTrue(ingots == 1 && rawIron == 0,
+                    "L6 双开手挖 1 块铁矿应自动熔炼并入包 1 个铁锭, 实得 ingots=" + ingots + ", raw=" + rawIron);
+            helper.assertTrue(drops.fresh().isEmpty(),
+                    "开启自动入包后破坏点不得掉落 ItemEntity, 实得 " + drops.fresh().size());
+
+            // 仅开自动熔炼、关闭自动入包: 1:1 掉 1 个铁锭在地上，不入包。
+            state.flipToggle(MinerSkill.AUTO_COLLECT);
+            Block.dropResources(Blocks.IRON_ORE.defaultBlockState(), miningLevel, pos, null, player, pick);
+            helper.assertTrue(countItemInInv(player, Items.IRON_INGOT) == 1,
+                    "关闭自动入包后背包铁锭数不得增加");
+            int groundIngots = drops.fresh(e -> e.getItem().is(Items.IRON_INGOT))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(groundIngots == 1,
+                    "仅开自动熔炼时破坏点应掉落 1 个铁锭, 实得 " + groundIngots);
+            drops.discardFresh();
+
+            // 双关: 粗铁照常落地，背包不变。
+            state.flipToggle(MinerSkill.AUTO_SMELT);
+            Block.dropResources(Blocks.IRON_ORE.defaultBlockState(), miningLevel, pos, null, player, pick);
+            helper.assertTrue(countItemInInv(player, Items.IRON_INGOT) == 1
+                            && countItemInInv(player, Items.RAW_IRON) == 0,
+                    "双关后背包不得新增铁锭或粗铁");
+            int groundRaw = drops.fresh(e -> e.getItem().is(Items.RAW_IRON))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(groundRaw == 1,
+                    "双关后破坏点应掉落 1 个粗铁, 实得 " + groundRaw);
+        } finally {
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            drops.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * job-core-miner-06: 连锁回放 (inChainBreak() == true) 期间 GLM 必须透传，
+     * 否则连带块掉落会被提前清空，导致 MinerFortune 失效且 replayEconomyOreCount 归零。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void minerConvenienceGlmPassesThroughDuringChainBreak(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        helper.assertTrue(miningLevel != null, "前提校验: 矿山维度必须已加载");
+        BlockPos origin = new BlockPos(20, 64, 20);
+        BlockPos neighbor = origin.east();
+        net.minecraft.world.level.block.state.BlockState prevOrigin = miningLevel.getBlockState(origin);
+        net.minecraft.world.level.block.state.BlockState prevNeighbor = miningLevel.getBlockState(neighbor);
+
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                900_407L, 1L, Difficulty.MEDIUM, new RegionBox(-64, 0, -64, 128, 128, 128),
+                null, true, 0L, com.miningdim.core.GenState.READY);
+        fakeInst.setActive(true);
+        com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            player.teleportTo(miningLevel, origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5, 0.0f, 0.0f);
+            player.getInventory().clearContent();
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_PICKAXE));
+            JobProgress progress = com.miningdim.entry.MiningCapabilities.get(player).orElseThrow()
+                    .jobProgress(JobId.MINER);
+            for (long day = 1L; progress.level() < 6; day++) {
+                progress.grantXp(2_000L, day);
+            }
+            MinerChargeState state = MinerSystem.get().stateOf(player);
+            if (!state.toggled(MinerSkill.AUTO_COLLECT)) {
+                state.flipToggle(MinerSkill.AUTO_COLLECT);
+            }
+            if (!state.toggled(MinerSkill.AUTO_SMELT)) {
+                state.flipToggle(MinerSkill.AUTO_SMELT);
+            }
+            miningLevel.setBlock(origin, Blocks.IRON_ORE.defaultBlockState(), Block.UPDATE_ALL);
+            miningLevel.setBlock(neighbor, Blocks.IRON_ORE.defaultBlockState(), Block.UPDATE_ALL);
+
+            List<ItemStack> callbackDrops = new ArrayList<>();
+            int broken = MinerSystem.get().chainEngine().chainBreak(
+                    player, origin, miningLevel, 4, (p, b, d) -> {
+                        for (ItemStack s : d) {
+                            callbackDrops.add(s.copy());
+                        }
+                    });
+            helper.assertTrue(broken == 1, "应连锁破坏 1 块相邻铁矿, 实得 " + broken);
+            int rawInCallback = callbackDrops.stream()
+                    .filter(s -> s.is(Items.RAW_IRON)).mapToInt(ItemStack::getCount).sum();
+            helper.assertTrue(rawInCallback == 1,
+                    "inChainBreak() 期间 GLM 必须透传原始粗铁给连锁回调 (否则时运与经济计数归零), 实得 " + callbackDrops);
+            helper.assertTrue(countItemInInv(player, Items.IRON_INGOT) == 0
+                            && countItemInInv(player, Items.RAW_IRON) == 0,
+                    "inChainBreak() 期间 GLM 不得提前入包");
+        } finally {
+            miningLevel.setBlock(origin, prevOrigin, Block.UPDATE_ALL);
+            miningLevel.setBlock(neighbor, prevNeighbor, Block.UPDATE_ALL);
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static int countItemInInv(ServerPlayer player, net.minecraft.world.item.Item item) {
+        int total = 0;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack s = player.getInventory().getItem(i);
+            if (s.is(item)) {
+                total += s.getCount();
+            }
+        }
+        return total;
+    }
+
     private static com.miningdim.core.IInstanceManager singleRegionManager(com.miningdim.core.InstanceState inst) {
         return new com.miningdim.core.IInstanceManager() {
             @Override public com.miningdim.core.InstanceState regionAt(int x, int z) {

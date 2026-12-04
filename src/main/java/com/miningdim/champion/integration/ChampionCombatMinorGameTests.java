@@ -2,6 +2,8 @@ package com.miningdim.champion.integration;
 
 import com.miningdim.champion.AffixDef;
 import com.miningdim.champion.AffixQuality;
+import com.miningdim.champion.ChampionCounterUnitWindow;
+import com.miningdim.champion.ChampionTargetLocks;
 import com.miningdim.champion.StarRank;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.testutil.MockGameTestPlayers;
@@ -15,19 +17,25 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.monster.Spider;
 import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -249,6 +257,117 @@ public final class ChampionCombatMinorGameTests {
             champion.discard();
         }
         helper.succeed();
+    }
+
+    /** champion-active-skills-10: 反击单元开窗授 GLOWING、关窗与死亡撤除；自我修复起读条与回血跳对 16 格内发 actionbar。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void counterUnitGlowingAndSelfRepairActionbarFollowSpec(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos anchor = helper.absolutePos(new BlockPos(1, 2, 1));
+        ServerPlayer near = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer far = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        Zombie counterMob = Objects.requireNonNull(EntityType.ZOMBIE.create(level));
+        Zombie repairMob = Objects.requireNonNull(EntityType.ZOMBIE.create(level));
+        try {
+            double ax = anchor.getX() + 0.5D;
+            double ay = anchor.getY();
+            double az = anchor.getZ() + 0.5D;
+            near.teleportTo(level, ax + 4.0D, ay, az, 0.0F, 0.0F);
+            far.teleportTo(level, ax + 22.0D, ay, az, 0.0F, 0.0F);
+
+            // 1. 反击单元: 开窗加 GLOWING -> 到期关窗撤 GLOWING -> 再开窗死亡撤 GLOWING。
+            counterMob.moveTo(ax, ay, az, 0.0F, 0.0F);
+            level.addFreshEntity(counterMob);
+            Map<AffixDef, AffixQuality> counterAffixes = new EnumMap<>(AffixDef.class);
+            counterAffixes.put(AffixDef.COUNTER_UNIT, AffixQuality.COMMON);
+            ChampionPromoter.applyChampion(counterMob, 5, counterAffixes);
+            counterMob.setTarget(near);
+
+            ChampionCounterUnitHandler counter = new ChampionCounterUnitHandler();
+            long t0 = level.getGameTime();
+            helper.assertFalse(near.hasEffect(MobEffects.GLOWING), "前提: 开窗前目标不应带 GLOWING");
+            counter.applyCounterTick(level, counterMob, t0);
+            helper.assertTrue(near.hasEffect(MobEffects.GLOWING), "反击单元开窗后必须给锁定目标加 GLOWING");
+
+            long expiredTick = t0 + ChampionCounterUnitWindow.WINDOW_TICKS + 1L;
+            counter.applyCounterTick(level, counterMob, expiredTick);
+            helper.assertFalse(near.hasEffect(MobEffects.GLOWING), "反击单元窗口到期关闭后必须移除 GLOWING");
+
+            long nextCycleTick = t0 + 400L;
+            counter.applyCounterTick(level, counterMob, nextCycleTick);
+            helper.assertTrue(near.hasEffect(MobEffects.GLOWING), "下一周期再次开窗应重新授 GLOWING");
+            counter.onCounterChampionDeath(new LivingDeathEvent(counterMob, level.damageSources().generic()));
+            helper.assertFalse(near.hasEffect(MobEffects.GLOWING), "反击单元冠军死亡时必须移除 GLOWING");
+
+            // 2. 自我修复: 起读条与每跳回血对 16 格内玩家发 actionbar, 16 格外不发。
+            repairMob.moveTo(ax, ay, az, 0.0F, 0.0F);
+            level.addFreshEntity(repairMob);
+            Map<AffixDef, AffixQuality> repairAffixes = new EnumMap<>(AffixDef.class);
+            repairAffixes.put(AffixDef.SELF_REPAIR, AffixQuality.LEGENDARY);
+            ChampionPromoter.applyChampion(repairMob, 5, repairAffixes);
+            repairMob.setHealth(repairMob.getMaxHealth() * 0.3F);
+
+            EmbeddedChannel nearCh = (EmbeddedChannel) near.connection.connection.channel();
+            EmbeddedChannel farCh = (EmbeddedChannel) far.connection.connection.channel();
+            clearOutbound(nearCh);
+            clearOutbound(farCh);
+
+            ChampionSelfRepairHandler repair = new ChampionSelfRepairHandler();
+            repair.tickChampionForTest(repairMob, t0);
+            List<String> startNear = drainActionbarKeys(nearCh);
+            List<String> startFar = drainActionbarKeys(farCh);
+            helper.assertTrue(startNear.contains("message.miningdim.champion.self_repair.channeling"),
+                    "自我修复起读条应对 16 格内玩家发 actionbar, 实得=" + startNear);
+            helper.assertFalse(startFar.contains("message.miningdim.champion.self_repair.channeling"),
+                    "自我修复起读条不应对 16 格外玩家发 actionbar, 实得=" + startFar);
+
+            clearOutbound(nearCh);
+            clearOutbound(farCh);
+            for (long dt = 1L; dt <= 20L; dt++) {
+                repair.tickChampionForTest(repairMob, t0 + dt);
+            }
+            List<String> healNear = drainActionbarKeys(nearCh);
+            List<String> healFar = drainActionbarKeys(farCh);
+            helper.assertTrue(healNear.contains("message.miningdim.champion.self_repair.channeling"),
+                    "自我修复回血跳应对 16 格内玩家续发 actionbar, 实得=" + healNear);
+            helper.assertFalse(healFar.contains("message.miningdim.champion.self_repair.channeling"),
+                    "自我修复回血跳不应对 16 格外玩家发 actionbar, 实得=" + healFar);
+        } finally {
+            ChampionTargetLocks.release(near.getUUID(), counterMob.getUUID());
+            MockGameTestPlayers.logout(near);
+            MockGameTestPlayers.logout(far);
+            counterMob.discard();
+            repairMob.discard();
+        }
+        helper.succeed();
+    }
+
+    private static void clearOutbound(EmbeddedChannel channel) {
+        while (channel.readOutbound() != null) {
+            // 清空既有出站封包。
+        }
+    }
+
+    private static List<String> drainActionbarKeys(EmbeddedChannel channel) {
+        List<String> keys = new ArrayList<>();
+        Object outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            if (outbound instanceof ClientboundSetActionBarTextPacket pkt) {
+                collectTranslatableKeys(pkt.getText(), keys);
+            } else if (outbound instanceof ClientboundSystemChatPacket pkt && pkt.overlay()) {
+                collectTranslatableKeys(pkt.content(), keys);
+            }
+        }
+        return keys;
+    }
+
+    private static void collectTranslatableKeys(Component component, List<String> out) {
+        if (component.getContents() instanceof TranslatableContents tc) {
+            out.add(tc.getKey());
+        }
+        for (Component sibling : component.getSiblings()) {
+            collectTranslatableKeys(sibling, out);
+        }
     }
 
     private static ServerPlayer makeMockSpectatorPlayer(ServerLevel level) {

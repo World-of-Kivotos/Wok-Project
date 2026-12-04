@@ -1846,6 +1846,7 @@
   "message.miningdim.champion.world_boss.dimension.the_nether": "the Nether",
   "message.miningdim.champion.world_boss.dimension.the_end": "the End",
   "message.miningdim.champion.world_boss.dimension.mining": "the Mining Dimension",
+  "message.miningdim.champion.self_repair.channeling": "Repairing, melee attack to interrupt!",
   "achievement.miningdim.profession.ore_soup_in_mine.title": "Hot Soup Underground",
   "achievement.miningdim.profession.ore_soup_in_mine.desc": "Drink any ore-fish soup inside the mining dimension",
   "achievement.miningdim.profession.level_2.title": "On the Job",

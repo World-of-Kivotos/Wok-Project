@@ -22,6 +22,8 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraftforge.event.TickEvent;
@@ -117,7 +119,7 @@ public final class ChampionCounterUnitHandler {
     }
 
     /** 对一只实体 (若是装配反击单元的本工程冠军) 维护锁定周期 + 反击窗相位。 */
-    private void applyCounterTick(ServerLevel level, LivingEntity entity, long nowTick) {
+    void applyCounterTick(ServerLevel level, LivingEntity entity, long nowTick) {
         MiningChampionData champ = MiningChampions.get(entity).orElse(null);
         if (champ == null || !champ.isChampion()) {
             return; // 非本工程冠军。
@@ -162,7 +164,9 @@ public final class ChampionCounterUnitHandler {
         state.lastLockTick = nowTick;
         state.privateCap = new ChampionCounterUnitWindow(target.getMaxHealth());
 
-        // 表现 (spec 9A.5 反击单元: 警告 title/音 + 高亮): 仓库无 title 发送先例, 退 actionbar 中文警告 (纯原版可见)。
+        // 表现 (spec 9A.5 反击单元: Glowing 高亮目标 + 警告 + 音): 窗口关闭或冠军死亡时显式撤除。
+        target.addEffect(new MobEffectInstance(
+                MobEffects.GLOWING, (int) ChampionCounterUnitWindow.WINDOW_TICKS, 0, false, false));
         target.displayClientMessage(Component.literal("反击单元锁定!"), true);
         // 变调低音经验球音 (pitch 0.5): 低沉预警, 区别于拾取正反馈的高音。
         level.playSound(null, target.getX(), target.getY(), target.getZ(),
@@ -179,6 +183,7 @@ public final class ChampionCounterUnitHandler {
         UUID lockedPlayer = state.lockedPlayerId;
         if (lockedPlayer != null) {
             ChampionTargetLocks.release(lockedPlayer, entity.getUUID());
+            clearTargetGlowing(entity, lockedPlayer);
         }
         // 窗口关闭 = 技能结束 (低频): 不经诊断门控, 真服对账必打。
         LOGGER.info("skill-counter window close champion={} target={} reason={}",
@@ -261,9 +266,20 @@ public final class ChampionCounterUnitHandler {
         CounterState state = stateByChampion.remove(event.getEntity().getUUID());
         if (state != null && state.lockedPlayerId != null) {
             ChampionTargetLocks.release(state.lockedPlayerId, event.getEntity().getUUID());
+            clearTargetGlowing(event.getEntity(), state.lockedPlayerId);
             // 冠军死亡关窗 = 技能结束 (低频): 真服对账必打。
             LOGGER.info("skill-counter window close champion={} target={} reason=death",
                     event.getEntity().getUUID(), state.lockedPlayerId);
+        }
+    }
+
+    /** 窗口结束或冠军死亡时撤除被锁在线目标的 Glowing 高亮。 */
+    private static void clearTargetGlowing(LivingEntity entity, UUID lockedPlayerId) {
+        if (entity.level() instanceof ServerLevel level) {
+            ServerPlayer locked = level.getServer().getPlayerList().getPlayer(lockedPlayerId);
+            if (locked != null) {
+                locked.removeEffect(MobEffects.GLOWING);
+            }
         }
     }
 

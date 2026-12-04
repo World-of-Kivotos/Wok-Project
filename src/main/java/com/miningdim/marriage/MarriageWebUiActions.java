@@ -275,9 +275,10 @@ public final class MarriageWebUiActions {
             throw WebUiPayloads.illegalValue("targetName", targetName, "不能向自己求婚");
         }
 
-        proposals().propose(sender.getUUID(), target.getUUID());
-        target.sendSystemMessage(Component.translatable("message.miningdim.marriage.propose.received",
-                sender.getGameProfile().getName()));
+        if (proposals().propose(sender.getUUID(), target.getUUID())) {
+            target.sendSystemMessage(Component.translatable("message.miningdim.marriage.propose.received",
+                    sender.getGameProfile().getName()));
+        }
 
         JsonObject result = new JsonObject();
         result.addProperty("proposalId", sender.getUUID().toString());

@@ -4,6 +4,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.miningdim.core.MiningConstants;
+import com.miningdim.entry.MiningCapabilities;
+import com.miningdim.job.JobId;
+import com.miningdim.job.JobProgress;
+import com.miningdim.job.engineer.effect.NanoReactorHandler;
 import com.miningdim.testutil.MockGameTestPlayers;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.gametest.framework.GameTest;
@@ -15,8 +19,10 @@ import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -140,6 +146,54 @@ public final class EngineerMinorGameTests {
                         return args.length >= 2 && Integer.valueOf(3).equals(args[1]);
                     });
             helper.assertTrue(sawChargeCount, "SHIELD tooltip 应携带当前剩余充能数 3");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** job-engineer-10: 纳米图腾放行 /kill 与虚空 (bypasses_invulnerability) 不取消事件、不写 CD、不扣耐久；常规致死照常复活。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nanoTotemIgnoresBypassInvulnerabilityAndRevivesNormalDeath(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            ItemStack chest = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            NanoNbt.writeEffects(chest, EnumSet.of(NanoEffect.TOTEM));
+            player.setItemSlot(EquipmentSlot.CHEST, chest);
+
+            JobProgress engineer = MiningCapabilities.get(player)
+                    .orElseThrow(() -> new IllegalStateException("mock 玩家缺少能力"))
+                    .jobProgress(JobId.ENGINEER);
+            engineer.setNanoReactorCdEndTick(0L);
+            long beforeCd = engineer.nanoReactorCdEndTick();
+
+            NanoReactorHandler handler = new NanoReactorHandler();
+            LivingDeathEvent killEvent = new LivingDeathEvent(player, level.damageSources().genericKill());
+            handler.onLivingDeath(killEvent);
+            helper.assertFalse(killEvent.isCanceled(), "/kill (genericKill) 不得被纳米图腾拦截");
+            helper.assertTrue(engineer.nanoReactorCdEndTick() == beforeCd,
+                    "/kill 不得消耗纳米图腾 CD, 实得=" + engineer.nanoReactorCdEndTick());
+            helper.assertTrue(chest.getDamageValue() == 0,
+                    "/kill 不得扣除图腾护甲耐久, damage=" + chest.getDamageValue());
+
+            LivingDeathEvent voidEvent = new LivingDeathEvent(player, level.damageSources().fellOutOfWorld());
+            handler.onLivingDeath(voidEvent);
+            helper.assertFalse(voidEvent.isCanceled(), "虚空伤害 (fellOutOfWorld) 不得被纳米图腾拦截");
+            helper.assertTrue(engineer.nanoReactorCdEndTick() == beforeCd,
+                    "虚空伤害不得消耗纳米图腾 CD, 实得=" + engineer.nanoReactorCdEndTick());
+            helper.assertTrue(chest.getDamageValue() == 0,
+                    "虚空伤害不得扣除图腾护甲耐久, damage=" + chest.getDamageValue());
+
+            // 对照: 常规致死伤害在 CD 就绪时应正常取消并进入 CD。
+            long now = level.getServer().overworld().getGameTime();
+            LivingDeathEvent normalEvent = new LivingDeathEvent(player, level.damageSources().generic());
+            handler.onLivingDeath(normalEvent);
+            helper.assertTrue(normalEvent.isCanceled(), "常规致死伤害应被纳米图腾正常拦截复活");
+            helper.assertTrue(engineer.nanoReactorCdEndTick() > now,
+                    "常规复活后应写入共享 CD, 实得=" + engineer.nanoReactorCdEndTick());
+            helper.assertTrue(chest.getDamageValue() > 0,
+                    "常规复活后应扣除图腾护甲耐久, damage=" + chest.getDamageValue());
         } finally {
             MockGameTestPlayers.logout(player);
         }

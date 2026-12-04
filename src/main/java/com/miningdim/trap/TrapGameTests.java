@@ -1,5 +1,6 @@
 package com.miningdim.trap;
 
+import com.miningdim.core.Difficulty;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.job.miner.ChainMiningEngine;
@@ -38,6 +39,7 @@ import net.minecraft.world.level.block.piston.PistonHeadBlock;
 import net.minecraft.world.level.block.piston.PistonStructureResolver;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.PistonType;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.level.PistonEvent;
@@ -46,7 +48,9 @@ import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -801,6 +805,133 @@ public final class TrapGameTests {
             level.setBlock(ceilingPos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(gapPos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(trapPos, Blocks.AIR.defaultBlockState(), 3);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // mine-worldgen-09: TrapDisguiseConverter#convertChunk 幂等性与上下文覆盖
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "trap_disguise_converter")
+    public static void trapDisguiseConverterReplacesAllKindsIdempotently(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        StaticTrapKind[] kinds = StaticTrapKind.values();
+        Map<StaticTrapKind, BlockPos> positions = new EnumMap<>(StaticTrapKind.class);
+        Map<StaticTrapKind, BlockState> firstPassSkins = new EnumMap<>(StaticTrapKind.class);
+        for (int i = 0; i < kinds.length; i++) {
+            positions.put(kinds[i], helper.absolutePos(new BlockPos(0, 1 + i * 2, 0)));
+        }
+        BlockPos controlStone = helper.absolutePos(new BlockPos(0, 1 + kinds.length * 2, 0));
+        LevelChunk chunk = level.getChunkAt(controlStone);
+        TrapDisguiseConverter converter = new TrapDisguiseConverter();
+
+        try {
+            for (StaticTrapKind kind : kinds) {
+                BlockPos pos = positions.get(kind);
+                reg.remove(pos);
+                level.setBlock(pos, ModBlocks.TRAP_ORE.get().defaultBlockState()
+                        .setValue(TrapOreBlock.KIND, kind), 3);
+            }
+            reg.remove(controlStone);
+            level.setBlock(controlStone, Blocks.STONE.defaultBlockState(), 3);
+
+            chunk.setUnsaved(false);
+            converter.convertChunk(level, chunk, Difficulty.HARD);
+
+            helper.assertTrue(chunk.isUnsaved(),
+                    "首次转换存在 trap_ore 时必须调用 chunk.setUnsaved(true) 以便伪装落盘");
+            for (StaticTrapKind kind : kinds) {
+                BlockPos pos = positions.get(kind);
+                BlockState disguised = level.getBlockState(pos);
+                helper.assertFalse(disguised.is(ModBlocks.TRAP_ORE.get()),
+                        "KIND=" + kind + " 转换后不得残留 trap_ore");
+                helper.assertTrue(TrapDisguise.isDisguiseOre(disguised),
+                        "KIND=" + kind + " 转换后必须为合法伪装矿石, 实得 " + disguised);
+                helper.assertTrue(reg.get(pos) == kind,
+                        "KIND=" + kind + " 必须在 TrapRegistry 登记一致种类, 实得 " + reg.get(pos));
+                firstPassSkins.put(kind, disguised);
+            }
+            helper.assertTrue(level.getBlockState(controlStone).is(Blocks.STONE)
+                            && reg.get(controlStone) == null,
+                    "对照普通石头不得被 convertChunk 改写或误登记");
+
+            // 二次调用必须完全幂等: 方块态不重随机、注册表不变、不重复标脏。
+            chunk.setUnsaved(false);
+            converter.convertChunk(level, chunk, Difficulty.HARD);
+            helper.assertFalse(chunk.isUnsaved(),
+                    "已转换区块二次调用 convertChunk 不得重复标脏");
+            for (StaticTrapKind kind : kinds) {
+                BlockPos pos = positions.get(kind);
+                helper.assertTrue(level.getBlockState(pos).equals(firstPassSkins.get(kind)),
+                        "二次 convertChunk 不得改写 KIND=" + kind + " 的既有伪装皮肤");
+                helper.assertTrue(reg.get(pos) == kind,
+                        "二次 convertChunk 不得改动 KIND=" + kind + " 的注册表条目");
+            }
+        } finally {
+            for (BlockPos pos : positions.values()) {
+                reg.remove(pos);
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
+            }
+            reg.remove(controlStone);
+            level.setBlock(controlStone, Blocks.AIR.defaultBlockState(), 3);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "trap_disguise_converter")
+    public static void trapDisguiseConverterHonorsVerticalNeighborDeepslateContext(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        BlockPos stoneBase = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos stoneTrap = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos stoneAbove = helper.absolutePos(new BlockPos(0, 3, 0));
+        BlockPos deepslateBase = helper.absolutePos(new BlockPos(0, 5, 0));
+        BlockPos deepslateTrap = helper.absolutePos(new BlockPos(0, 6, 0));
+        BlockPos deepslateAbove = helper.absolutePos(new BlockPos(0, 7, 0));
+        LevelChunk chunk = level.getChunkAt(stoneTrap);
+        TrapDisguiseConverter converter = new TrapDisguiseConverter();
+
+        try {
+            level.setBlock(stoneBase, Blocks.STONE.defaultBlockState(), 3);
+            level.setBlock(stoneTrap, ModBlocks.TRAP_ORE.get().defaultBlockState()
+                    .setValue(TrapOreBlock.KIND, StaticTrapKind.TNT_VEIN), 3);
+            level.setBlock(stoneAbove, Blocks.AIR.defaultBlockState(), 3);
+
+            level.setBlock(deepslateBase, Blocks.DEEPSLATE.defaultBlockState(), 3);
+            level.setBlock(deepslateTrap, ModBlocks.TRAP_ORE.get().defaultBlockState()
+                    .setValue(TrapOreBlock.KIND, StaticTrapKind.LAVA_POCKET), 3);
+            level.setBlock(deepslateAbove, Blocks.AIR.defaultBlockState(), 3);
+
+            converter.convertChunk(level, chunk, Difficulty.MEDIUM);
+            BlockState stoneSkin = level.getBlockState(stoneTrap);
+            BlockState deepslateSkin = level.getBlockState(deepslateTrap);
+
+            helper.assertTrue(TrapDisguise.isDisguiseOre(stoneSkin)
+                            && TrapDisguise.isStoneFamily(stoneSkin)
+                            && !TrapDisguise.isDeepslateFamily(stoneSkin),
+                    "MEDIUM 难度下石头邻格 trap_ore 应转为石头变体伪装矿, 实得 " + stoneSkin);
+            helper.assertTrue(TrapDisguise.isDisguiseOre(deepslateSkin)
+                            && TrapDisguise.isDeepslateFamily(deepslateSkin),
+                    "MEDIUM 难度下深板岩邻格 trap_ore 应转为深板岩变体伪装矿, 实得 " + deepslateSkin);
+            helper.assertTrue(reg.get(stoneTrap) == StaticTrapKind.TNT_VEIN
+                            && reg.get(deepslateTrap) == StaticTrapKind.LAVA_POCKET,
+                    "两种上下文陷阱均须按原 KIND 登记进 TrapRegistry");
+
+            converter.convertChunk(level, chunk, Difficulty.MEDIUM);
+            helper.assertTrue(level.getBlockState(stoneTrap).equals(stoneSkin)
+                            && level.getBlockState(deepslateTrap).equals(deepslateSkin),
+                    "二次调用 convertChunk 不得改变已选定的石头/深板岩伪装皮肤");
+        } finally {
+            reg.remove(stoneTrap);
+            reg.remove(deepslateTrap);
+            level.setBlock(deepslateAbove, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(deepslateTrap, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(deepslateBase, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(stoneAbove, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(stoneTrap, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(stoneBase, Blocks.AIR.defaultBlockState(), 3);
         }
         helper.succeed();
     }

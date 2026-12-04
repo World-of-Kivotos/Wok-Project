@@ -258,7 +258,7 @@
 3. [x] 共享背包(公共 menu + 服务端权威 Container + 主线程串行 + 黑名单谓词 + 掉线结算 + 全量取放审计日志)。`MarriageBackpackMenu` 经独立 logger `miningdim/marriage-audit` 以单次 `clicked`/`quickMoveStack` 瞬时快照差分全量记录 `DEPOSIT`/`WITHDRAW`（因规格未定义大宗阈值，全量记录不设阈值）；`DepositAccountingSlot` 在非菜单重入路径兜底单槽差分。
 4. [x] 传送(右键起蓄力 + 双方不动校验 + 伴侣提示 + 受伤/移动/潜行打断 + CD)。跨维度按"直接拒绝"落地, **不是**原计划的过 reentry gate(见第五章)。
 5. [x] 离婚(移除 Registry + 再婚冷却 + 清算流水 + escrow + 审计)。
-6. [ ] 婚戒距离共鸣(客户端粒子/微光)——**未实现**, `marriage/client` 目前只有共享背包的 Screen/Client 两个类。
+6. [x] 婚戒距离共鸣(纯客户端粒子与微光): `marriage/client/RingResonanceClient` 在 `ClientTickEvent` 读取手持结婚戒指的 `SpouseUUID` 并按已加载伴侣距离 (上限 48 格) 分档生成 `HEART` 粒子，同时更新纯数据 `RingResonanceState`；`RingItem#isFoil` 仅读该静态标记显示附魔微光（零客户端类引用），经 `MarriageSystem#onClientSetup` 的 `DistExecutor` 双箭头隔离注册。
 7. [ ] (按勾选)候选功能逐项 —— 第十一章尚未勾选, 未展开。
 8. [x] `/marriage` 命令树(见二之二), 是买戒指/求婚/接受/拒绝/撤回/典礼/离婚三段的主入口。
 9. [x] WebUI 婚姻面板(`MarriageWebUiActions` 的 7 条 `marriage.*` action + `MarriagePage.tsx`), 与命令**共用同一份**瞬态表(实例同一性, 见二之二)。

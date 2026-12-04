@@ -13,15 +13,23 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.piston.PistonStructureResolver;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.level.ExplosionEvent;
+import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import javax.annotation.Nullable;
+import java.util.Iterator;
+import java.util.List;
 
 /**
  * 静态陷阱触发器 (协议级伪装版)。用户裁决后世界里已无可被识破的 trap_ore —— 陷阱身份改由 {@link TrapRegistry}
@@ -59,6 +67,105 @@ public final class StaticTrapTrigger {
             // 命中并触发: 取消原破坏, 让矿工/经济的默认优先级 handler 不再处理该块 (不计数/不发经验/不连锁)。
             event.setCanceled(true);
         }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onExplosionDetonate(ExplosionEvent.Detonate event) {
+        if (!(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        if (!level.dimension().equals(MiningConstants.MINING_LEVEL)) {
+            return;
+        }
+        handleExplosionDetonate(level, event.getExplosion(), event.getAffectedBlocks());
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onPistonPre(PistonEvent.Pre event) {
+        if (!(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        if (!level.dimension().equals(MiningConstants.MINING_LEVEL)) {
+            return;
+        }
+        if (shouldCancelPistonMove(level, event.getPos(), event.getPistonMoveType(), event.getStructureHelper())) {
+            event.setCanceled(true);
+        }
+    }
+
+    /**
+     * 爆炸绕过防线内核 (mine-worldgen-06, 包级可见供 GameTest 直调)。
+     *
+     * <p>Forge 47.3.0 中 {@code Explosion#explode()} 即使在 {@code BlockInteraction.KEEP} ({@code NONE} 或
+     * {@code mobGriefing=false}) 下仍会填充 {@code toBlow} 并派发 {@link ExplosionEvent.Detonate}，必须先判
+     * {@link Explosion#interactsWithBlocks()}，否则无损爆炸会误删陷阱。命中的真伪装矿采用无掉落清除
+     * ({@code destroyBlock(pos, false)})，避免连锁引爆卡顿与延迟队列残留；幽灵条目仅清注册表并打 WARN。
+     */
+    static void handleExplosionDetonate(ServerLevel level, Explosion explosion, List<BlockPos> affectedBlocks) {
+        if (!explosion.interactsWithBlocks() || affectedBlocks.isEmpty()) {
+            return;
+        }
+        TrapRegistry registry = TrapRegistry.get(level);
+        Iterator<BlockPos> it = affectedBlocks.iterator();
+        while (it.hasNext()) {
+            BlockPos pos = it.next().immutable();
+            if (registry.get(pos) == null) {
+                continue;
+            }
+            BlockState state = level.getBlockState(pos);
+            if (TrapDisguise.isDisguiseOre(state)) {
+                registry.remove(pos);
+                it.remove();
+                level.destroyBlock(pos, false);
+            } else {
+                registry.remove(pos);
+                LOGGER.warn("[miningdim] trap registry ghost entry at {} during explosion (block {} is not a disguise ore), removed without intercepting",
+                        pos, state.getBlock());
+            }
+        }
+    }
+
+    /**
+     * 活塞推拉绕过防线内核 (mine-worldgen-06, 包级可见供 GameTest 直调)。
+     *
+     * <p>Forge 47.3.0 中 {@code PistonBaseBlock#triggerEvent} 在检查 {@code this.isSticky} 之前就派发
+     * {@code RETRACT} 的 {@link PistonEvent.Pre}，因此必须对普通活塞 ({@link Blocks#PISTON}) 收回早退，
+     * 否则普通活塞面对 2 格外陷阱时收回被取消会永久卡在伸出态。必须先调 {@link PistonStructureResolver#resolve()}
+     * 再读 {@code getToPush()} 与 {@code getToDestroy()} (自动覆盖粘液块/蜂蜜块连带推拉)。
+     */
+    static boolean shouldCancelPistonMove(ServerLevel level, BlockPos pistonPos,
+                                          PistonEvent.PistonMoveType moveType,
+                                          @Nullable PistonStructureResolver resolver) {
+        if (moveType == PistonEvent.PistonMoveType.RETRACT && level.getBlockState(pistonPos).is(Blocks.PISTON)) {
+            return false;
+        }
+        if (resolver == null || !resolver.resolve()) {
+            return false;
+        }
+        TrapRegistry registry = TrapRegistry.get(level);
+        boolean pushBlocked = scanPistonTargetsForTrap(level, registry, resolver.getToPush());
+        boolean destroyBlocked = scanPistonTargetsForTrap(level, registry, resolver.getToDestroy());
+        return pushBlocked || destroyBlocked;
+    }
+
+    private static boolean scanPistonTargetsForTrap(ServerLevel level, TrapRegistry registry,
+                                                    List<BlockPos> positions) {
+        boolean blocked = false;
+        for (BlockPos raw : positions) {
+            BlockPos pos = raw.immutable();
+            if (registry.get(pos) == null) {
+                continue;
+            }
+            BlockState state = level.getBlockState(pos);
+            if (TrapDisguise.isDisguiseOre(state)) {
+                blocked = true;
+            } else {
+                registry.remove(pos);
+                LOGGER.warn("[miningdim] trap registry ghost entry at {} during piston move (block {} is not a disguise ore), removed without canceling",
+                        pos, state.getBlock());
+            }
+        }
+        return blocked;
     }
 
     /**

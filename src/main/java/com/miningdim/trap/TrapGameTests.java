@@ -10,6 +10,7 @@ import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
 import com.miningdim.trap.block.TrapOreBlock;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.Registries;
@@ -27,12 +28,18 @@ import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
+import net.minecraft.world.level.block.piston.PistonHeadBlock;
+import net.minecraft.world.level.block.piston.PistonStructureResolver;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.PistonType;
 import net.minecraft.world.phys.AABB;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.fml.LogicalSide;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
@@ -501,6 +508,217 @@ public final class TrapGameTests {
         for (StaticTrapKind kind : StaticTrapKind.values()) {
             helper.assertTrue(StaticTrapTrigger.explosionInteractionFor(kind) != Level.ExplosionInteraction.BLOCK,
                     "静态陷阱 " + kind + " 严禁使用无视 mobGriefing 的 BLOCK 爆炸交互");
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // mine-worldgen-06: 爆炸与活塞推拉不得绕过伪装陷阱并掉真矿
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void explosionDetonateClearsDisguiseTrapWithoutDroppingOre(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        BlockPos trapDiamond = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos normalStone = helper.absolutePos(new BlockPos(2, 1, 0));
+        AABB sampleBox = new AABB(trapDiamond).inflate(4.0);
+        EntityBaseline<ItemEntity> drops = EntityBaseline.capture(level, ItemEntity.class, sampleBox);
+        try {
+            level.setBlock(trapDiamond, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+            level.setBlock(normalStone, Blocks.STONE.defaultBlockState(), 3);
+            reg.put(trapDiamond, StaticTrapKind.TNT_VEIN);
+
+            Explosion explosion = new Explosion(level, null,
+                    trapDiamond.getX() + 0.5, trapDiamond.getY() + 0.5, trapDiamond.getZ() + 0.5,
+                    3.0f, false, Explosion.BlockInteraction.DESTROY, List.of(trapDiamond, normalStone));
+            StaticTrapTrigger.handleExplosionDetonate(level, explosion, explosion.getToBlow());
+
+            helper.assertFalse(explosion.getToBlow().contains(trapDiamond),
+                    "破坏性爆炸必须把伪装钻石陷阱移出 affectedBlocks");
+            helper.assertTrue(explosion.getToBlow().contains(normalStone),
+                    "普通石头必须保留在 affectedBlocks 中不受误伤");
+            helper.assertTrue(level.getBlockState(trapDiamond).isAir(),
+                    "伪装钻石陷阱应被无掉落清除为空气");
+            helper.assertTrue(reg.get(trapDiamond) == null,
+                    "伪装钻石陷阱清除后必须从 TrapRegistry 移除");
+
+            explosion.finalizeExplosion(false);
+            List<ItemEntity> oreDrops = drops.fresh(e -> e.getItem().is(Items.DIAMOND)
+                    || e.getItem().is(Items.DIAMOND_ORE));
+            helper.assertTrue(oreDrops.isEmpty(),
+                    "爆炸清除伪装钻石陷阱后不得掉落任何钻石/钻石矿, 实得 " + oreDrops.size());
+            helper.assertTrue(level.getBlockState(normalStone).isAir(),
+                    "普通石头应由 finalizeExplosion 正常炸毁 (证明爆炸结算确已执行)");
+        } finally {
+            reg.remove(trapDiamond);
+            level.setBlock(trapDiamond, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(normalStone, Blocks.AIR.defaultBlockState(), 3);
+            drops.discardFresh();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void explosionDetonateKeepInteractionLeavesDisguiseTrapIntact(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        BlockPos trapDiamond = helper.absolutePos(new BlockPos(0, 1, 0));
+        try {
+            level.setBlock(trapDiamond, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+            reg.put(trapDiamond, StaticTrapKind.TNT_VEIN);
+
+            Explosion keepExplosion = new Explosion(level, null,
+                    trapDiamond.getX() + 0.5, trapDiamond.getY() + 0.5, trapDiamond.getZ() + 0.5,
+                    3.0f, false, Explosion.BlockInteraction.KEEP, List.of(trapDiamond));
+            StaticTrapTrigger.handleExplosionDetonate(level, keepExplosion, keepExplosion.getToBlow());
+
+            helper.assertTrue(keepExplosion.getToBlow().contains(trapDiamond),
+                    "BlockInteraction.KEEP 无损爆炸不得改动 affectedBlocks");
+            helper.assertTrue(level.getBlockState(trapDiamond).is(Blocks.DIAMOND_ORE),
+                    "BlockInteraction.KEEP 无损爆炸不得误删伪装钻石陷阱方块");
+            helper.assertTrue(reg.get(trapDiamond) == StaticTrapKind.TNT_VEIN,
+                    "BlockInteraction.KEEP 无损爆炸不得移除 TrapRegistry 条目");
+        } finally {
+            reg.remove(trapDiamond);
+            level.setBlock(trapDiamond, Blocks.AIR.defaultBlockState(), 3);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void pistonExtendCancelsDisguiseOreAndAllowsNormalOre(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        BlockPos pistonPos = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos orePos = helper.absolutePos(new BlockPos(1, 1, 0));
+        BlockPos beyondPos = helper.absolutePos(new BlockPos(2, 1, 0));
+        BlockPos slimeOrePos = helper.absolutePos(new BlockPos(1, 2, 0));
+        BlockPos slimeBeyondPos = helper.absolutePos(new BlockPos(2, 2, 0));
+        try {
+            level.setBlock(pistonPos, Blocks.PISTON.defaultBlockState()
+                    .setValue(PistonBaseBlock.FACING, Direction.EAST)
+                    .setValue(PistonBaseBlock.EXTENDED, false), 3);
+            level.setBlock(orePos, Blocks.GOLD_ORE.defaultBlockState(), 3);
+            level.setBlock(beyondPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(slimeOrePos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(slimeBeyondPos, Blocks.AIR.defaultBlockState(), 3);
+
+            boolean normalBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+                    PistonEvent.PistonMoveType.EXTEND,
+                    new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
+            helper.assertFalse(normalBlocked, "普通金矿必须允许活塞推动");
+
+            reg.put(orePos, StaticTrapKind.FAKE_ORE);
+            boolean trapBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+                    PistonEvent.PistonMoveType.EXTEND,
+                    new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
+            helper.assertTrue(trapBlocked, "已登记的伪装金矿必须取消活塞 EXTEND");
+            helper.assertTrue(reg.get(orePos) == StaticTrapKind.FAKE_ORE,
+                    "取消活塞推动后陷阱注册条目必须保留");
+
+            // 粘液块侧挂伪装金矿连带推动同样被 resolve() 纳入 toPush 并拦截。
+            reg.remove(orePos);
+            level.setBlock(orePos, Blocks.SLIME_BLOCK.defaultBlockState(), 3);
+            level.setBlock(slimeOrePos, Blocks.GOLD_ORE.defaultBlockState(), 3);
+            reg.put(slimeOrePos, StaticTrapKind.LAVA_POCKET);
+            boolean slimeTrapBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+                    PistonEvent.PistonMoveType.EXTEND,
+                    new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
+            helper.assertTrue(slimeTrapBlocked, "粘液块连带推动的伪装金矿必须取消活塞 EXTEND");
+        } finally {
+            reg.remove(orePos);
+            reg.remove(slimeOrePos);
+            level.setBlock(slimeBeyondPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(slimeOrePos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(beyondPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(orePos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(pistonPos, Blocks.AIR.defaultBlockState(), 3);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void pistonRetractCancelsStickyPullOnTrapAndAllowsRegularPiston(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        BlockPos pistonPos = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos headPos = helper.absolutePos(new BlockPos(1, 1, 0));
+        BlockPos trapDiamond = helper.absolutePos(new BlockPos(2, 1, 0));
+        try {
+            level.setBlock(trapDiamond, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+            reg.put(trapDiamond, StaticTrapKind.TNT_VEIN);
+
+            // 粘性活塞收回会拉动 2 格外的伪装钻石矿，必须取消。
+            level.setBlock(pistonPos, Blocks.STICKY_PISTON.defaultBlockState()
+                    .setValue(PistonBaseBlock.FACING, Direction.EAST)
+                    .setValue(PistonBaseBlock.EXTENDED, true), 2);
+            level.setBlock(headPos, Blocks.PISTON_HEAD.defaultBlockState()
+                    .setValue(PistonHeadBlock.FACING, Direction.EAST)
+                    .setValue(PistonHeadBlock.TYPE, PistonType.STICKY), 2);
+            boolean stickyBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+                    PistonEvent.PistonMoveType.RETRACT,
+                    new PistonStructureResolver(level, pistonPos, Direction.EAST, false));
+            helper.assertTrue(stickyBlocked, "粘性活塞 RETRACT 拉动伪装钻石陷阱必须被取消");
+
+            // 普通活塞收回不拉方块 (Forge 47.3.0 在判 isSticky 前派发 Pre)，必须放行以防永久卡在伸出态。
+            level.setBlock(pistonPos, Blocks.PISTON.defaultBlockState()
+                    .setValue(PistonBaseBlock.FACING, Direction.EAST)
+                    .setValue(PistonBaseBlock.EXTENDED, true), 2);
+            level.setBlock(headPos, Blocks.PISTON_HEAD.defaultBlockState()
+                    .setValue(PistonHeadBlock.FACING, Direction.EAST)
+                    .setValue(PistonHeadBlock.TYPE, PistonType.DEFAULT), 2);
+            boolean regularBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+                    PistonEvent.PistonMoveType.RETRACT,
+                    new PistonStructureResolver(level, pistonPos, Direction.EAST, false));
+            helper.assertFalse(regularBlocked, "普通活塞 RETRACT 不得被取消 (否则永久卡在伸出态)");
+            helper.assertTrue(reg.get(trapDiamond) == StaticTrapKind.TNT_VEIN,
+                    "普通活塞放行收回不得误删 2 格外的真陷阱条目");
+        } finally {
+            reg.remove(trapDiamond);
+            level.setBlock(headPos, Blocks.AIR.defaultBlockState(), 2);
+            level.setBlock(pistonPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(trapDiamond, Blocks.AIR.defaultBlockState(), 3);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void explosionAndPistonCleanGhostTrapEntryWithoutIntercepting(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        TrapRegistry reg = TrapRegistry.get(level);
+        BlockPos pistonPos = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos ghostPos = helper.absolutePos(new BlockPos(1, 1, 0));
+        BlockPos beyondPos = helper.absolutePos(new BlockPos(2, 1, 0));
+        try {
+            level.setBlock(ghostPos, Blocks.STONE.defaultBlockState(), 3);
+            level.setBlock(beyondPos, Blocks.AIR.defaultBlockState(), 3);
+            reg.put(ghostPos, StaticTrapKind.TNT_VEIN);
+
+            Explosion explosion = new Explosion(level, null,
+                    ghostPos.getX() + 0.5, ghostPos.getY() + 0.5, ghostPos.getZ() + 0.5,
+                    3.0f, false, Explosion.BlockInteraction.DESTROY, List.of(ghostPos));
+            StaticTrapTrigger.handleExplosionDetonate(level, explosion, explosion.getToBlow());
+            helper.assertTrue(reg.get(ghostPos) == null, "爆炸命中幽灵条目后必须清理 TrapRegistry");
+            helper.assertTrue(explosion.getToBlow().contains(ghostPos),
+                    "爆炸命中幽灵条目不得把普通石头移出 affectedBlocks");
+            helper.assertTrue(level.getBlockState(ghostPos).is(Blocks.STONE),
+                    "爆炸幽灵条目清理不得越权提前 destroyBlock 普通石头");
+
+            reg.put(ghostPos, StaticTrapKind.FAKE_ORE);
+            level.setBlock(pistonPos, Blocks.PISTON.defaultBlockState()
+                    .setValue(PistonBaseBlock.FACING, Direction.EAST)
+                    .setValue(PistonBaseBlock.EXTENDED, false), 3);
+            boolean ghostBlocked = StaticTrapTrigger.shouldCancelPistonMove(level, pistonPos,
+                    PistonEvent.PistonMoveType.EXTEND,
+                    new PistonStructureResolver(level, pistonPos, Direction.EAST, true));
+            helper.assertFalse(ghostBlocked, "活塞命中幽灵条目不得取消推动");
+            helper.assertTrue(reg.get(ghostPos) == null, "活塞命中幽灵条目后必须清理 TrapRegistry");
+        } finally {
+            reg.remove(ghostPos);
+            level.setBlock(beyondPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(ghostPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(pistonPos, Blocks.AIR.defaultBlockState(), 3);
         }
         helper.succeed();
     }

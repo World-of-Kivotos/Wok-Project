@@ -221,8 +221,8 @@ public final class MiningWebUiActions {
      * {@code EntryGateway#tick} 里。此刻回 {@code entered:true} 是撒谎。传送成功/失败的终局由入场链路经
      * 原生 TeleportResult S2C 下发 (不走 webui 通道), 面板要确认是否真进去了应轮询 {@code mining.myStatus}。
      *
-     * 四条同步拒绝判据的顺序与 requestEnter 内部逐字一致 (先难度门, 再余额门, 再"已在实例内", 最后
-     * "上一次入场还在途"), 否则同一次请求在这里与在权威路径里会给出不同的原因。判据本身不另写一份: 难度门
+     * 五条同步拒绝判据的顺序与 requestEnter 内部逐字一致 (先难度门, 再余额门, 再死亡再入冷却门,
+     * 再"已在实例内", 最后"上一次入场还在途"), 否则同一次请求在这里与在权威路径里会给出不同的原因。判据本身不另写一份: 难度门
      * 直接问 {@link MinerLevelGate} (gateCheck 问的同一个方法), 余额与配置都读各自服务门面, "已在实例内"直接读
      * capability 的同一个字段, 在途互斥直接问持有它的 {@link EntryGateway}。
      */
@@ -251,6 +251,13 @@ public final class MiningWebUiActions {
         if (entryFee > 0L && EconomyServices.economyService().creditBalance(sender) < entryFee) {
             return rejected(result, GateResult.INSUFFICIENT_FUNDS.name(),
                     GateResult.INSUFFICIENT_FUNDS.reasonKey());
+        }
+        long targetInstanceId = target != null ? target.instanceId() : -1L;
+        if (EconomyServices.isRegistered()
+                && EconomyServices.economyService().isDeathReentryBlocked(
+                        sender, targetInstanceId, sender.serverLevel().getGameTime())) {
+            return rejected(result, GateResult.DEATH_REENTRY_COOLDOWN.name(),
+                    GateResult.DEATH_REENTRY_COOLDOWN.reasonKey());
         }
         if (data.currentInstanceId() != IMiningPlayerData.NO_INSTANCE) {
             return rejected(result, "ALREADY_INSIDE", "message.miningdim.enter.already_inside");

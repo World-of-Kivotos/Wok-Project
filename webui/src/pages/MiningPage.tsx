@@ -54,6 +54,7 @@ const DIFFICULTY_TAG: Record<MiningDifficulty, string> = {
 const ENTER_REASON_TEXT: Record<MiningEnterReasonCode, string> = {
   LEVEL_TOO_LOW: '矿工等级不够, 这个难度还进不去',
   INSUFFICIENT_FUNDS: '信用点余额不足, 无法支付本次入场费',
+  DEATH_REENTRY_COOLDOWN: '你在矿区刚死亡不久, 请等待再入冷却结束后再进入',
   ALREADY_INSIDE: '你已经在矿洞里了',
   ALREADY_ENTERING: '上一次入场还在准备中, 等这次进去或失败之后再试',
 }

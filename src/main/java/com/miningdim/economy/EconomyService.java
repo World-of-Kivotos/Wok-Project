@@ -235,4 +235,10 @@ public final class EconomyService implements IEconomyService {
     public long currentDayStamp() {
         return abuseGuard.currentPlayerDayStamp();
     }
+
+    @Override
+    public boolean isDeathReentryBlocked(ServerPlayer player, long targetInstanceId, long nowTick) {
+        return abuseGuard.checkReentryGate(stateResolver.apply(player.getUUID()), targetInstanceId, nowTick)
+                != AbuseGuard.GateResult.PASS;
+    }
 }

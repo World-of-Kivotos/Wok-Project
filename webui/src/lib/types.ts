@@ -3111,6 +3111,7 @@ export interface MiningEnterPayload {
 export type MiningEnterReasonCode =
   | 'LEVEL_TOO_LOW'
   | 'INSUFFICIENT_FUNDS'
+  | 'DEATH_REENTRY_COOLDOWN'
   | 'ALREADY_INSIDE'
   | 'ALREADY_ENTERING'
 

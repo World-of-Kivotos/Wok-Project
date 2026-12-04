@@ -1042,11 +1042,13 @@ export function HomePage(): ReactElement {
               ? `矿工等级不够: 该难度需要 ${String(result.requiredMinerLevel)} 级, 你是 ${String(result.minerLevel)} 级`
               : result.reasonCode === 'INSUFFICIENT_FUNDS'
                 ? '信用点余额不足, 无法支付本次入场费'
-                : result.reasonCode === 'ALREADY_INSIDE'
-                  ? '你已经在矿洞里了'
-                  : result.reasonCode === 'ALREADY_ENTERING'
-                    ? '上一次入场还在准备中, 等这次进去或失败之后再试'
-                    : '进入被拒绝, 但服务端没有给出原因码',
+                : result.reasonCode === 'DEATH_REENTRY_COOLDOWN'
+                  ? '你在矿区刚死亡不久, 请等待再入冷却结束后再进入'
+                  : result.reasonCode === 'ALREADY_INSIDE'
+                    ? '你已经在矿洞里了'
+                    : result.reasonCode === 'ALREADY_ENTERING'
+                      ? '上一次入场还在准备中, 等这次进去或失败之后再试'
+                      : '进入被拒绝, 但服务端没有给出原因码',
           )
         }
         reloadMiningStatus()

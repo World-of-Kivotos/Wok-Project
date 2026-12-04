@@ -229,6 +229,15 @@ public final class EntryGateway {
             LOGGER.debug("[miningdim] dropping stale allocate result for {} (claim {})", playerId, claimId);
             return;
         }
+        if (EconomyServices.isRegistered()
+                && EconomyServices.economyService().isDeathReentryBlocked(
+                        player, inst.instanceId(), player.serverLevel().getGameTime())) {
+            releaseClaim(playerId, claimId);
+            MiningServices.network().sendTeleportResult(
+                    player, com.miningdim.core.IMiningNetwork.TeleportResult.REJECTED_FULL,
+                    inst.instanceId(), -1, GateResult.DEATH_REENTRY_COOLDOWN.reasonKey());
+            return;
+        }
         claim.registered = true;
         LOGGER.debug("[miningdim] player {} allocated instance {} (reseed={})", playerId, inst.instanceId(), reseed);
         pending.add(new PendingEnter(playerId, claimId, inst.instanceId(), difficulty, entryFee));
@@ -433,12 +442,15 @@ public final class EntryGateway {
         if (!MinerLevelGate.canEnter(minerLevel, difficulty)) {
             return GateResult.LEVEL_TOO_LOW;
         }
-        if (entryFee <= 0L) {
-            return GateResult.PASS;
+        if (entryFee > 0L && EconomyServices.economyService().creditBalance(player) < entryFee) {
+            return GateResult.INSUFFICIENT_FUNDS;
         }
-        return EconomyServices.economyService().creditBalance(player) >= entryFee
-                ? GateResult.PASS
-                : GateResult.INSUFFICIENT_FUNDS;
+        if (EconomyServices.isRegistered()
+                && EconomyServices.economyService().isDeathReentryBlocked(
+                        player, -1L, player.serverLevel().getGameTime())) {
+            return GateResult.DEATH_REENTRY_COOLDOWN;
+        }
+        return GateResult.PASS;
     }
 
     private void sendInsufficientFundsFeedback(ServerPlayer player, long instanceId, long entryFee) {

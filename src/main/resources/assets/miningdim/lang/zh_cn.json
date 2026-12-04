@@ -126,6 +126,7 @@
   "message.miningdim.gate.insufficient_funds_actionbar": "信用点不足。",
   "message.miningdim.gate.missing_advancement": "你尚未解锁该难度。",
   "message.miningdim.gate.no_ticket": "进入该难度需要对应的入场券。",
+  "message.miningdim.gate.death_reentry_cooldown": "你在矿区刚死亡不久，请等待再入冷却结束后再进入。",
   "message.miningdim.leave.done": "你已离开矿业维度。",
   "message.miningdim.leave.not_inside": "你当前不在任何矿洞实例中。",
   "message.miningdim.info.not_inside": "你当前不在任何矿洞实例中。",

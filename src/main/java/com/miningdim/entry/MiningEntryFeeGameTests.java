@@ -702,6 +702,69 @@ public final class MiningEntryFeeGameTests {
         });
     }
 
+    /** 18.6 (mine-instance-06): 矿区死亡再入冷却内 EntryGateway 与 mining.enter 均拒绝且不写回退快照, 满 1200 tick 放行。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = SYNC_BATCH)
+    public static void deathReentryCooldownRejectsGatewayAndWebUiEnterUntilExpired(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        EmbeddedChannel channel = channelOf(player);
+        drainFeedbackPackets(channel);
+        setMaximumMinerLevel(player);
+
+        AbuseGuard guard = new AbuseGuard();
+        PlayerAbuseState abuseState = new PlayerAbuseState();
+        EconomyService economy = new EconomyService(
+                SqliteEconomyLedger.openInMemory(), guard, ignored -> abuseState);
+        long now = player.serverLevel().getGameTime();
+        guard.applyDeathPenalty(abuseState, 42L, now);
+
+        EntryGateway gateway = new EntryGateway(helper.getLevel().getServer());
+        com.google.gson.JsonObject enterPayload = new com.google.gson.JsonObject();
+        enterPayload.addProperty("difficulty", "easy");
+        overrideEntryFee(Difficulty.EASY, 0L);
+        try {
+            helper.assertTrue(economy.isDeathReentryBlocked(player, -1L, now),
+                    "死亡当刻全局再入冷却必须生效");
+            helper.assertTrue(economy.isDeathReentryBlocked(player, -1L,
+                            now + EconomyConstants.DEATH_REENTRY_COOLDOWN_TICKS - 1L),
+                    "冷却满 1200 tick 前 1 tick 仍必须拦截");
+            helper.assertFalse(economy.isDeathReentryBlocked(player, -1L,
+                            now + EconomyConstants.DEATH_REENTRY_COOLDOWN_TICKS),
+                    "满 1200 tick 后全局再入冷却必须放行");
+
+            withEconomyService(economy, () -> {
+                gateway.requestEnter(player, Difficulty.EASY, false);
+                FeedbackPackets packets = drainFeedbackPackets(channel);
+                TeleportResultS2C rejection = findTeleportResult(
+                        packets.teleportResults(), GateResult.DEATH_REENTRY_COOLDOWN.reasonKey());
+                helper.assertTrue(rejection != null
+                                && rejection.resultEnum() == IMiningNetwork.TeleportResult.REJECTED_FULL,
+                        "冷却内 requestEnter 必须发送 REJECTED_FULL + "
+                                + GateResult.DEATH_REENTRY_COOLDOWN.reasonKey()
+                                + ", observed=" + packets.teleportResults());
+                helper.assertFalse(dataOf(player).hasFallback(),
+                        "冷却拒绝不得写回退快照");
+                helper.assertFalse(gateway.isEnterInFlight(player),
+                        "冷却拒绝不得占在途互斥");
+
+                String raw = MiningWebUiActions.ENTER.handle(player, enterPayload);
+                com.google.gson.JsonObject webResult = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+                helper.assertFalse(webResult.get("accepted").getAsBoolean(),
+                        "冷却内 WebUI mining.enter 必须同步拒绝");
+                helper.assertTrue(GateResult.DEATH_REENTRY_COOLDOWN.name()
+                                .equals(webResult.get("reasonCode").getAsString()),
+                        "reasonCode 应为 DEATH_REENTRY_COOLDOWN, 实得 " + webResult.get("reasonCode"));
+                helper.assertTrue(GateResult.DEATH_REENTRY_COOLDOWN.reasonKey()
+                                .equals(webResult.get("reasonKey").getAsString()),
+                        "reasonKey 应复用 GateResult, 实得 " + webResult.get("reasonKey"));
+            });
+        } finally {
+            clearEntryFeeOverride(Difficulty.EASY);
+            dataOf(player).clearMiningState();
+            removePlayer(player);
+        }
+        helper.succeed();
+    }
+
     private static EconomyService newTestEconomy() {
         Map<UUID, PlayerAbuseState> states = new HashMap<>();
         return new EconomyService(

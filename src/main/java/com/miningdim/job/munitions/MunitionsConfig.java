@@ -297,7 +297,8 @@ public final class MunitionsConfig {
                         "count rather than the actual round count, so a batch costs the same regardless of",
                         "caliber: a large caliber yields fewer rounds but each costs proportionally more.",
                         "Billing per actual round instead would make 50BMG ten times more power-efficient",
-                        "than rifle ammo and kill every small caliber.")
+                        "than rifle ammo and kill every small caliber.",
+                        "0 disables the FE power gate.")
                 .defineInRange("fePerRifleEquivalentRound", 100_000, 0, 100_000_000);
         BENCH_ENERGY_CAPACITY = b.comment(
                         "Internal FE buffer of a munitions bench. It bounds how much offline production can",

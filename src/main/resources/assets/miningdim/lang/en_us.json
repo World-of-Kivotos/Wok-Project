@@ -921,6 +921,7 @@
   "screen.miningdim.munitions_bench.power.label": "Power",
   "screen.miningdim.munitions_bench.power.batches": "Power for %s batches",
   "screen.miningdim.munitions_bench.power.short": "Not enough power for a batch",
+  "screen.miningdim.munitions_bench.power.disabled": "No power required (gate off)",
   "screen.miningdim.munitions_bench.materials.batches": "Materials for %s batches",
   "screen.miningdim.munitions_bench.button.start": "Start",
   "screen.miningdim.munitions_bench.button.stop": "Stop",

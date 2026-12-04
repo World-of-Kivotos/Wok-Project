@@ -643,8 +643,9 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         if (bufferCannotTakeBatch(selectedCaliber, level0) || !hasBatchMaterials()) {
             return false;
         }
-        // 手动路径完全绕开 MunitionsProduction.settle(), 若不在这里单独设闸, 它就是电力限制的逃逸口。
-        if (!energy.hasAtLeast(MunitionsProduction.feCostPerBatch(level0))) {
+        // 手动路径完全绕开 MunitionsProduction.settle(), 若不在这里单独设闸, 它就是电力限制的逃逸口 (feCost == 0 表示关闭)。
+        int feCost = MunitionsProduction.feCostPerBatch(level0);
+        if (feCost > 0 && !energy.hasAtLeast(feCost)) {
             return false;
         }
 
@@ -830,8 +831,10 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
         // 工费扣成功, 本段流逝已兑现为产出: 推进时间戳 (产出受料/缓冲夹断时不重复累积已兑现的流逝)。
         lastSettleTick = now;
 
-        // 扣电与扣料同帧: settle 已按 energy.getEnergyStored() 夹过批数, 这里必然扣得动。
-        energy.consume(result.feConsumed());
+        // 扣电与扣料同帧: settle 已按 energy.getEnergyStored() 夹过批数, 这里必然扣得动; 0 FE 时跳过。
+        if (result.feConsumed() > 0) {
+            energy.consume(result.feConsumed());
+        }
 
         // 扣料 + 入缓冲。
         consume(SLOT_PRIMER, result.primerConsumed());
@@ -902,9 +905,9 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             return false;
         }
         int rounds = MunitionsProduction.roundsPerBatch(craftingCaliber, craftingOwnerLevel);
-        // 电力与工费同帧先查后扣: 开工帧只校验不锁电, 制作期间电可能被别处抽走, 完成帧必须复查。
+        // 电力与工费同帧先查后扣: 开工帧只校验不锁电, 制作期间电可能被别处抽走, 完成帧必须复查 (feCost == 0 表示关闭)。
         int feCost = MunitionsProduction.feCostPerBatch(craftingOwnerLevel);
-        if (!energy.hasAtLeast(feCost)) {
+        if (feCost > 0 && !energy.hasAtLeast(feCost)) {
             clearActiveCraft();
             setMachineActive(false);
             return false;
@@ -915,7 +918,9 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
             setMachineActive(false);
             return false;
         }
-        energy.consume(feCost);
+        if (feCost > 0) {
+            energy.consume(feCost);
+        }
 
         consume(SLOT_PRIMER, MunitionsConfig.RECIPE_PRIMER_COST.get());
         consume(SLOT_CASING, MunitionsConfig.RECIPE_CASING_COST.get());

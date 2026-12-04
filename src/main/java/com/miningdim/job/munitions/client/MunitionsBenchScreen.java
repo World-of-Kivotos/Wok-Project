@@ -269,8 +269,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         if (materialBatches < 1) {
             return tr("why.materials");
         }
-        // 电量按 kFE 同步 (向下取整), 只有差出一个同步单位以上才算确定不够, 不误拦服务端会放行的开工。
-        if (fe + MunitionsBenchBlockEntity.ENERGY_SYNC_UNIT_FE - 1 < feBatch) {
+        // 电量按 kFE 同步 (向下取整), 只有差出一个同步单位以上才算确定不够, 不误拦服务端会放行的开工; feBatch == 0 表示免电。
+        if (feBatch > 0 && fe + MunitionsBenchBlockEntity.ENERGY_SYNC_UNIT_FE - 1 < feBatch) {
             return tr("why.power", GunsmithUi.formatMegaFe(feBatch));
         }
         if (buffered + perBatch > bufferCap) {
@@ -474,11 +474,14 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         float valueW = p.textWidth(powerValue, 0.56F, false);
         fitText(p, tr("power.label"), SIDE_TEXT_X, 107, t.c.muted(), 0.62F, SIDE_TEXT_W - valueW - 3.0F, 0);
         p.text(powerValue, SIDE_TEXT_RIGHT, 107.5F, t.c.text(), 0.56F, RIGHT);
+        boolean powerFree = m.feBatch() <= 0;
         long runs = m.powerBatches();
         t.bar(p, SIDE_TEXT_X, 116, SIDE_TEXT_W, 5, fraction(m.fe(), m.feCap()),
-                runs > 0 ? BarKind.FE : BarKind.BAD, false);
-        fitText(p, runs > 0 ? tr("power.batches", runs) : tr("power.short"), SIDE_TEXT_X, 125,
-                runs > 0 ? t.c.muted() : t.c.bad(), 0.55F, SIDE_TEXT_W, 0);
+                powerFree || runs > 0 ? BarKind.FE : BarKind.BAD, false);
+        Component powerStatus = powerFree ? tr("power.disabled")
+                : runs > 0 ? tr("power.batches", runs) : tr("power.short");
+        fitText(p, powerStatus, SIDE_TEXT_X, 125,
+                powerFree || runs > 0 ? t.c.muted() : t.c.bad(), 0.55F, SIDE_TEXT_W, 0);
         fitText(p, tr("materials.batches", m.materialBatches()), SIDE_TEXT_X, 133,
                 m.materialBatches() > 0 ? t.c.muted() : t.c.bad(), 0.55F, SIDE_TEXT_W, 0);
     }

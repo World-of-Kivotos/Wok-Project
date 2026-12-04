@@ -921,6 +921,7 @@
   "screen.miningdim.munitions_bench.power.label": "电力",
   "screen.miningdim.munitions_bench.power.batches": "电量够 %s 批",
   "screen.miningdim.munitions_bench.power.short": "电量不够一批",
+  "screen.miningdim.munitions_bench.power.disabled": "免电（电力闸门已关闭）",
   "screen.miningdim.munitions_bench.materials.batches": "原料够 %s 批",
   "screen.miningdim.munitions_bench.button.start": "开始制造",
   "screen.miningdim.munitions_bench.button.stop": "停止制造",

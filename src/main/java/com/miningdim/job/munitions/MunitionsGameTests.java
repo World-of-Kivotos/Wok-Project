@@ -1726,6 +1726,105 @@ public final class MunitionsGameTests {
         helper.succeed();
     }
 
+    // ============================================================
+    // job-munitions-05 (D8): fePerRifleEquivalentRound = 0 关闭军火台电力闸门
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void feZeroDisablesPowerGateForPassiveSettleAndWaitingOnTimeOnly(GameTestHelper helper) {
+        int previousFe = MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.get();
+        try {
+            MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.set(0);
+            helper.assertTrue(MunitionsProduction.feCostPerBatch(1) == 0,
+                    "fePerRifleEquivalentRound=0 时 L1 feCostPerBatch 必须为 0, 实得 "
+                            + MunitionsProduction.feCostPerBatch(1));
+            helper.assertTrue(MunitionsProduction.feCostPerBatch(6) == 0,
+                    "fePerRifleEquivalentRound=0 时 L6 feCostPerBatch 必须为 0");
+
+            long ampleElapsed = 20L * MunitionsConfig.TICKS_PER_RATE_HOUR.get();
+            MunitionsProduction.Result oneBatch = MunitionsProduction.settle(
+                    MunitionsCaliber.RIFLE, 1, 1, ampleElapsed, 500, 1, 1, 1, 2, 0);
+            helper.assertTrue(oneBatch.produced() && oneBatch.roundsProduced() == 40
+                            && oneBatch.batchesConsumed() == 1 && oneBatch.feConsumed() == 0,
+                    "0 FE 配置且电量 0 时应正常产 40 发且 feConsumed=0, 实得 rounds="
+                            + oneBatch.roundsProduced() + " fe=" + oneBatch.feConsumed());
+            helper.assertTrue(MunitionsProduction.waitingOnTimeOnly(
+                            MunitionsCaliber.RIFLE, 1, 1, 500, 1, 1, 1, 2, 0),
+                    "0 FE 配置且电量 0 仅差时间时 waitingOnTimeOnly 必须为 true");
+
+            MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.set(100_000);
+            MunitionsProduction.Result blocked = MunitionsProduction.settle(
+                    MunitionsCaliber.RIFLE, 1, 1, ampleElapsed, 500, 1, 1, 1, 2, 0);
+            helper.assertFalse(blocked.produced(), "恢复非零电价后 0 电量必须重新拦截");
+            helper.assertFalse(MunitionsProduction.waitingOnTimeOnly(
+                            MunitionsCaliber.RIFLE, 1, 1, 500, 1, 1, 1, 2, 0),
+                    "恢复非零电价后 0 电量 waitingOnTimeOnly 必须为 false");
+        } finally {
+            MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.set(previousFe);
+            com.miningdim.testutil.ConfigBaseline.resetToDefaults(MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void feZeroAllowsUnpoweredBenchPassiveAndManualCraftUntilReenabled(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        IJobService prevJob = swapJob(new FixedLevelJobService(5));
+        EconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        ledger.credit(player.getUUID(), Currency.CREDIT, 10_000L);
+        IEconomyService prevEco = swapEconomy(freshEconomy(ledger));
+        int previousFe = MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.get();
+        try {
+            BlockPos rel = new BlockPos(0, 1, 0);
+            helper.setBlock(rel, ModMunitionsBlocks.MUNITIONS_BENCH_HIGH.get());
+            MunitionsBenchBlockEntity be = (MunitionsBenchBlockEntity) helper.getLevel()
+                    .getBlockEntity(helper.absolutePos(rel));
+            helper.assertTrue(be != null, "munitions bench BE must exist");
+            be.setOwner(player.getUUID());
+            int initialFe = be.getCapability(ForgeCapabilities.ENERGY)
+                    .map(s -> s.getEnergyStored()).orElse(-1);
+            helper.assertTrue(initialFe == 0, "前提: 新放置军火台电量为 0, 实得 " + initialFe);
+            helper.assertTrue(be.trySelectCaliber(MunitionsCaliber.RIFLE, player), "select RIFLE at L5");
+
+            MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.set(0);
+            // (a) 被动 settleForOwner 在 0 电量下出 1 批 40 发。
+            stockParts(be, 1);
+            backdateSettleTick(be, helper, MunitionsProduction.ticksPerRound(5) * 100_000L);
+            be.settleForOwner(player);
+            helper.assertTrue(be.bufferedRounds() == 40,
+                    "0 FE 被动结算应产 40 发, 实得 " + be.bufferedRounds());
+
+            // (b) 手动 tryStartCraft + finishActiveCraft 在 0 电量下出第 2 批 -> 累计 80 发。
+            stockParts(be, 1);
+            helper.assertTrue(be.tryStartCraft(player), "0 FE 手动开工在 0 电量下必须成功");
+            backdateCraftStart(be, helper);
+            be.settleForOwner(player);
+            helper.assertTrue(be.bufferedRounds() == 80,
+                    "0 FE 手动完成帧应再产 40 发至 80, 实得 " + be.bufferedRounds());
+            int remainingFe = be.getCapability(ForgeCapabilities.ENERGY)
+                    .map(s -> s.getEnergyStored()).orElse(-1);
+            helper.assertTrue(remainingFe == 0, "0 FE 生产后电量仍为 0, 实得 " + remainingFe);
+
+            // (c) 恢复非零电价后, 0 电量手动开工重新被拒; 中途调高电价完成帧也重新拦截。
+            stockParts(be, 1);
+            helper.assertTrue(be.tryStartCraft(player), "0 FE 再次开工成功以验证完成帧复验");
+            MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.set(100_000);
+            backdateCraftStart(be, helper);
+            be.settleForOwner(player);
+            helper.assertTrue(be.bufferedRounds() == 80,
+                    "恢复非零电价后 0 电量完成帧必须作废不出弹, 实得 " + be.bufferedRounds());
+            helper.assertFalse(be.tryStartCraft(player),
+                    "恢复非零电价后 0 电量 tryStartCraft 必须被拦截");
+        } finally {
+            MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.set(previousFe);
+            com.miningdim.testutil.ConfigBaseline.resetToDefaults(MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND);
+            restoreJob(prevJob);
+            restoreEconomy(prevEco);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void settleClampedByBufferAndTime(GameTestHelper helper) {
         int level = 5;

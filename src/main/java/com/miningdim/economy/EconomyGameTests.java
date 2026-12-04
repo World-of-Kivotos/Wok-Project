@@ -1626,6 +1626,106 @@ public final class EconomyGameTests {
         helper.succeed();
     }
 
+    /** economy-market-10: /economy grant 允许单币为 0、拒绝双 0, 并支持 /economy balance 查询。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void economyGrantAllowsSingleCurrencyRejectsBothZeroAndSupportsBalance(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        EconomyService service = new EconomyService(ledger, new AbuseGuard(), id -> new PlayerAbuseState());
+        IEconomyService prev = EconomyServices.isRegistered() ? EconomyServices.economyService() : null;
+        EconomyServices.registerEconomyService(service);
+        UUID id = UUID.randomUUID();
+        String name = "ecmd_" + id.toString().substring(0, 6);
+        ServerPlayer target = MockGameTestPlayers.makeMockServerPlayerWithChannel(
+                helper, new com.mojang.authlib.GameProfile(id, name));
+        try {
+            CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+            EconomyCommands.register(dispatcher);
+            CommandSourceStack op = helper.getLevel().getServer().createCommandSourceStack().withPermission(2);
+
+            int rcCreditOnly = dispatcher.execute("economy grant " + name + " 100 0", op);
+            helper.assertTrue(rcCreditOnly == 1, "单发信用点应返回 1, 实得 " + rcCreditOnly);
+            helper.assertTrue(service.creditBalance(target) == 100L && service.heartstoneBalance(target) == 0L,
+                    "单发信用点 100 0 后应为 100/0, 实得 " + service.creditBalance(target) + "/"
+                            + service.heartstoneBalance(target));
+
+            int rcAzureOnly = dispatcher.execute("economy grant " + name + " 0 5", op);
+            helper.assertTrue(rcAzureOnly == 1, "单发青辉石应返回 1, 实得 " + rcAzureOnly);
+            helper.assertTrue(service.creditBalance(target) == 100L && service.heartstoneBalance(target) == 5L,
+                    "单发青辉石 0 5 后应为 100/5, 实得 " + service.creditBalance(target) + "/"
+                            + service.heartstoneBalance(target));
+
+            int rcBothZero = dispatcher.execute("economy grant " + name + " 0 0", op);
+            helper.assertTrue(rcBothZero == 0, "双 0 发放必须被拒绝返回 0, 实得 " + rcBothZero);
+            helper.assertTrue(service.creditBalance(target) == 100L && service.heartstoneBalance(target) == 5L,
+                    "双 0 拒绝后余额不得变化");
+
+            int rcBal = dispatcher.execute("economy balance " + name, op);
+            helper.assertTrue(rcBal == 1, "/economy balance 应返回 1, 实得 " + rcBal);
+            List<String> rows = readJournalRows(ledger.connection(), id);
+            helper.assertTrue(rows.size() == 2
+                            && rows.get(0).equals("CREDIT|100|100|admin:grant")
+                            && rows.get(1).equals("AZURE|5|5|admin:grant"),
+                    "单币发放应各自记录 admin:grant 流水, 实得 " + rows);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            throw new AssertionError("执行 /economy 命令抛语法异常", e);
+        } finally {
+            if (prev != null) {
+                EconomyServices.registerEconomyService(prev);
+            } else {
+                EconomyServices.reset();
+            }
+            MiningDb.close(ledger.connection());
+            MockGameTestPlayers.logout(target);
+        }
+        helper.succeed();
+    }
+
+    /** economy-market-12: 计入 70 颗钻石后重建 EconomySystem 与 NBT 往返, 第 71 颗收购价仍按 500*0.97^7 衰减。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void playerAbuseStatePersistsDailyOreCountAcrossEconomySystemRebuild(GameTestHelper helper) {
+        net.minecraft.server.level.ServerLevel overworld = helper.getLevel().getServer().overworld();
+        UUID playerId = UUID.randomUUID();
+        PlayerAbuseStateData data = PlayerAbuseStateData.get(overworld);
+        try {
+            EconomySystem first = new EconomySystem();
+            first.bindPersistentStates(overworld);
+            long today = first.abuseGuard().currentPlayerDayStamp();
+            PlayerAbuseState s1 = first.playerState(playerId);
+            s1.rolloverIfNewDay(today);
+            s1.addDailyOreCount(HighValueOre.DIAMOND, 70);
+            s1.setAfkFrozen(true);
+            helper.assertTrue(data.isDirty(), "修改 PlayerAbuseState 必须自动标脏 SavedData");
+
+            // 验证磁盘 NBT 序列化/反序列化往返 + 老存档空 NBT 兼容。
+            net.minecraft.nbt.CompoundTag serialized = data.save(new net.minecraft.nbt.CompoundTag());
+            PlayerAbuseStateData reloaded = PlayerAbuseStateData.load(serialized);
+            PlayerAbuseState loadedState = reloaded.stateOf(playerId);
+            helper.assertTrue(loadedState.dailyOreCount(HighValueOre.DIAMOND) == 70
+                            && loadedState.dayStamp() == today
+                            && loadedState.afkFrozen(),
+                    "SavedData NBT 往返后钻石计数/日戳/AFK 态必须完整保留");
+            PlayerAbuseStateData legacy = PlayerAbuseStateData.load(new net.minecraft.nbt.CompoundTag());
+            helper.assertTrue(legacy.stateOf(playerId).dailyOreCount(HighValueOre.DIAMOND) == 0
+                            && legacy.stateOf(playerId).dayStamp() == Long.MIN_VALUE,
+                    "老存档缺键时必须回落干净初始态 (dayStamp=MIN_VALUE)");
+
+            // 重建第二个 EconomySystem 绑定同一主世界持久层, 验证第 71 颗钻石收购价延续衰减。
+            EconomySystem rebuilt = new EconomySystem();
+            rebuilt.bindPersistentStates(overworld);
+            PlayerAbuseState s2 = rebuilt.playerState(playerId);
+            int count71 = s2.addDailyOreCount(HighValueOre.DIAMOND, 1);
+            helper.assertTrue(count71 == 71, "重建后累计钻石应为 71, 实得 " + count71);
+            double price71 = rebuilt.abuseGuard().buyPrice(
+                    HighValueOre.DIAMOND, count71, ShopPriceTable.oreBasePrice(HighValueOre.DIAMOND));
+            double expected = 500.0D * Math.pow(0.97D, 7);
+            helper.assertTrue(Math.abs(price71 - expected) < 1e-6D,
+                    "第 71 颗钻石 buyPrice 应为 " + expected + ", 实得 " + price71);
+        } finally {
+            data.remove(playerId);
+        }
+        helper.succeed();
+    }
+
     private static List<String> readJournalRows(Connection conn, UUID playerId) {
         List<String> rows = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(

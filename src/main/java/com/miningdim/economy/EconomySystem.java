@@ -68,8 +68,11 @@ public final class EconomySystem implements Subsystem {
 
     private final AbuseGuard abuseGuard = new AbuseGuard();
 
-    /** 玩家级反滥用态 (UUID -> state)。登入建、登出留 (供重连/Clone), 无世界存档时仅内存。 */
+    /** 未绑定世界前的内存回退态表 (纯单元测试或 ServerStarted 前); 服务端启动后切至 {@link #persistentStates}。 */
     private final Map<UUID, PlayerAbuseState> playerStates = new ConcurrentHashMap<>();
+
+    /** 世界级持久化反滥用态 (主世界 SavedData, economy-market-12); 停服清空防跨存档脏引用。 */
+    private PlayerAbuseStateData persistentStates;
 
     @Override
     public void register(IEventBus modBus, IEventBus forgeBus) {
@@ -115,6 +118,7 @@ public final class EconomySystem implements Subsystem {
 
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
+        bindPersistentStates(event.getServer().overworld());
         ServerLevel mining = event.getServer().getLevel(MiningConstants.MINING_LEVEL);
         if (mining == null) {
             // 矿山维度未加载是配置错误 (20.2); 货币账本无处落盘, 不注入门面 (取用方在 EconomyServices 自然抛
@@ -147,9 +151,23 @@ public final class EconomySystem implements Subsystem {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
-        // 清门面与接缝引用防跨存档/跨重启脏引用 (onServerStarting 会在下次进档重新绑定)。
+        // 清门面、接缝与持久化句柄防跨存档/跨重启脏引用 (下次启服重新绑定)。
         MiningAbuseSeam.unbind();
         EconomyServices.reset();
+        this.persistentStates = null;
+        this.playerStates.clear();
+    }
+
+    /** 绑定主世界持久化 {@link PlayerAbuseStateData} 并合并启动前已创建的内存态。 */
+    void bindPersistentStates(ServerLevel overworld) {
+        PlayerAbuseStateData data = PlayerAbuseStateData.get(overworld);
+        if (!playerStates.isEmpty()) {
+            for (Map.Entry<UUID, PlayerAbuseState> entry : playerStates.entrySet()) {
+                data.importIfAbsent(entry.getKey(), entry.getValue());
+            }
+            playerStates.clear();
+        }
+        this.persistentStates = data;
     }
 
     // ============================================================
@@ -161,14 +179,12 @@ public final class EconomySystem implements Subsystem {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
-        // 登入建态。Capability 子系统就绪后此处应从持久层 load(PlayerAbuseState.load); 当前阶段无持久层, 新建。
-        playerStates.computeIfAbsent(player.getUUID(), k -> new PlayerAbuseState());
+        playerState(player.getUUID());
     }
 
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        // 保留态以便重连 (18.x 玩家级数据不因下线清零); 无世界存档时该表随进程存活。
-        // 不在此 remove, 避免重连丢失当日计数/冷却 (与设计文档 12.x 断线保留态一致)。
+        // 保留态以便重连 (18.x 玩家级数据随 PlayerAbuseStateData 持久化, 不因下线清零)。
     }
 
     /**
@@ -178,12 +194,11 @@ public final class EconomySystem implements Subsystem {
     @SubscribeEvent
     public void onClone(PlayerEvent.Clone event) {
         UUID id = event.getEntity().getUUID();
-        // 旧实例与新实例 UUID 相同 (同一玩家), 态以 UUID 为键已自然延续; 仅确保表内存在 (防极端时序缺失)。
-        playerStates.computeIfAbsent(id, k -> new PlayerAbuseState());
+        playerState(id);
     }
 
     private PlayerAbuseState stateOf(ServerPlayer player) {
-        return playerStates.computeIfAbsent(player.getUUID(), k -> new PlayerAbuseState());
+        return playerState(player.getUUID());
     }
 
     // ============================================================
@@ -387,8 +402,12 @@ public final class EconomySystem implements Subsystem {
         return abuseGuard;
     }
 
-    /** 取某玩家反滥用态 (阶段2 接线: 进入/重置流程读重入冷却、压力子系统消费 danger 离开值)。 */
+    /** 取某玩家反滥用态 (已绑定世界时直接读/写持久化 {@link PlayerAbuseStateData})。 */
     public PlayerAbuseState playerState(UUID playerId) {
+        PlayerAbuseStateData data = this.persistentStates;
+        if (data != null) {
+            return data.stateOf(playerId);
+        }
         return playerStates.computeIfAbsent(playerId, k -> new PlayerAbuseState());
     }
 

@@ -15,6 +15,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.effect.MobEffects;
@@ -31,6 +32,7 @@ import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -2011,37 +2013,55 @@ public final class TarotGameTests {
                 true,
                 net.minecraftforge.event.entity.living.LivingDeathEvent.class,
                 probe);
+        boolean scheduled = false;
+        try {
+            // Part A: 队友伤害分摊致死 -> 必须触发 LivingDeathEvent。
+            TarotCombatState.clearAll(victim.getUUID());
+            TarotCombatState.clearAll(teammate.getUUID());
+            victim.setHealth(victim.getMaxHealth());
+            teammate.setHealth(2.0F);
+            TarotCombatState.openDamageShare(victim, java.util.Set.of(victim.getUUID(), teammate.getUUID()), 200, 0.5D);
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+                    new net.minecraftforge.event.entity.living.LivingHurtEvent(
+                            victim, level.damageSources().magic(), 10.0F));
+            boolean shareOk = teammateDeaths[0] == 1 && teammate.isDeadOrDying();
 
-        // Part A: 队友伤害分摊致死 -> 必须触发 LivingDeathEvent。
-        TarotCombatState.clearAll(victim.getUUID());
-        TarotCombatState.clearAll(teammate.getUUID());
-        victim.setHealth(victim.getMaxHealth());
-        teammate.setHealth(2.0F);
-        TarotCombatState.openDamageShare(victim, java.util.Set.of(victim.getUUID(), teammate.getUUID()), 200, 0.5D);
-        net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
-                new net.minecraftforge.event.entity.living.LivingHurtEvent(
-                        victim, level.damageSources().magic(), 10.0F));
-        boolean shareOk = teammateDeaths[0] == 1 && teammate.isDeadOrDying();
+            // Part B: 恋人绑定延迟连死 -> delay=1 tick 后 partner 必须触发 LivingDeathEvent。
+            TarotCombatState.clearAll(bondA.getUUID());
+            TarotCombatState.clearAll(bondB.getUUID());
+            bondA.setPos(victim.getX(), victim.getY(), victim.getZ());
+            bondB.setPos(victim.getX() + 1.0D, victim.getY(), victim.getZ());
+            bondA.setHealth(bondA.getMaxHealth());
+            bondB.setHealth(bondB.getMaxHealth());
+            TarotCombatState.openLifeBond(bondA, bondB, 200, 32.0D, 1);
+            TarotEffectEngine.killOrSetHealth(bondA, 0.0F, bondA.damageSources().magic());
 
-        // Part B: 恋人绑定延迟连死 -> delay=1 tick 后 partner 必须触发 LivingDeathEvent。
-        TarotCombatState.clearAll(bondA.getUUID());
-        TarotCombatState.clearAll(bondB.getUUID());
-        bondA.setPos(victim.getX(), victim.getY(), victim.getZ());
-        bondB.setPos(victim.getX() + 1.0D, victim.getY(), victim.getZ());
-        bondA.setHealth(bondA.getMaxHealth());
-        bondB.setHealth(bondB.getMaxHealth());
-        TarotCombatState.openLifeBond(bondA, bondB, 200, 32.0D, 1);
-        TarotEffectEngine.killOrSetHealth(bondA, 0.0F, bondA.damageSources().magic());
-
-        helper.runAfterDelay(2, () -> {
-            try {
-                helper.assertTrue(shareOk,
-                        "伤害分摊打死队友必须触发 1 次 LivingDeathEvent 且队友进入死亡态, 实得 count="
-                                + teammateDeaths[0] + ", dead=" + teammate.isDeadOrDying());
-                helper.assertTrue(bondBDeaths[0] == 1 && bondB.isDeadOrDying(),
-                        "恋人绑定延迟连死必须触发 1 次 LivingDeathEvent 且伴侣进入死亡态, 实得 count="
-                                + bondBDeaths[0] + ", dead=" + bondB.isDeadOrDying());
-            } finally {
+            helper.runAfterDelay(2, () -> {
+                try {
+                    helper.assertTrue(shareOk,
+                            "伤害分摊打死队友必须触发 1 次 LivingDeathEvent 且队友进入死亡态, 实得 count="
+                                    + teammateDeaths[0] + ", dead=" + teammate.isDeadOrDying());
+                    helper.assertTrue(bondBDeaths[0] == 1 && bondB.isDeadOrDying(),
+                            "恋人绑定延迟连死必须触发 1 次 LivingDeathEvent 且伴侣进入死亡态, 实得 count="
+                                    + bondBDeaths[0] + ", dead=" + bondB.isDeadOrDying());
+                } finally {
+                    net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+                    TarotCombatState.clearAll(victim.getUUID());
+                    TarotCombatState.clearAll(teammate.getUUID());
+                    TarotCombatState.clearAll(bondA.getUUID());
+                    TarotCombatState.clearAll(bondB.getUUID());
+                    TarotRuntime.scheduler().cancelFor(bondA.getUUID());
+                    TarotRuntime.scheduler().cancelFor(bondB.getUUID());
+                    MockGameTestPlayers.logout(victim);
+                    MockGameTestPlayers.logout(teammate);
+                    MockGameTestPlayers.logout(bondA);
+                    MockGameTestPlayers.logout(bondB);
+                }
+                helper.succeed();
+            });
+            scheduled = true;
+        } finally {
+            if (!scheduled) {
                 net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
                 TarotCombatState.clearAll(victim.getUUID());
                 TarotCombatState.clearAll(teammate.getUUID());
@@ -2054,8 +2074,7 @@ public final class TarotGameTests {
                 MockGameTestPlayers.logout(bondA);
                 MockGameTestPlayers.logout(bondB);
             }
-            helper.succeed();
-        });
+        }
     }
 
     // ============================================================

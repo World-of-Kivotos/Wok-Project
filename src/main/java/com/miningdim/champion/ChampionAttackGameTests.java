@@ -442,7 +442,7 @@ public final class ChampionAttackGameTests {
                 long nowTick = helper.getLevel().getServer().overworld().getGameTime();
                 ChampionEffectRegistries.clearAll(playerId);
                 ChampionEffectRegistries.dotSourcesFor(playerId)
-                        .refresh(UUID.randomUUID(), AffixDef.BURNING, AffixQuality.MYTHIC, nowTick);
+                        .refresh(UUID.randomUUID(), AffixDef.BURNING, AffixQuality.LEGENDARY, nowTick);
                 ChampionEffectRegistries.dotFor(playerId).record("test-champ/BURNING", 6.0D);
                 ChampionEffectRegistries.controlFor(playerId).admit(nowTick, 20L);
                 ChampionEffectRegistries.retaliationFor(playerId, player.getMaxHealth());

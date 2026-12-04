@@ -553,4 +553,58 @@ public final class MarketBridgeGameTests {
         Map<UUID, PlayerAbuseState> states = new HashMap<>();
         return id -> states.computeIfAbsent(id, k -> new PlayerAbuseState());
     }
+
+    /** webui-frontend-02: expectedItemId 与实时槽位不符或槽位已空时拒回 SLOT_CHANGED 且库存/表不变; 匹配时成功。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marketPlaceRejectsStaleExpectedItemIdAndAcceptsMatchingItem(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEcon = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.openInMemory();
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            EconomyServices.economyService().grant(seller, Currency.CREDIT, 100_000L);
+            seller.getInventory().setItem(0, new ItemStack(Items.IRON_INGOT, 4));
+            long balanceBefore = EconomyServices.economyService().balance(seller, Currency.CREDIT);
+
+            JsonObject stalePayload = new JsonObject();
+            stalePayload.addProperty("slot", 0);
+            stalePayload.addProperty("count", 2);
+            stalePayload.addProperty("unitPrice", 500L);
+            stalePayload.addProperty("expectedItemId", "minecraft:diamond");
+            WebUiBusinessException rejected = null;
+            try {
+                MarketActions.PLACE.handle(seller, stalePayload);
+            } catch (WebUiBusinessException ex) {
+                rejected = ex;
+            }
+            helper.assertTrue(rejected != null && WebUiErrorCodes.SLOT_CHANGED.equals(rejected.errorCode()),
+                    "槽位为铁锭却传 expectedItemId=diamond 必须拒回 SLOT_CHANGED, 实得 "
+                            + (rejected == null ? "成功" : rejected.errorCode()));
+            helper.assertTrue(seller.getInventory().getItem(0).is(Items.IRON_INGOT)
+                            && seller.getInventory().getItem(0).getCount() == 4,
+                    "SLOT_CHANGED 拒绝后槽位物品与数量不得变化");
+            helper.assertTrue(dao.listingsBySeller(seller.getUUID(), "ACTIVE").isEmpty(),
+                    "SLOT_CHANGED 拒绝后不得写入挂单表");
+            helper.assertTrue(EconomyServices.economyService().balance(seller, Currency.CREDIT) == balanceBefore,
+                    "SLOT_CHANGED 拒绝后不得扣费");
+
+            JsonObject matchPayload = new JsonObject();
+            matchPayload.addProperty("slot", 0);
+            matchPayload.addProperty("count", 2);
+            matchPayload.addProperty("unitPrice", 10L);
+            matchPayload.addProperty("expectedItemId", "minecraft:iron_ingot");
+            JsonObject placed = handle(MarketActions.PLACE, seller, matchPayload);
+            helper.assertTrue(placed.get("listingId").getAsLong() > 0L
+                            && seller.getInventory().getItem(0).getCount() == 2
+                            && dao.listingsBySeller(seller.getUUID(), "ACTIVE").size() == 1,
+                    "expectedItemId 匹配时必须正常挂单并扣减 2 个铁锭");
+        } finally {
+            MockGameTestPlayers.logout(seller);
+            restoreMarket(prevMarket);
+            restoreEconomy(prevEcon);
+        }
+        helper.succeed();
+    }
 }

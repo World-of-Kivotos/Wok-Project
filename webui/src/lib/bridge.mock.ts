@@ -1167,6 +1167,15 @@ function mockMarketList(payload: MarketListPayload): MarketListResult {
 
 function mockMarketPlace(payload: MarketPlacePayload): MarketPlaceResult {
   const stack = inventory.find((item) => item.slot === payload.slot)
+  if (
+    payload.expectedItemId !== undefined &&
+    payload.expectedItemId !== '' &&
+    (stack === undefined || stack.itemId !== payload.expectedItemId)
+  ) {
+    throw businessFailure('market.place', 'SLOT_CHANGED', '该槽位物品已变化，请刷新背包后重试', false, {
+      slot: String(payload.slot),
+    })
+  }
   if (stack === undefined) {
     throw plainFailure('market.place', `槽位 ${payload.slot} 是空的, 无法挂单`)
   }

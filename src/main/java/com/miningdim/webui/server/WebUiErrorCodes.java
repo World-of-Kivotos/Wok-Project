@@ -476,4 +476,10 @@ public final class WebUiErrorCodes {
      * 抛出点同 {@link #PURCHASE_LEVEL_LOCKED}。params: {@code entryId}。
      */
     public static final String ALREADY_OWNED = "ALREADY_OWNED";
+
+    /**
+     * 挂单提交时目标背包槽位已为空或物品注册名与前端镜像 {@code expectedItemId} 不一致 (webui-frontend-02)。
+     * 抛出点: {@code MarketActions.PLACE}。params: {@code slot}。
+     */
+    public static final String SLOT_CHANGED = "SLOT_CHANGED";
 }

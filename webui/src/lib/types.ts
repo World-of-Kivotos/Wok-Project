@@ -2013,6 +2013,8 @@ export interface MarketPlacePayload {
   unitPrice: number
   /** 缺省 "CREDIT"; 市场只认信用点计价 (AZURE 不可转移, 契约第 1 节), 传其它字符串由引擎拒绝。 */
   currency?: 'CREDIT'
+  /** 可选乐观校验: 前端镜像看到的物品注册名; 若与服务端实时槽位不符则拒回 SLOT_CHANGED (webui-frontend-02)。 */
+  expectedItemId?: string
 }
 
 /** market.place 回执 (MarketActions.PLACE, :87-102)。 */

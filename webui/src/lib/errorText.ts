@@ -145,6 +145,9 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
   ALREADY_OWNED: {
     text: '背包里已经有这张图纸了 (装配不消耗图纸, 不必重复购买)',
   },
+  SLOT_CHANGED: {
+    text: '该槽位物品已变化, 背包视图已过时, 请刷新确认后再提交挂单',
+  },
   /*
    * 登录门两码 (服务端 WebUiServerDispatcher 的登录门, 任何 action 都可能收到)。平时整块平板已经被外壳换成了
    * 登录提示 (lib/login-gate), 这两条是给提示出现之前那一刻、以及不经外壳直接展示错误的页面兜底的。

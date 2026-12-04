@@ -128,6 +128,8 @@ public final class MarketActions {
         long unitPrice = payload.get("unitPrice").getAsLong();
         // currency 缺省 CREDIT (市场只允许 CREDIT; 显式传 AZURE/其它由引擎拒绝)。
         String currency = optString(payload, "currency", MarketConstants.CURRENCY_CREDIT);
+        String expectedItemId = optString(payload, "expectedItemId", null);
+        verifyExpectedSlotItem(sender, slot, expectedItemId);
 
         // 引擎在挂单时按偏离费向卖家收取挂单手续费 (上单即收 sink), 回执含 listingId 与已付 listFee 供前端展示。
         PlaceResult pr = MarketServices.marketEngine().place(sender, slot, count, unitPrice, currency);
@@ -558,5 +560,22 @@ public final class MarketActions {
 
     private static int clamp(int v, int lo, int hi) {
         return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** 主线程内直比对槽位物品注册名 (webui-frontend-02), 防过时背包镜像按槽挂错物品且免改 MarketEngine。 */
+    private static void verifyExpectedSlotItem(ServerPlayer sender, int slot, String expectedItemId) {
+        if (expectedItemId == null || expectedItemId.isEmpty()) {
+            return;
+        }
+        Inventory inv = sender.getInventory();
+        if (slot < 0 || slot >= inv.items.size()) {
+            return;
+        }
+        ItemStack actual = inv.items.get(slot);
+        if (actual.isEmpty() || !expectedItemId.equals(MarketEngine.itemIdOf(actual))) {
+            throw new WebUiBusinessException(WebUiErrorCodes.SLOT_CHANGED,
+                    "该槽位物品已变化，请刷新背包后重试", false,
+                    Map.of("slot", Integer.toString(slot)));
+        }
     }
 }

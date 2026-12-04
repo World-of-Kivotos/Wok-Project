@@ -277,6 +277,48 @@ public final class MiningWebUiActions {
         return GSON.toJson(result);
     };
 
+    /**
+     * 与 {@link #ENTER} 同口径的同步入场门控，供 {@link MiningCommands#enter} 在提示「正在准备」前先校验
+     * (player-journey-08)。通过返回 null，被拒返回本地化失败组件（不触碰无参 level_too_low 契约）。
+     */
+    static net.minecraft.network.chat.Component precheckEnterFailure(
+            ServerPlayer sender, Difficulty difficulty, EntryGateway gateway) {
+        int minerLevel = JobServices.isRegistered()
+                ? JobServices.jobService().level(sender, JobId.MINER)
+                : 1;
+        int requiredLevel = MinerLevelGate.minLevelFor(difficulty);
+        if (!MinerLevelGate.canEnter(minerLevel, difficulty)) {
+            return net.minecraft.network.chat.Component.translatable(
+                    "message.miningdim.gate.level_too_low_detail", requiredLevel, minerLevel);
+        }
+        long entryFee = MiningServices.config().entryFee(difficulty);
+        if (entryFee > 0L && EconomyServices.isRegistered()) {
+            long balance = EconomyServices.economyService().creditBalance(sender);
+            if (balance < entryFee) {
+                return net.minecraft.network.chat.Component.translatable(
+                        GateResult.INSUFFICIENT_FUNDS.reasonKey(), entryFee - balance);
+            }
+        }
+        InstanceState target = fixedInstanceFor(difficulty);
+        long targetInstanceId = target != null ? target.instanceId() : -1L;
+        if (EconomyServices.isRegistered()
+                && EconomyServices.economyService().isDeathReentryBlocked(
+                        sender, targetInstanceId, sender.serverLevel().getGameTime())) {
+            return net.minecraft.network.chat.Component.translatable(
+                    GateResult.DEATH_REENTRY_COOLDOWN.reasonKey());
+        }
+        long currentInstance = MiningCapabilities.get(sender)
+                .map(IMiningPlayerData::currentInstanceId)
+                .orElse(IMiningPlayerData.NO_INSTANCE);
+        if (currentInstance != IMiningPlayerData.NO_INSTANCE) {
+            return net.minecraft.network.chat.Component.translatable("message.miningdim.enter.already_inside");
+        }
+        if (gateway.isEnterInFlight(sender)) {
+            return net.minecraft.network.chat.Component.translatable("message.miningdim.enter.already_entering");
+        }
+        return null;
+    }
+
     // ============================================================
     // mining.leave: {} -> 撤回进入前的现场
     // ============================================================

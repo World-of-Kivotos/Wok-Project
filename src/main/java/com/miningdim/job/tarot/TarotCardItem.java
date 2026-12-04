@@ -44,6 +44,7 @@ public final class TarotCardItem extends Item {
     private static final String K_OWNER = "OwnerUUID";
     private static final String K_EFFECT_TOOLTIP = "EffectTooltip";
     private static final String K_EFFECT_TOOLTIP_VERSION = "EffectTooltipVersion";
+    private static final String K_EFFECT_TOOLTIP_FINGERPRINT = "EffectTooltipFingerprint";
     private static final int EFFECT_TOOLTIP_VERSION = 1;
 
     public TarotCardItem(Properties properties) {
@@ -229,9 +230,20 @@ public final class TarotCardItem extends Item {
                 && tag.contains(K_EFFECT_TOOLTIP, Tag.TAG_LIST);
     }
 
-    /** 缓存表版本匹配且非空——只查 NBT 结构, 不反序列化内容 (F073 热路径判据)。 */
+    /**
+     * 服务端热路径判据 (仅在 {@code !level.isClientSide} 的 {@link #inventoryTick} 调用):
+     * 缓存表版本匹配、非空且数据包指纹一致——只查 NBT 结构与 long 比较，不反序列化内容 (F073)。
+     * 专用服务器客户端不执行数据包重载，其 {@code dataFingerprint()} 恒为 0，因此 {@link #hasCurrentEffectTooltip}
+     * 不比较指纹，避免客户端误丢服务端同步来的有效缓存。
+     */
     private static boolean hasUsableEffectTooltip(CompoundTag tag) {
-        return hasCurrentEffectTooltip(tag) && tag.getList(K_EFFECT_TOOLTIP, Tag.TAG_STRING).size() > 0;
+        if (!hasCurrentEffectTooltip(tag) || tag.getList(K_EFFECT_TOOLTIP, Tag.TAG_STRING).size() <= 0) {
+            return false;
+        }
+        long expected = TarotRuntime.cardLoader().dataFingerprint();
+        return expected == 0L
+                || (tag.contains(K_EFFECT_TOOLTIP_FINGERPRINT, Tag.TAG_LONG)
+                && tag.getLong(K_EFFECT_TOOLTIP_FINGERPRINT) == expected);
     }
 
     private static void refreshEffectTooltip(ItemStack stack) {
@@ -242,6 +254,8 @@ public final class TarotCardItem extends Item {
         try {
             TarotArcana arcana = TarotArcana.byId(tag.getInt(K_CARD_ID));
             TarotQuality quality = TarotQuality.byOrdinal(tag.getInt(K_QUALITY));
+            // 先读指纹再读牌表，与 TarotCardLoader#apply 的先写表后写指纹配对，绝不把新指纹盖到旧牌效上。
+            long fingerprint = TarotRuntime.cardLoader().dataFingerprint();
             List<Component> lines = TarotEffectTooltipFormatter.format(
                     TarotRuntime.cardLoader().get(arcana), quality, tag.getBoolean(K_ORIENTATION));
             if (lines.isEmpty()) {
@@ -253,6 +267,7 @@ public final class TarotCardItem extends Item {
             }
             tag.put(K_EFFECT_TOOLTIP, encoded);
             tag.putInt(K_EFFECT_TOOLTIP_VERSION, EFFECT_TOOLTIP_VERSION);
+            tag.putLong(K_EFFECT_TOOLTIP_FINGERPRINT, fingerprint);
         } catch (RuntimeException dataNotReadyOrMalformed) {
             // 物品可能在客户端视觉预览或资源重载完成前被构造；缺数据只让说明暂不可用，不能让 tooltip/渲染崩溃。
         }

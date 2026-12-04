@@ -2504,4 +2504,66 @@ public final class TarotGameTests {
         helper.succeed();
     }
 
+    /** job-tarot-10: 创建卡牌写入指纹；缺指纹旧牌与指纹失配热重载牌经 inventoryTick 自动刷新；匹配时保持 F073 零反序列化跳过；client appendHoverText 不校验指纹。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void cardTooltipCacheRefreshesWhenFingerprintMissingOrMismatched(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            long liveFp = TarotRuntime.cardLoader().dataFingerprint();
+            helper.assertTrue(liveFp != 0L, "服务端重载后 TarotCardLoader.dataFingerprint() 应非零");
+
+            ItemStack stack = TarotCardItem.create(
+                    TarotRegistry.TAROT_CARD.get(), 0, TarotQuality.R, true, player.getUUID());
+            CompoundTag tag = stack.getOrCreateTag();
+            helper.assertTrue(tag.getLong("EffectTooltipFingerprint") == liveFp,
+                    "create() 必须把当前数据包指纹写入 NBT");
+
+            // 1. 兼容旧档: 缺 EffectTooltipFingerprint 且缓存为旧文本 -> inventoryTick 自动重写并补齐指纹。
+            net.minecraft.nbt.ListTag legacyList = new net.minecraft.nbt.ListTag();
+            legacyList.add(net.minecraft.nbt.StringTag.valueOf("{\"text\":\"legacy-stale\"}"));
+            tag.put("EffectTooltip", legacyList);
+            tag.putInt("EffectTooltipVersion", 1);
+            tag.remove("EffectTooltipFingerprint");
+            stack.inventoryTick(level, player, 0, false);
+            helper.assertTrue(tag.getLong("EffectTooltipFingerprint") == liveFp,
+                    "缺指纹旧牌 inventoryTick 后应补写当前指纹");
+            helper.assertFalse("{\"text\":\"legacy-stale\"}".equals(
+                    tag.getList("EffectTooltip", net.minecraft.nbt.Tag.TAG_STRING).getString(0)),
+                    "缺指纹旧牌的旧缓存文案必须被刷新");
+
+            // 2. 数据包热重载: 指纹失配 -> inventoryTick 自动重写并更新指纹。
+            net.minecraft.nbt.ListTag staleList = new net.minecraft.nbt.ListTag();
+            staleList.add(net.minecraft.nbt.StringTag.valueOf("{\"text\":\"reloaded-stale\"}"));
+            tag.put("EffectTooltip", staleList);
+            tag.putLong("EffectTooltipFingerprint", liveFp ^ 0x55AA55AAL);
+            stack.inventoryTick(level, player, 0, false);
+            helper.assertTrue(tag.getLong("EffectTooltipFingerprint") == liveFp,
+                    "指纹失配的卡牌 inventoryTick 后应更新为当前指纹");
+            helper.assertFalse("{\"text\":\"reloaded-stale\"}".equals(
+                    tag.getList("EffectTooltip", net.minecraft.nbt.Tag.TAG_STRING).getString(0)),
+                    "指纹失配的旧缓存文案必须被刷新");
+
+            // 3. 稳态匹配: 指纹一致时 inventoryTick 直接跳过 (保留 F073 零反序列化热路径)。
+            net.minecraft.nbt.ListTag steadyList = new net.minecraft.nbt.ListTag();
+            steadyList.add(net.minecraft.nbt.StringTag.valueOf("{\"text\":\"cached-steady\"}"));
+            tag.put("EffectTooltip", steadyList);
+            stack.inventoryTick(level, player, 0, false);
+            helper.assertTrue("{\"text\":\"cached-steady\"}".equals(
+                    tag.getList("EffectTooltip", net.minecraft.nbt.Tag.TAG_STRING).getString(0)),
+                    "指纹一致时 inventoryTick 不应重复重写缓存");
+
+            // 4. 专用服务器客户端兜底: appendHoverText 不校验指纹 (客户端 loader 指纹为 0)。
+            tag.putLong("EffectTooltipFingerprint", liveFp ^ 1L);
+            List<net.minecraft.network.chat.Component> tooltip = new ArrayList<>();
+            TarotRegistry.TAROT_CARD.get().appendHoverText(
+                    stack, null, tooltip, net.minecraft.world.item.TooltipFlag.NORMAL);
+            boolean sawCached = tooltip.stream().anyMatch(c -> "cached-steady".equals(c.getString()));
+            helper.assertTrue(sawCached, "appendHoverText 必须保留服务端同步的 NBT 缓存而不校验客户端指纹");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
 }

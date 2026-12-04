@@ -128,6 +128,39 @@ public final class TarotCardValidationGameTests {
         helper.succeed();
     }
 
+    /** job-tarot-10: 重载生成确定性非零指纹；数值改动后指纹变化；失败重载保留旧指纹。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void reloadDataFingerprintTracksContentAndPreservesOnFailure(GameTestHelper helper) {
+        TarotCardLoader loader = new TarotCardLoader();
+        helper.assertTrue(loader.dataFingerprint() == 0L, "未加载前 dataFingerprint 应为 0");
+
+        Map<ResourceLocation, JsonElement> valid = loadBuiltinMap(helper);
+        loader.apply(valid, null, InactiveProfiler.INSTANCE);
+        long first = loader.dataFingerprint();
+        helper.assertTrue(first != 0L, "加载完成后 dataFingerprint 必须非零");
+
+        // 同内容再次重载应产生完全一致的指纹。
+        loader.apply(deepCopyMap(valid), null, InactiveProfiler.INSTANCE);
+        helper.assertTrue(loader.dataFingerprint() == first, "相同数据包重载后指纹应稳定不变");
+
+        // 修改任意合法数值后指纹必须变化。
+        Map<ResourceLocation, JsonElement> tweaked = deepCopyMap(valid);
+        JsonObject foolShiny = tweaked.get(keyOf(TarotArcana.FOOL)).getAsJsonObject().getAsJsonObject("shiny");
+        int origCd = foolShiny.get("cooldownTicks").getAsInt();
+        foolShiny.addProperty("cooldownTicks", origCd + 20);
+        loader.apply(tweaked, null, InactiveProfiler.INSTANCE);
+        long second = loader.dataFingerprint();
+        helper.assertTrue(second != 0L && second != first, "牌效 JSON 数值变化后 dataFingerprint 必须改变");
+
+        // 重载失败不得覆盖已生效指纹。
+        Map<ResourceLocation, JsonElement> broken = deepCopyMap(tweaked);
+        broken.get(keyOf(TarotArcana.FOOL)).getAsJsonObject().getAsJsonObject("shiny")
+                .addProperty("cooldownTicks", 0);
+        assertApplyRejectsWithCard(helper, loader, broken, "00_fool", "cooldownTicks");
+        helper.assertTrue(loader.dataFingerprint() == second, "失败重载必须保留旧 dataFingerprint");
+        helper.succeed();
+    }
+
     private static void assertApplyRejectsWithCard(GameTestHelper helper,
                                                    TarotCardLoader loader,
                                                    Map<ResourceLocation, JsonElement> map,

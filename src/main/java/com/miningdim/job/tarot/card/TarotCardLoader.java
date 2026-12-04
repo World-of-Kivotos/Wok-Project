@@ -33,8 +33,12 @@ public final class TarotCardLoader extends SimpleJsonResourceReloadListener {
     private static final Gson GSON = new GsonBuilder().create();
     /** 数据目录: data/<ns>/tarot/cards/*.json (SimpleJsonResourceReloadListener 的 directory 参数)。 */
     private static final String DIRECTORY = "tarot/cards";
+    private static final long FNV1A_OFFSET_BASIS = 0xcbf29ce484222325L;
+    private static final long FNV1A_PRIME = 0x100000001b3L;
 
     private volatile Map<TarotArcana, TarotCardData> cards = new EnumMap<>(TarotArcana.class);
+    /** 当前已加载 22 张牌 JSON 的 64 位 FNV-1a 指纹; 0 表示尚未加载 (例如专用服务器客户端或首次重载前)。 */
+    private volatile long dataFingerprint = 0L;
 
     public TarotCardLoader() {
         super(GSON, DIRECTORY);
@@ -49,6 +53,7 @@ public final class TarotCardLoader extends SimpleJsonResourceReloadListener {
         // 读取复用), 即物理文件去掉 .json 的形态; 用同一 converter 的 fileToId 把它折算成 listener 实际入表的键,
         // 否则拿带前缀的 dataKey 直查 parsed 必然 miss -> 误报"缺张"导致服务端数据包加载失败、整套 GameTest 跑不起来。
         FileToIdConverter idConverter = FileToIdConverter.json(DIRECTORY);
+        long hash = FNV1A_OFFSET_BASIS;
         for (TarotArcana arcana : TarotArcana.values()) {
             ResourceLocation resourcePath = arcana.dataKey();
             ResourceLocation physicalFile = new ResourceLocation(resourcePath.getNamespace(), resourcePath.getPath() + ".json");
@@ -68,8 +73,14 @@ public final class TarotCardLoader extends SimpleJsonResourceReloadListener {
                         "Invalid tarot card datapack entry '" + resourcePath + "': " + e.getMessage(), e);
             }
             loaded.put(arcana, data);
+            hash = fnv1aUpdate(hash, Integer.toString(arcana.cardId()));
+            hash = fnv1aUpdateChar(hash, ':');
+            hash = fnv1aUpdate(hash, el.toString());
+            hash = fnv1aUpdateChar(hash, '\n');
         }
+        // 先发布 cards 再发布非零指纹，保证看到新指纹的读线程必然可见新表 (volatile happens-before)。
         this.cards = loaded;
+        this.dataFingerprint = hash == 0L ? 1L : hash;
         LOGGER.info("[miningdim] loaded {} tarot card effect tables", loaded.size());
     }
 
@@ -86,5 +97,29 @@ public final class TarotCardLoader extends SimpleJsonResourceReloadListener {
     /** 是否已加载全部 22 张 (供用牌前快速判定; 未加载时 use 应拒绝并提示)。 */
     public boolean isLoaded() {
         return cards.size() == TarotArcana.COUNT;
+    }
+
+    /**
+     * 当前已加载 22 张牌 JSON 的内容指纹; 未加载或重载从未成功时返回 {@code 0L}，成功加载后恒非零。
+     * 重载失败抛出时保留旧表与旧指纹。
+     */
+    public long dataFingerprint() {
+        return dataFingerprint;
+    }
+
+    private static long fnv1aUpdate(long hash, String text) {
+        long h = hash;
+        for (int i = 0; i < text.length(); i++) {
+            h = fnv1aUpdateChar(h, text.charAt(i));
+        }
+        return h;
+    }
+
+    private static long fnv1aUpdateChar(long hash, char c) {
+        long h = hash ^ (c & 0xffL);
+        h *= FNV1A_PRIME;
+        h ^= (c >>> 8) & 0xffL;
+        h *= FNV1A_PRIME;
+        return h;
     }
 }

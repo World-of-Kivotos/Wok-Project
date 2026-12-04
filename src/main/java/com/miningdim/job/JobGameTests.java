@@ -3,9 +3,14 @@ package com.miningdim.job;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.effect.VulnerabilityEffect;
 import com.miningdim.entry.MiningPlayerData;
+import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.eventbus.api.BusBuilder;
+import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -418,6 +423,30 @@ public final class JobGameTests {
         reloaded.deserializeNBT(migrated.serializeNBT());
         helper.assertTrue(reloaded.jobProgress(JobId.MINER).xp() == 2_000L,
                 "post-migration grant persists through entry NBT round-trip");
+        helper.succeed();
+    }
+
+    /**
+     * job-core-miner-02 回归: JobServiceImpl 无状态且只在 mod 构造期注入一次; 收到 ServerStoppingEvent 时
+     * 不得清空 JobServices, 否则同进程二次进单人档或退单人后连远程公服必抛 IllegalStateException。
+     * 严禁向全局 MinecraftForge.EVENT_BUS 投递 ServerStoppingEvent, 使用隔离总线避免污染其它子系统门面。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void jobServiceSurvivesServerStoppingEvent(GameTestHelper helper) {
+        IJobService live = JobServices.jobService();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        IEventBus isolatedBus = BusBuilder.builder().build();
+        isolatedBus.register(new JobFrameworkSystem());
+        try {
+            isolatedBus.post(new ServerStoppingEvent(helper.getLevel().getServer()));
+            helper.assertTrue(JobServices.jobService() == live,
+                    "ServerStoppingEvent 后 JobServices 必须仍持有原无状态门面实例");
+            helper.assertTrue(JobServices.jobService().level(player, JobId.MINER) == JobXpCurve.MIN_LEVEL,
+                    "停服事件后仍须能正常读取玩家职业等级 (初始 L1)");
+        } finally {
+            JobServices.registerJobService(live);
+            MockGameTestPlayers.logout(player);
+        }
         helper.succeed();
     }
 }

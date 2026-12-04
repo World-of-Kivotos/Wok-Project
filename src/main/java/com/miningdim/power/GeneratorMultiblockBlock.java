@@ -34,6 +34,8 @@ import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.block.state.properties.EnumProperty;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.event.ForgeEventFactory;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -170,6 +172,20 @@ public final class GeneratorMultiblockBlock extends Block implements EntityBlock
         }
 
         Direction facing = state.getValue(FACING);
+        if (placer != null) {
+            // 补格前逐格走 Forge 放置事件检查 (power-02), 防止锚点贴边而其余 11 格伸入受保护领地。
+            for (Part part : Part.values()) {
+                if (part == ANCHOR_PART) {
+                    continue;
+                }
+                BlockPos targetPos = partPos(pos, facing, part);
+                if (ForgeEventFactory.onBlockPlace(placer,
+                        BlockSnapshot.create(level.dimension(), level, targetPos), Direction.UP)) {
+                    rollbackRejectedPlacement(level, pos, placer, stack);
+                    return;
+                }
+            }
+        }
         for (Part part : Part.values()) {
             if (part != ANCHOR_PART) {
                 level.setBlock(partPos(pos, facing, part), state.setValue(PART, part), Block.UPDATE_ALL);
@@ -177,6 +193,32 @@ public final class GeneratorMultiblockBlock extends Block implements EntityBlock
         }
         if (level instanceof ServerLevel serverLevel) {
             GeneratorBlockEntity.ensureLegacyEntities(serverLevel, pos);
+        }
+    }
+
+    private static void rollbackRejectedPlacement(Level level, BlockPos anchorPos,
+                                                  LivingEntity placer, ItemStack stack) {
+        CLEARING_STRUCTURE.set(true);
+        try {
+            if (level.captureBlockSnapshots && !level.capturedBlockSnapshots.isEmpty()) {
+                level.restoringBlockSnapshots = true;
+                try {
+                    for (int i = level.capturedBlockSnapshots.size() - 1; i >= 0; i--) {
+                        level.capturedBlockSnapshots.get(i).restore(true, false);
+                    }
+                } finally {
+                    level.restoringBlockSnapshots = false;
+                }
+                level.capturedBlockSnapshots.clear();
+            } else {
+                level.setBlock(anchorPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+            }
+        } finally {
+            CLEARING_STRUCTURE.remove();
+        }
+        // BlockItem#place 在 setPlacedBy 返回后对非创造玩家执行 stack.shrink(1), 此处预补 1 个以原样退还。
+        if (!stack.isEmpty() && (!(placer instanceof Player player) || !player.getAbilities().instabuild)) {
+            stack.grow(1);
         }
     }
 

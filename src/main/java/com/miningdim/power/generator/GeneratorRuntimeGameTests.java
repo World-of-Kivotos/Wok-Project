@@ -6,27 +6,34 @@ import com.miningdim.power.PowerRegistry;
 import com.miningdim.power.cable.ConductorMaterial;
 import com.miningdim.power.grid.VoltageClass;
 import com.miningdim.testutil.EntityBaseline;
+import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Chicken;
 import net.minecraft.world.inventory.ContainerData;
 import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.energy.IEnergyStorage;
+import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
+
+import java.util.function.Consumer;
 
 @GameTestHolder(MiningConstants.MODID)
 @PrefixGameTestTemplate(false)
@@ -588,5 +595,131 @@ public final class GeneratorRuntimeGameTests {
                 helper.setBlock(relative, Blocks.AIR);
             }
         }
+    }
+
+    /** power-02: ExplosionEvent.Detonate 清空方块与实体后，仅移除发电机本体，邻块/欠压线缆/火点/玩家血量均不变。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void meltdownDetonateFilterCancelsBlocksCablesFiresAndDamage(GameTestHelper helper) {
+        BlockPos anchorRelative = new BlockPos(12, 12, 12);
+        int radius = GeneratorSpec.MEDIUM.runtime().scatterRadius();
+        BlockPos anchor = helper.absolutePos(anchorRelative);
+        BlockPos lowCableRelative = anchorRelative.east(4);
+        BlockPos lowCableAbs = helper.absolutePos(lowCableRelative);
+        ServerPlayer victim = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        boolean[] sawDetonate = {false};
+        boolean[] sawCable = {false};
+        boolean[] sawVictim = {false};
+        Consumer<ExplosionEvent.Detonate> listener = event -> {
+            if (event.getLevel() == helper.getLevel()
+                    && event.getExplosion().getPosition().distanceToSqr(Vec3.atCenterOf(anchor)) < 0.01D) {
+                sawDetonate[0] = true;
+                sawCable[0] = event.getAffectedBlocks().contains(lowCableAbs);
+                sawVictim[0] = event.getAffectedEntities().contains(victim);
+                event.getAffectedBlocks().clear();
+                event.getAffectedEntities().clear();
+            }
+        };
+        try {
+            MinecraftForge.EVENT_BUS.addListener(listener);
+            for (BlockPos relative : BlockPos.betweenClosed(anchorRelative.offset(-3, -1, -3),
+                    anchorRelative.offset(3, 1, 3))) {
+                helper.setBlock(relative, relative.getY() == anchorRelative.getY() - 1 ? Blocks.DIRT : Blocks.GLASS);
+            }
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.MODERN_GENERATOR.get(),
+                    anchorRelative);
+            helper.setBlock(lowCableRelative, PowerRegistry.CABLES.get(ConductorMaterial.IRON).get());
+            int glassBefore = countBlocksInRadius(helper, anchorRelative, Blocks.GLASS, radius);
+            int dirtBefore = countBlocksInRadius(helper, anchorRelative, Blocks.DIRT, radius);
+
+            victim.setGameMode(GameType.SURVIVAL);
+            Vec3 center = Vec3.atCenterOf(anchor);
+            victim.teleportTo(center.x, center.y, center.z);
+            float healthBefore = victim.getHealth();
+
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE,
+                    fuelCore(GeneratorSpec.MEDIUM));
+            CompoundTag meltdown = controller.saveWithoutMetadata();
+            meltdown.putInt("storedFe", GeneratorSpec.MEDIUM.runtime().bufferCapacityFe());
+            meltdown.putDouble("temperature", GeneratorSpec.MEDIUM.runtime().meltdownTemperatureC()
+                    - GeneratorSpec.MEDIUM.runtime().maxRejectedTemperatureRiseCPerTick());
+            controller.load(meltdown);
+            controller.serverTick();
+
+            helper.assertTrue(sawDetonate[0] && sawCable[0] && sawVictim[0],
+                    "熔毁必须派发 ExplosionEvent.Detonate 并同时包含欠压线缆与范围内玩家");
+            helper.assertTrue(controller.state() == GeneratorState.MELTDOWN
+                            && helper.getLevel().getBlockState(anchor).isAir(),
+                    "即使 Detonate 清空受影响列表，熔毁发电机本体仍必须移除");
+            helper.assertTrue(countBlocksInRadius(helper, anchorRelative, Blocks.GLASS, radius) == glassBefore
+                            && countBlocksInRadius(helper, anchorRelative, Blocks.DIRT, radius) == dirtBefore,
+                    "Detonate 清空后不得破坏任何邻近方块");
+            helper.assertTrue(helper.getBlockState(lowCableRelative)
+                            .is(PowerRegistry.CABLES.get(ConductorMaterial.IRON).get()),
+                    "Detonate 清空后不得烧毁欠压线缆");
+            helper.assertTrue(countBlocksInRadius(helper, anchorRelative, Blocks.FIRE, radius) == 0,
+                    "Detonate 清空后不得在被保护坐标点火");
+            helper.assertTrue(Math.abs(victim.getHealth() - healthBefore) < 0.0001F,
+                    "Detonate 剔除玩家后不得造成伤害, 期望 " + healthBefore + " 实得 " + victim.getHealth());
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(listener);
+            dismantle(helper, anchorRelative);
+            clearSphere(helper, anchorRelative, radius);
+            MockGameTestPlayers.logout(victim);
+        }
+        helper.succeed();
+    }
+
+    /** power-02: ExplosionEvent.Start 被取消时，仅移除发电机本体，不破坏方块、不点火、不伤人。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void meltdownStartCancellationPreservesWorldAndRemovesGenerator(GameTestHelper helper) {
+        BlockPos anchorRelative = new BlockPos(12, 12, 12);
+        int radius = GeneratorSpec.LOW.runtime().scatterRadius();
+        BlockPos anchor = helper.absolutePos(anchorRelative);
+        ServerPlayer victim = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        boolean[] sawStart = {false};
+        Consumer<ExplosionEvent.Start> listener = event -> {
+            if (event.getLevel() == helper.getLevel()
+                    && event.getExplosion().getPosition().distanceToSqr(Vec3.atCenterOf(anchor)) < 0.01D) {
+                sawStart[0] = true;
+                event.setCanceled(true);
+            }
+        };
+        try {
+            MinecraftForge.EVENT_BUS.addListener(listener);
+            BlockPos sampleGlass = anchorRelative.east(2);
+            helper.setBlock(sampleGlass, Blocks.GLASS);
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    anchorRelative);
+            victim.setGameMode(GameType.SURVIVAL);
+            Vec3 center = Vec3.atCenterOf(anchor);
+            victim.teleportTo(center.x, center.y, center.z);
+            float healthBefore = victim.getHealth();
+
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE,
+                    fuelCore(GeneratorSpec.LOW));
+            CompoundTag meltdown = controller.saveWithoutMetadata();
+            meltdown.putInt("storedFe", GeneratorSpec.LOW.runtime().bufferCapacityFe());
+            meltdown.putDouble("temperature", GeneratorSpec.LOW.runtime().meltdownTemperatureC()
+                    - GeneratorSpec.LOW.runtime().maxRejectedTemperatureRiseCPerTick());
+            controller.load(meltdown);
+            controller.serverTick();
+
+            helper.assertTrue(sawStart[0], "熔毁必须先派发 ExplosionEvent.Start");
+            helper.assertTrue(controller.state() == GeneratorState.MELTDOWN
+                            && helper.getLevel().getBlockState(anchor).isAir(),
+                    "Start 取消后发电机本体仍必须移除");
+            helper.assertTrue(helper.getBlockState(sampleGlass).is(Blocks.GLASS),
+                    "Start 取消后不得破坏周围方块");
+            helper.assertTrue(countBlocksInRadius(helper, anchorRelative, Blocks.FIRE, radius) == 0,
+                    "Start 取消后不得点火");
+            helper.assertTrue(Math.abs(victim.getHealth() - healthBefore) < 0.0001F,
+                    "Start 取消后不得伤害范围内玩家");
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(listener);
+            dismantle(helper, anchorRelative);
+            clearSphere(helper, anchorRelative, radius);
+            MockGameTestPlayers.logout(victim);
+        }
+        helper.succeed();
     }
 }

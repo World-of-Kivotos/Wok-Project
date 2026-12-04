@@ -27,6 +27,8 @@ import net.minecraftforge.energy.IEnergyStorage;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.util.List;
+
 /**
  * 线缆网络的 GameTest。拓扑/缓冲用直接放置/破坏线缆断言并网与拆网及全网共享缓冲; 热学用合成端点 (无需注册测试方块)
  * 驱动真实 settle 循环, 断言"持续满载->网温升->有效吞吐降->撤载冷却回升"这条过载降效闭环端到端成立。
@@ -1212,5 +1214,70 @@ public final class EnergyCableGameTests {
         public boolean canReceive() {
             return true;
         }
+    }
+
+    /**
+     * power-06 回归: 模拟区块加载后 Forge 将新方块实体入队 freshBlockEntities，
+     * 同 tick 线缆被拆除为空气后，下一 tick 延迟执行的 onLoad 必须跳过，既不抛异常也不写入幽灵网络。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "energy_cable_discard")
+    public static void staleQueuedCableOnLoadAfterRemovalDoesNotRejoinNetwork(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos rel = new BlockPos(1, 1, 1);
+        BlockPos abs = helper.absolutePos(rel);
+        helper.setBlock(rel, Blocks.AIR);
+
+        BlockState copper = PowerRegistry.CABLES.get(ConductorMaterial.COPPER).get().defaultBlockState();
+        helper.setBlock(rel, copper);
+        BlockEntity raw = level.getBlockEntity(abs);
+        helper.assertTrue(raw instanceof EnergyCableBlockEntity, "放置铜缆后必须存在 EnergyCableBlockEntity");
+        EnergyCableBlockEntity stale = (EnergyCableBlockEntity) raw;
+
+        level.addFreshBlockEntities(List.of(stale));
+        helper.setBlock(rel, Blocks.AIR);
+
+        helper.runAfterDelay(2, () -> {
+            helper.assertTrue(manager.debugNetworkSize(abs) == 0,
+                    "已拆除线缆的延迟 onLoad 不得把坐标重新并入网络，实得大小 " + manager.debugNetworkSize(abs));
+            helper.succeed();
+        });
+    }
+
+    /**
+     * power-06 回归: 铜缆入队 freshBlockEntities 后同 tick 被替换为铁缆，
+     * 延迟 onLoad 发现 getBlockEntity(pos) != this 时必须跳过，不得用旧铜缆材质覆盖新铁缆网络容量。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "energy_cable_discard")
+    public static void staleQueuedCableOnLoadAfterReplacementDoesNotOverwriteNewCable(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos rel = new BlockPos(1, 1, 1);
+        BlockPos abs = helper.absolutePos(rel);
+        helper.setBlock(rel, Blocks.AIR);
+
+        BlockState copper = PowerRegistry.CABLES.get(ConductorMaterial.COPPER).get().defaultBlockState();
+        BlockState iron = PowerRegistry.CABLES.get(ConductorMaterial.IRON).get().defaultBlockState();
+        helper.setBlock(rel, copper);
+        BlockEntity raw = level.getBlockEntity(abs);
+        helper.assertTrue(raw instanceof EnergyCableBlockEntity, "放置铜缆后必须存在 EnergyCableBlockEntity");
+        EnergyCableBlockEntity stale = (EnergyCableBlockEntity) raw;
+
+        level.addFreshBlockEntities(List.of(stale));
+        helper.setBlock(rel, iron);
+        helper.assertTrue(level.getBlockEntity(abs) != stale, "同刻替换为铁缆后方块实体实例必须已更换");
+
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertTrue(manager.debugNetworkSize(abs) == 1,
+                        "替换后的铁缆必须维持单节点网络，实得大小 " + manager.debugNetworkSize(abs));
+                EnergyNetworkSnapshot snap = manager.snapshotAt(abs).orElseThrow();
+                helper.assertTrue(snap.bufferCapacityFe() == 256,
+                        "旧铜缆延迟 onLoad 不得覆盖铁缆 256 FE 缓冲口径，实得 " + snap.bufferCapacityFe());
+            } finally {
+                helper.setBlock(rel, Blocks.AIR);
+            }
+            helper.succeed();
+        });
     }
 }

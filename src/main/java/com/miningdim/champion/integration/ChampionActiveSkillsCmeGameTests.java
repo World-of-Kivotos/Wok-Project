@@ -224,7 +224,8 @@ public final class ChampionActiveSkillsCmeGameTests {
             try {
                 placeReadyPlayer(player, base.getX() + 0.5D, base.getY(), base.getZ() + 0.5D);
                 long now = level.getGameTime();
-                handler.seedChargingForTest(z1, level, AffixQuality.COMMON, now, 10_000.0D);
+                // 小男孩词条最低有效品质为超凡 (EPIC, aoePct=0.70); COMMON..RARE 为 0 占位不触发入伤。
+                handler.seedChargingForTest(z1, level, AffixQuality.EPIC, now, 10_000.0D);
 
                 handler.advanceCharges(level.getServer(), now);
 

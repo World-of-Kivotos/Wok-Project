@@ -1,7 +1,9 @@
 package com.miningdim.webui.server;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.miningdim.core.auth.PlayerLoginGate;
 import com.miningdim.network.MiningNetwork;
@@ -40,6 +42,8 @@ public final class WebUiServerDispatcher {
 
     /** 复用单一 Gson 实例构造 resultJson (无定制配置需求, 线程安全可静态共享)。 */
     private static final Gson GSON = new Gson();
+    /** 通用异常 WARN 日志与兜底回执 message 的最大字符数，防客户端可控长文本刷爆日志 (webui-host-02)。 */
+    static final int MAX_WARN_MESSAGE_CHARS = 256;
 
     /**
      * 回执超出下行上限时的替代回执 (见 {@link #respond})。
@@ -216,7 +220,7 @@ public final class WebUiServerDispatcher {
                 throw new WebUiBusinessException(WebUiErrorCodes.UNKNOWN_ACTION,
                         "unknown Web UI action: " + action, false);
             }
-            JsonObject payload = JsonParser.parseString(payloadJson).getAsJsonObject();
+            JsonObject payload = parsePayloadObject(payloadJson);
             String resultJson = handler.handle(sender, payload);
             respond(sender, requestId, true, resultJson);
         } catch (WebUiBusinessException e) {
@@ -225,11 +229,41 @@ public final class WebUiServerDispatcher {
                     action, sender.getName().getString(), requestId, e.errorCode(), e.getMessage());
             respond(sender, requestId, false, businessErrorJson(e));
         } catch (Exception e) {
-            // Gateway 兜底: 业务错误转为客户端可解析的失败回执, 并记日志保留现场; 不重抛打断网络线程。
-            LOGGER.warn("Web UI action '{}' failed for player {} (requestId={})",
-                    action, sender.getName().getString(), requestId, e);
-            respond(sender, requestId, false, errorJson(e.getMessage()));
+            // Gateway 兜底: 截断异常 message 至 256 字符防日志放大, 完整堆栈仅留 DEBUG (webui-host-02)。
+            String summary = truncateForLog(e.getMessage());
+            LOGGER.warn("Web UI action '{}' failed for player {} (requestId={}): {}: {}",
+                    action, sender.getName().getString(), requestId, e.getClass().getName(), summary);
+            LOGGER.debug("Web UI action '{}' failure stack trace (requestId={})", action, requestId, e);
+            respond(sender, requestId, false, errorJson(summary));
         }
+    }
+
+    /** 解析入站 payload 为 JSON 对象; 畸形 JSON 或非对象统一转为 INVALID_REQUEST 且绝不回显原文 (webui-host-02)。 */
+    static JsonObject parsePayloadObject(String payloadJson) {
+        if (payloadJson == null) {
+            throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "payload 必须是 JSON 对象", false);
+        }
+        JsonElement parsed;
+        try {
+            parsed = JsonParser.parseString(payloadJson);
+        } catch (JsonParseException e) {
+            throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "payload 必须是合法的 JSON 对象", false);
+        }
+        if (!parsed.isJsonObject()) {
+            throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "payload 必须是 JSON 对象", false);
+        }
+        return parsed.getAsJsonObject();
+    }
+
+    /** 截断非预期异常 message 至 {@link #MAX_WARN_MESSAGE_CHARS} 字符，避免长文本写入 WARN 日志。 */
+    static String truncateForLog(String message) {
+        if (message == null) {
+            return "unknown error";
+        }
+        if (message.length() <= MAX_WARN_MESSAGE_CHARS) {
+            return message;
+        }
+        return message.substring(0, MAX_WARN_MESSAGE_CHARS) + "...";
     }
 
     /**

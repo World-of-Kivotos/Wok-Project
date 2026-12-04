@@ -219,6 +219,9 @@ public final class ChampionBladeWaltzHandler {
                 continue; // 该候选落点不安全 (岩浆/火/虚空边缘/被塞墙): 试下一候选。
             }
             BlockPos landing = decision.landing();
+            if (!ChampionPhaseWalkHandler.noCollisionAt(level, mob, landing)) {
+                continue; // 禁塞墙: 该落点容不下冠军当前实体 AABB (如蜘蛛/巨大化)。
+            }
             double lx = landing.getX() + 0.5D;
             double ly = landing.getY();
             double lz = landing.getZ() + 0.5D;

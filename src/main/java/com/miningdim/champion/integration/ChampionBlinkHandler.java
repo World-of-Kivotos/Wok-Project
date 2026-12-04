@@ -202,8 +202,10 @@ public final class ChampionBlinkHandler {
                 continue; // 禁近硬闸 (环候选常态不触发; 防御性)。
             }
             BlockPos pos = BlockPos.containing(c[0], footY, c[1]);
-            if (KnockbackSafetyGuard.evaluateLanding(level, pos).outcome() == KnockbackSafetyGuard.Outcome.SAFE) {
-                chosen = pos;
+            KnockbackSafetyGuard.Decision decision = KnockbackSafetyGuard.evaluateLanding(level, pos);
+            if (decision.outcome() == KnockbackSafetyGuard.Outcome.SAFE
+                    && ChampionPhaseWalkHandler.noCollisionAt(level, mob, decision.landing())) {
+                chosen = decision.landing();
                 break;
             }
         }
@@ -266,6 +268,24 @@ public final class ChampionBlinkHandler {
                     mob.getType().getDescriptionId(),
                     String.format("%.1f", lx), String.format("%.1f", ly), String.format("%.1f", lz));
         }
+    }
+
+    /** 供同包 GameTest 直测选点起预兆逻辑，返回是否成功锁定预兆落点。 */
+    boolean tryBeginPremonitionForTest(Mob mob, ServerLevel level, ServerPlayer target,
+                                       AffixQuality quality, long nowTick) {
+        BlinkState state = stateByChampion.computeIfAbsent(mob.getUUID(),
+                k -> new BlinkState(level.dimension()));
+        state.phase = Phase.CHARGING;
+        state.landing = null;
+        state.lastTouchedTick = nowTick;
+        beginPremonitionOrSkip(mob, level, target, quality, state, nowTick);
+        return state.phase == Phase.PREMONITION;
+    }
+
+    /** 供同包 GameTest 读取当前预兆锁定落点。 */
+    BlockPos premonitionLandingForTest(UUID championId) {
+        BlinkState state = stateByChampion.get(championId);
+        return state == null ? null : state.landing;
     }
 
     /** 冠军死亡: 摘 per-冠军状态防泄漏。 */

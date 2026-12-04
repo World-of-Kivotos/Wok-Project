@@ -412,18 +412,18 @@ public final class ChampionPhaseWalkHandler {
     }
 
     /**
-     * 冠军实体 AABB 摆到某方块中心脚位是否无碰撞 (禁塞墙判定)。按冠军当前体宽/体高在候选脚位构造 AABB, 过
-     * {@code level.noCollision(mob, box)} (排除自身); true = 容得下。手工构 AABB (而非 makeBoundingBox) 避免体型代理
-     * 词条改 pose 时的 API 分歧, 只依赖 getBbWidth/getBbHeight 两个稳定读。
+     * 冠军实体 AABB 摆到某方块中心脚位是否无碰撞 (禁塞墙判定，供灵体移动/闪光/战术传送/利刃华尔兹复用)。
+     * 按实体当前体宽/体高在候选脚位构造 AABB, 过 {@code level.noCollision(entity, box)} (排除自身); true = 容得下。
+     * 手工构 AABB (而非 makeBoundingBox) 避免体型代理词条改 pose 时的 API 分歧, 只依赖 getBbWidth/getBbHeight 两个稳定读。
      */
-    private static boolean noCollisionAt(ServerLevel level, Mob mob, BlockPos pos) {
+    static boolean noCollisionAt(ServerLevel level, LivingEntity entity, BlockPos pos) {
         double cx = pos.getX() + 0.5D;
         double cy = pos.getY();
         double cz = pos.getZ() + 0.5D;
-        double halfW = mob.getBbWidth() / 2.0D;
-        double height = mob.getBbHeight();
+        double halfW = entity.getBbWidth() / 2.0D;
+        double height = entity.getBbHeight();
         AABB box = new AABB(cx - halfW, cy, cz - halfW, cx + halfW, cy + height, cz + halfW);
-        return level.noCollision(mob, box);
+        return level.noCollision(entity, box);
     }
 
     /** 灵体拖尾鬼影粒子 (spec 9A.6 原版可见原语): SOUL + PORTAL 双层, 在冠军身体中段喷, 让纯原版客户端看得见穿墙的鬼影。 */

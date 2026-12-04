@@ -4,19 +4,27 @@ import com.miningdim.champion.AffixDef;
 import com.miningdim.champion.AffixQuality;
 import com.miningdim.champion.StarRank;
 import com.miningdim.core.MiningConstants;
+import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.monster.Spider;
 import net.minecraft.world.entity.monster.Zombie;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * launch/15-combat-minor 精英怪与主动技能回归用例
@@ -61,6 +69,75 @@ public final class ChampionCombatMinorGameTests {
                         && s.getStyle().getColor() != null
                         && s.getStyle().getColor().getValue() == tierRgb);
         helper.assertTrue(starHasTierColor, "星号段应保留 9★ 星级 signature 色");
+        helper.succeed();
+    }
+
+    /** champion-active-skills-08: 1 格宽石隧道中 1.4 宽蜘蛛冠军不得被闪光/战术传送/利刃华尔兹瞬移进墙。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void wideSpiderRejectedFromOneBlockTunnelAcrossBlinkSkills(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 12, 0));
+        Map<BlockPos, BlockState> saved = new LinkedHashMap<>();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        Spider spider = Objects.requireNonNull(EntityType.SPIDER.create(level));
+        try {
+            // 构造实心石块包围的 1 格宽隧道 (dx==0, dz in [-4..11]) 与 3x3 起点房 (dx,dz in [-1..1])。
+            for (int dx = -6; dx <= 6; dx++) {
+                for (int dz = -5; dz <= 12; dz++) {
+                    for (int dy = 0; dy <= 4; dy++) {
+                        boolean inTunnel = dy >= 1 && dy <= 3 && dx == 0 && dz >= -4 && dz <= 11;
+                        boolean inChamber = dy >= 1 && dy <= 3 && dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1;
+                        BlockPos pos = origin.offset(dx, dy, dz);
+                        saved.put(pos, level.getBlockState(pos));
+                        level.setBlock(pos, (inTunnel || inChamber)
+                                ? Blocks.AIR.defaultBlockState()
+                                : Blocks.STONE.defaultBlockState(), 2);
+                    }
+                }
+            }
+
+            double sx = origin.getX() + 0.5D;
+            double sy = origin.getY() + 1.0D;
+            double sz = origin.getZ() + 0.5D;
+            spider.moveTo(sx, sy, sz, 0.0F, 0.0F);
+            level.addFreshEntity(spider);
+            helper.assertTrue(spider.getBbWidth() > 1.0F, "前提: 蜘蛛体宽应大于 1 格");
+            helper.assertTrue(KnockbackSafetyGuard.evaluateLanding(level, origin.offset(0, 1, 8)).outcome()
+                    == KnockbackSafetyGuard.Outcome.SAFE, "前提: 隧道 1x2 柱应通过基础 evaluateLanding");
+            helper.assertTrue(ChampionPhaseWalkHandler.noCollisionAt(level, spider, origin.offset(0, 1, 0)),
+                    "前提: 3x3 起点房应容纳蜘蛛");
+            helper.assertFalse(ChampionPhaseWalkHandler.noCollisionAt(level, spider, origin.offset(0, 1, 8)),
+                    "前提: 1 格宽隧道应与蜘蛛碰撞箱冲突");
+
+            long now = level.getGameTime();
+            // 1. 闪光 (BLINK): 玩家面北站在 dz=+6，身后 dz=+8..+9 全是 1 格宽隧道 -> 放弃起预兆。
+            player.teleportTo(level, sx, sy, origin.getZ() + 6.5D, 180.0F, 0.0F);
+            ChampionBlinkHandler blink = new ChampionBlinkHandler();
+            boolean blinkLocked = blink.tryBeginPremonitionForTest(spider, level, player, AffixQuality.COMMON, now);
+            helper.assertFalse(blinkLocked,
+                    "闪光不得把宽体蜘蛛锁定进 1 格宽隧道, landing=" + blink.premonitionLandingForTest(spider.getUUID()));
+
+            // 2. 战术传送 (TACTICAL_BLINK): 玩家站在 dz=-3，远离方向 dz=+4..+8 全是 1 格宽隧道 -> 不位移。
+            player.teleportTo(level, sx, sy, origin.getZ() - 3.5D, 0.0F, 0.0F);
+            ChampionTacticalBlinkHandler tactical = new ChampionTacticalBlinkHandler();
+            tactical.attemptDisengage(level, spider, player, 3, "test");
+            helper.assertTrue(spider.distanceToSqr(sx, sy, sz) < 0.01D,
+                    "战术传送不得把宽体蜘蛛瞬移进 1 格宽隧道, pos=" + spider.position());
+
+            // 3. 利刃华尔兹 (BLADE_WALTZ): 玩家站在 dz=+6 (距蜘蛛 6 格 <= 12)，周围 1.5/2.0 环落点全是 1 格宽隧道 -> 跳过。
+            player.teleportTo(level, sx, sy, origin.getZ() + 6.5D, 180.0F, 0.0F);
+            ChampionBladeWaltzHandler waltz = new ChampionBladeWaltzHandler();
+            waltz.seedStrikingForTest(spider, level, player.getUUID(), AffixQuality.COMMON, now);
+            waltz.advanceActiveCombos(level.getServer(), now);
+            helper.assertTrue(spider.distanceToSqr(sx, sy, sz) < 0.01D,
+                    "利刃华尔兹不得把宽体蜘蛛瞬移进 1 格宽隧道, pos=" + spider.position());
+        } finally {
+            MockGameTestPlayers.logout(player);
+            spider.discard();
+            for (Map.Entry<BlockPos, BlockState> entry : saved.entrySet()) {
+                level.setBlock(entry.getKey(), entry.getValue(), 2);
+            }
+        }
         helper.succeed();
     }
 

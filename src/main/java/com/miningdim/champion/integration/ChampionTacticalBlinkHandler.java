@@ -181,8 +181,8 @@ public final class ChampionTacticalBlinkHandler {
      * 落点流程 (两路共用): 沿远离玩家方向逐档取候选 (4-8 格 + 扇形摆动), 逐个过 KnockbackSafetyGuard 求首个安全
      * 落点, 再经脱离约束硬闸复核 (落点须比当前更远离玩家), 首个通过即瞬移。全拒则本次放弃 (走冷却)。
      */
-    private void attemptDisengage(ServerLevel level, LivingEntity champion, ServerPlayer player,
-                                  int star, String trigger) {
+    void attemptDisengage(ServerLevel level, LivingEntity champion, ServerPlayer player,
+                          int star, String trigger) {
         double px = player.getX();
         double py = player.getY();
         double pz = player.getZ();
@@ -200,6 +200,9 @@ public final class ChampionTacticalBlinkHandler {
                 continue; // 该候选落点不安全 (岩浆/火/虚空边缘/被塞墙): 试下一档。
             }
             BlockPos landing = decision.landing();
+            if (!ChampionPhaseWalkHandler.noCollisionAt(level, champion, landing)) {
+                continue; // 禁塞墙: 该落点容不下冠军当前实体 AABB (如蜘蛛/巨大化)。
+            }
             double lx = landing.getX() + 0.5D;
             double ly = landing.getY();
             double lz = landing.getZ() + 0.5D;

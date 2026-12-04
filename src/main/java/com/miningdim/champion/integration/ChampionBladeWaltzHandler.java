@@ -34,7 +34,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -130,22 +129,22 @@ public final class ChampionBladeWaltzHandler {
      * 每 tick 推进在册活动连段: 遍历状态表, 仅处理 TELEGRAPH/STRIKING 条目 (按维度 O(1) 检出实体)。实体消失/死亡/非
      * Mob -&gt; 摘除 (连段作废); 否则按相位推进 (预兆/突袭)。活动条目每 tick 刷触达, 绝不被 TTL 回收。
      */
-    private void advanceActiveCombos(MinecraftServer server, long nowTick) {
-        Iterator<Map.Entry<UUID, BladeWaltzState>> it = stateByChampion.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, BladeWaltzState> entry = it.next();
-            BladeWaltzState state = entry.getValue();
-            if (state.phase == Phase.CHARGING) {
-                continue; // 冷却态: 由 1s 扫描推进, 此处不动。
+    void advanceActiveCombos(MinecraftServer server, long nowTick) {
+        // 遍历键快照: advanceStriking -> applyStrikeDamage 调 target.hurt 可能触发同步反伤致死冠军并在
+        // onChampionDeath 内 remove, 直接迭代 HashMap entrySet 会抛 ConcurrentModificationException (champion-active-skills-01)。
+        for (UUID championId : List.copyOf(stateByChampion.keySet())) {
+            BladeWaltzState state = stateByChampion.get(championId);
+            if (state == null || state.phase == Phase.CHARGING) {
+                continue; // 已在同刻摘除, 或冷却态 (由 1s 扫描推进)。
             }
             ServerLevel level = server.getLevel(state.dimension);
             if (level == null) {
-                it.remove(); // 维度卸载: 连段作废。
+                stateByChampion.remove(championId, state); // 维度卸载: 连段作废。
                 continue;
             }
-            Entity found = level.getEntity(entry.getKey());
+            Entity found = level.getEntity(championId);
             if (!(found instanceof Mob mob) || !mob.isAlive()) {
-                it.remove(); // despawn/卸载/死亡/非 Mob: 连段作废, 摘除。
+                stateByChampion.remove(championId, state); // despawn/卸载/死亡/非 Mob: 连段作废, 摘除。
                 continue;
             }
             state.lastTouchedTick = nowTick; // 活动连段刷触达 (防中途被 TTL 回收)。
@@ -355,6 +354,23 @@ public final class ChampionBladeWaltzHandler {
         // 连段结束 (低频, 每套至多一次): 不经诊断门控, 真服对账必打。
         LOGGER.info("skill-blade-waltz combo-end champion={} reason={}",
                 mob.getType().getDescriptionId(), reason);
+    }
+
+    void seedStrikingForTest(Mob mob, ServerLevel level, UUID targetId,
+                             AffixQuality quality, long nextStrikeTick) {
+        BladeWaltzState state = new BladeWaltzState(level.dimension());
+        state.phase = Phase.STRIKING;
+        state.targetId = targetId;
+        state.quality = quality;
+        state.plannedStrikes = 2;
+        state.strikeIndex = 0;
+        state.nextStrikeTick = nextStrikeTick;
+        state.lastTouchedTick = nextStrikeTick;
+        stateByChampion.put(mob.getUUID(), state);
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return stateByChampion.containsKey(championId);
     }
 
     /** 冠军死亡: 摘 per-冠军连段状态防泄漏。 */

@@ -35,7 +35,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -125,24 +124,27 @@ public final class ChampionLittleBoyHandler {
      * 每 tick 推进在册蓄力: 实体消失/死亡 -&gt; 摘除 (自然终止无引爆); 打断达标 -&gt; 失败大爆; 蓄力满 -&gt; 引爆;
      * 蓄力中 -&gt; 逐 tick 光柱 + 周期警告/不祥音。
      */
-    private void advanceCharges(MinecraftServer server, long nowTick) {
-        Iterator<Map.Entry<UUID, ChargeState>> it = chargingByChampion.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, ChargeState> entry = it.next();
-            ChargeState state = entry.getValue();
-            LivingEntity champion = resolve(server, state.dimension, entry.getKey());
+    void advanceCharges(MinecraftServer server, long nowTick) {
+        // 遍历键快照 + 双参条件摘除: detonate 调 player.hurt 可能触发同步反伤致死冠军并在 onChampionDeath 内 remove,
+        // 原先即使只有单条目也会在紧随其后的 it.remove() 抛 ConcurrentModificationException (champion-active-skills-01)。
+        for (UUID championId : List.copyOf(chargingByChampion.keySet())) {
+            ChargeState state = chargingByChampion.get(championId);
+            if (state == null) {
+                continue;
+            }
+            LivingEntity champion = resolve(server, state.dimension, championId);
             if (champion == null || !champion.isAlive() || !(champion.level() instanceof ServerLevel level)) {
-                it.remove(); // 蓄力期死亡/despawn/区块卸载: 自然终止, 无引爆 (removeAffix 已在起手落定)。
+                chargingByChampion.remove(championId, state); // 蓄力期死亡/despawn/区块卸载: 自然终止, 无引爆 (removeAffix 已在起手落定)。
                 continue;
             }
             if (ChampionLittleBoyPlan.isInterrupted(state.accumulatedPlayerDamage, state.interruptThreshold)) {
                 onInterrupted(champion, level, state);
-                it.remove();
+                chargingByChampion.remove(championId, state);
                 continue;
             }
             if (nowTick >= state.chargeEndTick) {
                 detonate(champion, level, state);
-                it.remove();
+                chargingByChampion.remove(championId, state);
                 continue;
             }
             // 蓄力中: 光柱每 tick, 警告/不祥音周期。
@@ -240,6 +242,16 @@ public final class ChampionLittleBoyHandler {
                     event.getEntity().getType().getDescriptionId(), String.format("%.1f", amount),
                     String.format("%.1f", state.accumulatedPlayerDamage), String.format("%.1f", state.interruptThreshold));
         }
+    }
+
+    void seedChargingForTest(LivingEntity champion, ServerLevel level,
+                             AffixQuality quality, long chargeEndTick, double interruptThreshold) {
+        chargingByChampion.put(champion.getUUID(),
+                new ChargeState(level.dimension(), chargeEndTick, quality, interruptThreshold));
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return chargingByChampion.containsKey(championId);
     }
 
     /** 蓄力期冠军死亡: 摘状态自然终止 (无引爆; removeAffix 已在起手落定, 死亡不复活词条)。 */

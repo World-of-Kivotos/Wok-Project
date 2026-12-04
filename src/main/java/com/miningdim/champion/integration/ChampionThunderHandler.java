@@ -31,7 +31,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -125,18 +124,18 @@ public final class ChampionThunderHandler {
      * (预兆作废); 未到点 -&gt; 隔帧喷各落点预兆粒子环 (锁定落点, 不追踪玩家); 到点 -&gt; 逐落点落雷 + AOE + 免疫缓冲,
      * 回 CHARGING。
      */
-    private void advanceTelegraphs(MinecraftServer server, long nowTick) {
-        Iterator<Map.Entry<UUID, ThunderState>> it = stateByChampion.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, ThunderState> entry = it.next();
-            ThunderState state = entry.getValue();
-            if (state.phase != Phase.TELEGRAPH) {
-                continue; // charging: 由 1s 扫描推进, 此处不动。
+    void advanceTelegraphs(MinecraftServer server, long nowTick) {
+        // 遍历键快照: executeStrikes 调 player.hurt 可能触发同步反伤致死冠军并在 onChampionDeath 内 remove,
+        // 直接迭代 HashMap entrySet 会抛 ConcurrentModificationException 崩服 (champion-active-skills-01)。
+        for (UUID championId : List.copyOf(stateByChampion.keySet())) {
+            ThunderState state = stateByChampion.get(championId);
+            if (state == null || state.phase != Phase.TELEGRAPH) {
+                continue; // 已在同刻摘除, 或 CHARGING (由 1s 扫描推进)。
             }
-            LivingEntity entity = resolve(server, state.dimension, entry.getKey());
+            LivingEntity entity = resolve(server, state.dimension, championId);
             if (entity == null || !entity.isAlive() || !(entity instanceof Mob mob)
                     || !(entity.level() instanceof ServerLevel level)) {
-                it.remove(); // despawn/卸载/死亡/非 Mob: 预兆作废, 摘除。
+                stateByChampion.remove(championId, state); // despawn/卸载/死亡/非 Mob: 预兆作废, 摘除。
                 continue;
             }
             if (nowTick >= state.warningEndTick) {
@@ -347,6 +346,22 @@ public final class ChampionThunderHandler {
             double pz = centerZ + radius * Math.sin(angle);
             level.sendParticles(ParticleTypes.ELECTRIC_SPARK, px, y + 0.1D, pz, 1, 0.0D, 0.0D, 0.0D, 0.0D);
         }
+    }
+
+    void seedTelegraphForTest(Mob mob, ServerLevel level, double x, double y, double z,
+                              AffixQuality quality, long warningEndTick) {
+        ThunderState state = new ThunderState(level.dimension());
+        state.phase = Phase.TELEGRAPH;
+        state.strikePoints = List.of(new ChampionThunderPlan.BlastPoint(x, z));
+        state.strikeY = y;
+        state.castQuality = quality;
+        state.warningEndTick = warningEndTick;
+        state.lastTouchedTick = warningEndTick;
+        stateByChampion.put(mob.getUUID(), state);
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return stateByChampion.containsKey(championId);
     }
 
     /** 冠军死亡: 摘 per-冠军状态防泄漏。 */

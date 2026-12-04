@@ -16,8 +16,13 @@ import org.slf4j.LoggerFactory;
 import java.sql.Connection;
 
 /**
- * OP 经济管理命令。{@code /economy grant <target> <credit> <azure>} 仅允许权限等级 2 及以上执行，
- * 通过 {@link IEconomyService#grantBundle} 原子发放双币，并把操作者、目标、金额及结果余额写入服务端日志。
+ * OP 经济管理命令。
+ * <ul>
+ *   <li>{@code /economy grant <target> <credit> <azure>}: 权限等级 2+，允许单币为 0（双 0 拒），
+ *       双币走 {@link IEconomyService#grantBundle}、单币走 {@link IEconomyService#grant}，审计日志格式保持稳定。</li>
+ *   <li>{@code /economy balance <target>}: 权限等级 2+，查询在线目标当前双币余额。</li>
+ *   <li>{@code /economy stats [days]}: 权限等级 2+，查询 SQLite 货币流水与 M0 统计。</li>
+ * </ul>
  */
 public final class EconomyCommands {
 
@@ -35,9 +40,12 @@ public final class EconomyCommands {
                 .requires(source -> source.hasPermission(OP_LEVEL))
                 .then(Commands.literal("grant")
                         .then(Commands.argument("target", EntityArgument.player())
-                                .then(Commands.argument("credit", LongArgumentType.longArg(1L))
-                                        .then(Commands.argument("azure", LongArgumentType.longArg(1L))
+                                .then(Commands.argument("credit", LongArgumentType.longArg(0L))
+                                        .then(Commands.argument("azure", LongArgumentType.longArg(0L))
                                                 .executes(EconomyCommands::grant)))))
+                .then(Commands.literal("balance")
+                        .then(Commands.argument("target", EntityArgument.player())
+                                .executes(EconomyCommands::balance)))
                 .then(Commands.literal("stats")
                         .executes(context -> stats(context, DEFAULT_STATS_DAYS))
                         .then(Commands.argument("days", IntegerArgumentType.integer(
@@ -56,12 +64,31 @@ public final class EconomyCommands {
             return 0;
         }
 
+        if (creditAmount == 0L && azureAmount == 0L) {
+            source.sendFailure(Component.translatable("message.miningdim.economy.grant_zero"));
+            return 0;
+        }
+
         IEconomyService economy = EconomyServices.economyService();
         try {
-            if (economy instanceof EconomyService service) {
-                service.grantBundleWithReason(target, creditAmount, azureAmount, ADMIN_GRANT_REASON);
+            if (creditAmount > 0L && azureAmount > 0L) {
+                if (economy instanceof EconomyService service) {
+                    service.grantBundleWithReason(target, creditAmount, azureAmount, ADMIN_GRANT_REASON);
+                } else {
+                    economy.grantBundle(target, creditAmount, azureAmount);
+                }
+            } else if (creditAmount > 0L) {
+                if (economy instanceof EconomyService service) {
+                    service.grantWithReason(target, Currency.CREDIT, creditAmount, ADMIN_GRANT_REASON);
+                } else {
+                    economy.grant(target, Currency.CREDIT, creditAmount);
+                }
             } else {
-                economy.grantBundle(target, creditAmount, azureAmount);
+                if (economy instanceof EconomyService service) {
+                    service.grantWithReason(target, Currency.AZURE, azureAmount, ADMIN_GRANT_REASON);
+                } else {
+                    economy.grant(target, Currency.AZURE, azureAmount);
+                }
             }
         } catch (EconomyException exception) {
             LOGGER.warn("[miningdim] economy admin grant rejected: issuer={} target={} targetUuid={} credit={} azure={} reason={}",
@@ -80,6 +107,22 @@ public final class EconomyCommands {
         source.sendSuccess(() -> Component.translatable(
                 "message.miningdim.economy.grant_done",
                 target.getGameProfile().getName(), creditAmount, azureAmount, resultingCredit, resultingAzure), true);
+        return 1;
+    }
+
+    private static int balance(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+        CommandSourceStack source = context.getSource();
+        ServerPlayer target = EntityArgument.getPlayer(context, "target");
+        if (!EconomyServices.isRegistered()) {
+            source.sendFailure(Component.translatable("message.miningdim.economy.not_ready"));
+            return 0;
+        }
+        IEconomyService economy = EconomyServices.economyService();
+        long credit = economy.creditBalance(target);
+        long azure = economy.heartstoneBalance(target);
+        source.sendSuccess(() -> Component.translatable(
+                "message.miningdim.economy.balance",
+                target.getGameProfile().getName(), credit, azure), false);
         return 1;
     }
 

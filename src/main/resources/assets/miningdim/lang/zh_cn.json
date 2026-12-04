@@ -1015,6 +1015,8 @@
   "message.miningdim.economy.stats_row": "  [%1$s] %2$s: %3$s 笔, 净变动 %4$s",
   "message.miningdim.economy.stats_empty": "  统计窗口内无货币流水记录。",
   "message.miningdim.economy.stats_unavailable": "当前经济账本不支持 SQLite 流水查询。",
+  "message.miningdim.economy.grant_zero": "信用点与青辉石不能同时为 0。",
+  "message.miningdim.economy.balance": "%1$s 当前余额：%2$s 信用点 / %3$s 青辉石。",
   "item.miningdim.plasma_shield_nano": "纳米护盾",
   "item.miningdim.plasma_shield_light": "轻型电浆护盾",
   "item.miningdim.plasma_shield_heavy_ion": "重型离子盾",

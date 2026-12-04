@@ -778,9 +778,19 @@ public final class EnergyNetworkManager {
                     continue;
                 }
                 EnergyEndpointKey endpoint = new EnergyEndpointKey(neighbour, dir.getOpposite());
-                if (!isSyntheticEndpoint(endpoint) && !level.hasChunkAt(neighbour)) {
-                    trackPendingChunk(net, neighbour);
-                    continue;
+                if (!isSyntheticEndpoint(endpoint)) {
+                    if (!level.hasChunkAt(neighbour)) {
+                        trackPendingChunk(net, neighbour);
+                        continue;
+                    }
+                    BlockState neighbourState = level.getBlockState(neighbour);
+                    if (neighbourState.getBlock() instanceof EnergyProxyBlock proxy) {
+                        BlockPos hostPos = proxy.energyHostPos(neighbourState, neighbour);
+                        if (!hostPos.equals(neighbour) && !level.hasChunkAt(hostPos)) {
+                            trackPendingChunk(net, hostPos);
+                            continue;
+                        }
+                    }
                 }
                 if (capAt(level, endpoint) != null) {
                     rebuilt.add(endpoint);
@@ -940,7 +950,12 @@ public final class EnergyNetworkManager {
         BlockEntity be = level.getBlockEntity(endpoint.pos());
         if (be == null) {
             BlockState state = level.getBlockState(endpoint.pos());
-            if (state.getBlock() instanceof GeneratorMultiblockBlock
+            if (state.getBlock() instanceof EnergyProxyBlock proxy) {
+                BlockPos hostPos = proxy.energyHostPos(state, endpoint.pos());
+                if (!hostPos.equals(endpoint.pos()) && level.hasChunkAt(hostPos)) {
+                    be = level.getBlockEntity(hostPos);
+                }
+            } else if (state.getBlock() instanceof GeneratorMultiblockBlock
                     && state.getValue(GeneratorMultiblockBlock.PART) == GeneratorMultiblockBlock.PORT_PART) {
                 GeneratorBlockEntity.ensureLegacyEntities(level, endpoint.pos());
                 be = level.getBlockEntity(endpoint.pos());

@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +79,14 @@ public final class EnergyNetworkManager {
     private final ResourceKey<Level> dimension;
     /** 本维度累计随最后一根线缆一起消失的瞬态缓冲 (FE); 这条路径没有幸存网可挂账, 只能记在管理器上。 */
     private long discardedBufferFe;
+    /** 待在下次 level tick END 按网批量摘除的区块卸载线缆坐标 (power-12 / ops-perf-08)。 */
+    private final Set<BlockPos> pendingUnloads = new HashSet<>();
+    /** 本维度累计随整网区块卸载释放的瞬态缓冲 (FE; 区分玩家拆除的 discardedBufferFe)。 */
+    private long unloadedBufferFe;
+    /** 本维度累计因区块卸载整网清空的次数。 */
+    private long unloadedNetworkCount;
+    /** 累计执行 reindexComponents 的次数 (ops-perf-08 批量防退化只读探针)。 */
+    private long reindexCount;
 
     private EnergyNetworkManager(ResourceKey<Level> dimension) {
         this.dimension = dimension;
@@ -126,6 +135,7 @@ public final class EnergyNetworkManager {
 
     /** 线缆并入网: 无相邻线缆则建新网, 一个则加入, 多个则合并 (典型 add 为 O(1))。 */
     public void addCable(BlockPos pos, CableProfile material) {
+        pendingUnloads.remove(pos);
         EnergyNetwork existing = byCable.get(pos);
         if (existing != null) {
             int previousCapacity = existing.bufferCap();
@@ -190,6 +200,7 @@ public final class EnergyNetworkManager {
 
     /** 线缆离网: 拆掉旧网并对剩余成员重新 flood-fill 分量 (可能一分为多)。开销限于该网自身, 不涉全局。 */
     public void removeCable(BlockPos pos) {
+        pendingUnloads.remove(pos);
         EnergyNetwork net = byCable.get(pos);
         if (net == null) {
             return;
@@ -205,6 +216,54 @@ public final class EnergyNetworkManager {
         activeNetworks.remove(net);
 
         reindexComponents(survivors, net);
+    }
+
+    /**
+     * 登记因区块卸载离网的线缆 (power-12 / ops-perf-08): 推迟到同刻 LevelTick END 按网批量摘除，
+     * 避免单区块卸载 K 根线缆触发 O(K * N log N) 逐根重索引；整网卸载仅计卸载账并按网合记 DEBUG，不刷 WARN。
+     */
+    public void markUnloaded(BlockPos pos) {
+        if (byCable.containsKey(pos)) {
+            pendingUnloads.add(pos.immutable());
+        }
+    }
+
+    /** 将已登记的区块卸载线缆按所属网一次性批量摘除，每张有幸存成员的网络仅 reindex 一次。 */
+    public void flushPendingUnloads() {
+        if (pendingUnloads.isEmpty()) {
+            return;
+        }
+        Map<EnergyNetwork, List<BlockPos>> grouped = new IdentityHashMap<>();
+        for (BlockPos pos : pendingUnloads) {
+            EnergyNetwork net = byCable.get(pos);
+            if (net != null) {
+                grouped.computeIfAbsent(net, ignored -> new ArrayList<>()).add(pos);
+            }
+        }
+        pendingUnloads.clear();
+        if (grouped.isEmpty()) {
+            return;
+        }
+        List<EnergyNetwork> orderedNetworks = new ArrayList<>(grouped.keySet());
+        orderedNetworks.sort(Comparator.comparing(this::networkAnchor, BLOCK_POS_ORDER));
+        for (EnergyNetwork net : orderedNetworks) {
+            List<BlockPos> unloaded = grouped.get(net);
+            Map<BlockPos, CableProfile> survivors = new HashMap<>(net.cables);
+            for (BlockPos pos : unloaded) {
+                survivors.remove(pos);
+            }
+            for (BlockPos member : net.cables.keySet()) {
+                byCable.remove(member);
+            }
+            clearPendingChunks(net);
+            networks.remove(net);
+            activeNetworks.remove(net);
+            if (survivors.isEmpty()) {
+                recordUnloadedNetworkBuffer(net, unloaded.size());
+                continue;
+            }
+            reindexComponents(survivors, net);
+        }
     }
 
     /** 邻居方块变化 (可能新增/移除能量端点): 只标脏, 端点在下次结算前惰性重算。 */
@@ -257,6 +316,7 @@ public final class EnergyNetworkManager {
     }
 
     private void reindexComponents(Map<BlockPos, CableProfile> members, EnergyNetwork source) {
+        reindexCount++;
         Set<BlockPos> remaining = new TreeSet<>(BLOCK_POS_ORDER);
         remaining.addAll(members.keySet());
         List<EnergyNetwork> components = new ArrayList<>();
@@ -330,6 +390,21 @@ public final class EnergyNetworkManager {
                         + "discardedFe={} bufferCapacity={} pendingOverflowFe={} dimensionTotalDiscardedFe={}",
                 dimension.location(), networkAnchor(source), source.stored, source.bufferCap(),
                 source.bufferOverflowFe(), discardedBufferFe);
+    }
+
+    /** 整网随区块卸载清空时只累计卸载账并按网合记 DEBUG，不计入玩家拆除弃电也不刷 WARN。 */
+    private void recordUnloadedNetworkBuffer(EnergyNetwork source, int unloadedCables) {
+        unloadedNetworkCount++;
+        if (source.stored > 0) {
+            unloadedBufferFe = Math.addExact(unloadedBufferFe, source.stored);
+        }
+        if (LOGGER.isDebugEnabled()) {
+            LOGGER.debug("energy network unloaded with chunk dimension={} anchor={} unloadedCables={} "
+                            + "releasedBufferFe={} bufferCapacity={} dimensionUnloadedNetworks={} "
+                            + "dimensionTotalUnloadedBufferFe={}",
+                    dimension.location(), networkAnchor(source), unloadedCables, source.stored,
+                    source.bufferCap(), unloadedNetworkCount, unloadedBufferFe);
+        }
     }
 
     private long[] allocateByCapacity(long total, List<EnergyNetwork> components, long totalCapacity) {
@@ -506,6 +581,21 @@ public final class EnergyNetworkManager {
         return discardedBufferFe;
     }
 
+    /** 本维度累计随整网区块卸载释放的瞬态缓冲 (FE; 不含玩家拆除弃电)。 */
+    public long unloadedBufferFe() {
+        return unloadedBufferFe;
+    }
+
+    /** 本维度累计因区块卸载整网清空的次数。 */
+    public long unloadedNetworkCount() {
+        return unloadedNetworkCount;
+    }
+
+    /** 累计执行 reindexComponents 的次数 (ops-perf-08 批量防退化探针)。 */
+    public long debugReindexCount() {
+        return reindexCount;
+    }
+
     /** 该坐标所属网的网温 (°C); 无网返回环境温 (供 BE / Jade 读)。 */
     public double networkTemperatureAt(BlockPos pos) {
         EnergyNetwork net = byCable.get(pos);
@@ -616,6 +706,7 @@ public final class EnergyNetworkManager {
     // ---- 结算 (每 tick END, O(端点)) -----------------------------------------------------------
 
     private void settle(ServerLevel level) {
+        flushPendingUnloads();
         for (EnergyNetwork net : List.copyOf(activeNetworks)) {
             if (!networks.contains(net)) {
                 activeNetworks.remove(net);

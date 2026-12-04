@@ -70,6 +70,8 @@ public final class EnergyCableBlockEntity extends BlockEntity {
     };
 
     private final LazyOptional<IEnergyStorage> energyCap = LazyOptional.of(() -> energyView);
+    /** 仅在 Forge 区块卸载回调 onChunkUnloaded 置真，供 setRemoved 区分卸载与玩家拆除 (power-12 / ops-perf-08)。 */
+    private boolean chunkUnloading;
 
     public EnergyCableBlockEntity(BlockPos pos, BlockState state) {
         super(PowerRegistry.ENERGY_CABLE_BE.get(), pos, state);
@@ -127,10 +129,20 @@ public final class EnergyCableBlockEntity extends BlockEntity {
     }
 
     @Override
+    public void onChunkUnloaded() {
+        super.onChunkUnloaded();
+        chunkUnloading = true;
+    }
+
+    @Override
     public void setRemoved() {
         EnergyNetworkManager manager = manager();
         if (manager != null) {
-            manager.removeCable(worldPosition);
+            if (chunkUnloading) {
+                manager.markUnloaded(worldPosition);
+            } else {
+                manager.removeCable(worldPosition);
+            }
         }
         energyCap.invalidate();
         super.setRemoved();

@@ -813,11 +813,18 @@ public final class MiningStoreGameTests {
                     + "'idx_economy_journal_player_created_at')");
             helper.assertTrue(indexCount == 3L, "V10 必须建齐 3 张流水索引, 实为 " + indexCount);
 
-            String plan = explainQueryPlanDetail(conn,
-                    "SELECT reason, currency, COUNT(*), SUM(delta) FROM economy_journal WHERE created_at >= 100 "
-                            + "GROUP BY reason, currency");
-            helper.assertTrue(plan.contains("idx_economy_journal_created_at"),
-                    "按 created_at 聚合流水应命中 idx_economy_journal_created_at, 实为 " + plan);
+            String createdPlan = explainQueryPlanDetail(conn,
+                    "SELECT id FROM economy_journal WHERE created_at >= 100");
+            helper.assertTrue(createdPlan.contains("idx_economy_journal_created_at"),
+                    "按 created_at 范围查询应命中 idx_economy_journal_created_at, 实为 " + createdPlan);
+            String reasonPlan = explainQueryPlanDetail(conn,
+                    "SELECT id FROM economy_journal WHERE reason = 'credit' AND created_at >= 100");
+            helper.assertTrue(reasonPlan.contains("idx_economy_journal_reason_created_at"),
+                    "按 (reason, created_at) 查询应命中 idx_economy_journal_reason_created_at, 实为 " + reasonPlan);
+            String playerPlan = explainQueryPlanDetail(conn,
+                    "SELECT id FROM economy_journal WHERE player_id = 'p' AND created_at >= 100");
+            helper.assertTrue(playerPlan.contains("idx_economy_journal_player_created_at"),
+                    "按 (player_id, created_at) 查询应命中 idx_economy_journal_player_created_at, 实为 " + playerPlan);
 
             helper.assertTrue(rejectsStatement(conn,
                             "INSERT INTO economy_journal (player_id, currency, delta, balance_after, created_at) "

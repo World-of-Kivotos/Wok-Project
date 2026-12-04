@@ -1446,7 +1446,7 @@ public final class EconomyGameTests {
             EconomyCommands.register(dispatcher);
             try {
                 int grantRc = dispatcher.execute(
-                        "economy grant " + target.getStringUUID() + " 120 7",
+                        "economy grant " + target.getGameProfile().getName() + " 120 7",
                         server.createCommandSourceStack().withPermission(2));
                 helper.assertTrue(grantRc == 1, "/economy grant 应返回 1, 实为 " + grantRc);
             } catch (Exception e) {

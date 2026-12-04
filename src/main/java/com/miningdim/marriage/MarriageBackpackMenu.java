@@ -163,6 +163,14 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
 
         @Override
         public boolean mayPlace(ItemStack stack) {
+            // 归属闸 (quest-marriage-07, 与 mayMergeInto 同口径): 拒绝向配偶名下非空槽点击合并/互换/SWAP,
+            // 避免离婚按槽清算时将己方投入误判给对方; 空槽与本人名下槽照常放行。
+            if (!this.getItem().isEmpty()) {
+                UUID depositor = depositor();
+                if (depositor != null && !depositor.equals(viewerId)) {
+                    return false;
+                }
+            }
             // 服务端权威白名单 (容器 canPlaceItem); 高级矿/皮肤/绑定装备拒入 (spec 第四章)。
             return container.canPlaceItem(this.getSlotIndex(), stack);
         }

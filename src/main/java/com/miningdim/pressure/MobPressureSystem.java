@@ -27,6 +27,8 @@ import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStartingEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
@@ -84,6 +86,31 @@ public final class MobPressureSystem {
 
     /** danger 计算核心 + 每玩家压力态注册表。本子系统自持。 */
     private final Danger danger = new Danger();
+
+    /** 尚未首次 onEnter 的玩家暂存的声东击西冻结截止 tick (首次 onEnter 时取 max 消费并移除)。 */
+    private final Map<UUID, Long> pendingSpawnFreeze = new ConcurrentHashMap<>();
+
+    @SubscribeEvent
+    public void onServerStarting(ServerStartingEvent event) {
+        pendingSpawnFreeze.clear();
+        PressureSpawnFreeze.bind(this::requestSpawnFreeze);
+    }
+
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        PressureSpawnFreeze.unbind();
+        pendingSpawnFreeze.clear();
+    }
+
+    /** 推进玩家的压力刷怪冻结截止 tick (取较大值)；若尚未 onEnter 则暂存待首次入区合并。 */
+    void requestSpawnFreeze(UUID playerId, long untilTick) {
+        PlayerMiningData data = danger.get(playerId);
+        if (data != null) {
+            data.setSpawnFreezeUntil(Math.max(data.spawnFreezeUntil(), untilTick));
+        } else {
+            pendingSpawnFreeze.merge(playerId, untilTick, Math::max);
+        }
+    }
 
     // ---- 主循环: 每 tick 末驱动, 内部按评估周期节流 (DG-4) ----
 
@@ -158,6 +185,10 @@ public final class MobPressureSystem {
                 data.setSpawnFreezeUntil(0L);
             } else {
                 data.setSpawnFreezeUntil(now + SPAWN_FREEZE_TICKS);
+            }
+            Long pendingUntil = pendingSpawnFreeze.remove(playerId);
+            if (pendingUntil != null) {
+                data.setSpawnFreezeUntil(Math.max(data.spawnFreezeUntil(), pendingUntil));
             }
         }
 
@@ -492,6 +523,7 @@ public final class MobPressureSystem {
             clearSpawnSchedule(prev.instanceId(), playerId);
             danger.onLeave(playerId);
         }
+        pendingSpawnFreeze.remove(playerId);
     }
 
     /** 清理玩家压力态及其在当前实例的刷怪节拍条目 (死亡路径专用, 不覆盖 EconomySystem 记录的 0.0f)。 */
@@ -501,6 +533,7 @@ public final class MobPressureSystem {
             clearSpawnSchedule(prev.instanceId(), playerId);
         }
         danger.onLeave(playerId);
+        pendingSpawnFreeze.remove(playerId);
     }
 
     private void clearSpawnSchedule(long instanceId, UUID playerId) {

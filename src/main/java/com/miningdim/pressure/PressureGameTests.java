@@ -482,6 +482,80 @@ public final class PressureGameTests {
         helper.succeed();
     }
 
+    /**
+     * job-core-miner-04: PressureSpawnFreeze 启停成对重绑 (解绑后安全空操作)；
+     * 冻结期内 inSpawnFreeze 为真且 tickPlayer 不调度刷怪，窗口过后恢复；未 onEnter 前的请求暂存并取 max 合并。
+     */
+    @GameTest(templateNamespace = com.miningdim.core.MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void pressureSpawnFreezeBlocksSpawningUntilExpiredAndRebinds(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        var server = level.getServer();
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        long instanceId = 900_404L;
+        InstanceState inst = new InstanceState(instanceId, 1L, Difficulty.HARD,
+                new RegionBox(origin.getX() - 32, origin.getY() - 8, origin.getZ() - 32, 64, 32, 64),
+                null, true, 0L, GenState.READY);
+        inst.setActive(true);
+        boolean[] inside = {true};
+        IInstanceManager mgr = new SingleInstanceManager(inst, inside);
+        IMiningConfig config = new SpawnTestConfig();
+        IMiningNetwork network = new NoopNetwork();
+        MobPressureSystem worker = new MobPressureSystem();
+        PressureSpawnFreeze.Handler prevFreeze = PressureSpawnFreeze.current();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.setPos(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5);
+            worker.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
+            helper.assertTrue(PressureSpawnFreeze.isBound(), "ServerStarting 后 PressureSpawnFreeze 必须已绑定");
+
+            // 停服解绑后安全空操作、不抛异常，且二次 ServerStarting 重新绑定。
+            worker.onServerStopping(new net.minecraftforge.event.server.ServerStoppingEvent(server));
+            helper.assertFalse(PressureSpawnFreeze.isBound(), "ServerStopping 后必须解绑");
+            PressureSpawnFreeze.request(player.getUUID(), 9_999L);
+
+            worker.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
+            helper.assertTrue(PressureSpawnFreeze.isBound(), "二次 ServerStarting 必须重绑");
+
+            // 尚未 onEnter 前的请求暂存并在首次 tickPlayer onEnter 时取 max 合并。
+            long t0 = 1_000L;
+            PressureSpawnFreeze.request(player.getUUID(), t0 + 500L);
+            worker.tickPlayer(player, level, mgr, config, network, t0, 20);
+            PlayerMiningData data = worker.danger().get(player.getUUID());
+            helper.assertTrue(data != null && data.spawnFreezeUntil() == t0 + 500L && data.inSpawnFreeze(t0 + 499L),
+                    "pending 冻结截止 tick 应在首次 onEnter 时合并 (期望 " + (t0 + 500L) + ", 实得 "
+                            + (data == null ? "null" : data.spawnFreezeUntil()) + ")");
+
+            // 已 onEnter 后请求更短的值不得覆盖既有更长冻结 (Math.max)。
+            PressureSpawnFreeze.request(player.getUUID(), t0 + 300L);
+            helper.assertTrue(data.spawnFreezeUntil() == t0 + 500L, "较短冻结请求不得缩短既有窗口");
+
+            // 冻结窗口内把 danger 推高也必须被钳低且不调度刷怪。
+            long tFrozen = t0 + 400L;
+            worker.tickPlayer(player, level, mgr, config, network, tFrozen, 20);
+            helper.assertTrue(data.inSpawnFreeze(tFrozen), "窗口内 inSpawnFreeze 必须为 true");
+            helper.assertTrue(worker.spawnStateForTest(instanceId) == null
+                            || worker.spawnStateForTest(instanceId).nextSpawnTickOf(player.getUUID()) == Long.MIN_VALUE,
+                    "冻结期内 tickPlayer 不得调度刷怪");
+
+            // 窗口过后恢复评估与刷怪调度 (HARD 难度 zone 项已足以进入可刷档位)。
+            long tAfter = t0 + 520L;
+            worker.tickPlayer(player, level, mgr, config, network, tAfter, 20);
+            helper.assertFalse(data.inSpawnFreeze(tAfter), "窗口过后 inSpawnFreeze 必须归 false");
+            helper.assertTrue(worker.spawnStateForTest(instanceId) != null
+                            && worker.spawnStateForTest(instanceId).nextSpawnTickOf(player.getUUID()) > tAfter,
+                    "窗口过后 HARD 难度 tickPlayer 必须恢复刷怪调度");
+        } finally {
+            if (prevFreeze != null) {
+                PressureSpawnFreeze.bind(prevFreeze);
+            } else {
+                PressureSpawnFreeze.unbind();
+            }
+            discardTaggedMobs(level, origin, instanceId);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
     private static void restoreAbuseSeam(MiningAbuseSeam.Handler previous) {
         if (previous == null) {
             MiningAbuseSeam.unbind();

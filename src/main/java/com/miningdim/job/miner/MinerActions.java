@@ -356,7 +356,7 @@ public final class MinerActions {
 
     // ---- 生存类: 声东击西 (降压窗口) ----
 
-    private static void tryDecoy(ServerPlayer player, MinerChargeState state, int level, long now) {
+    static void tryDecoy(ServerPlayer player, MinerChargeState state, int level, long now) {
         if (!MinerSkills.decoyUnlocked(level)) {
             notLearned(player);
             return;
@@ -369,12 +369,15 @@ public final class MinerActions {
             player.sendSystemMessage(Component.translatable("message.miningdim.miner.not_in_mine"));
             return;
         }
-        // 复用 spawnFreeze 机制压后方刷怪数秒 (entry capability 的 spawnFreezeUntil; MobPressureSystem 据此不刷怪)。
+        long gameTime = serverTick(player);
+        long freezeUntil = gameTime + MinerConstants.DECOY_SPAWN_FREEZE_TICKS;
+        // 保留写 entry capability 供面板展示，同时经 PressureSpawnFreeze 写入压力系统真实读取的 PlayerMiningData。
         Optional<IMiningPlayerData> dataOpt = MiningCapabilities.get(player);
         if (dataOpt.isPresent()) {
-            long gameTime = serverTick(player);
-            dataOpt.get().setSpawnFreezeUntil(gameTime + MinerConstants.DECOY_SPAWN_FREEZE_TICKS);
+            IMiningPlayerData data = dataOpt.get();
+            data.setSpawnFreezeUntil(Math.max(data.spawnFreezeUntil(), freezeUntil));
         }
+        com.miningdim.pressure.PressureSpawnFreeze.request(player.getUUID(), freezeUntil);
         state.startCooldown(MinerSkill.DECOY, now, MinerSkills.decoyCooldownTicks(level));
         player.sendSystemMessage(Component.translatable("message.miningdim.miner.decoy"));
     }

@@ -1239,6 +1239,88 @@ public final class MinerGameTests {
         helper.succeed();
     }
 
+    /** job-core-miner-04: L9 矿工在矿区触发 tryDecoy 必须同时经 PressureSpawnFreeze 通知压力系统并保留 capability 展示值 (取 max)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void decoyWritesPressureSpawnFreezeAndCapabilityWithMaxSemantics(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        helper.assertTrue(miningLevel != null, "前提校验: 矿山维度必须已加载");
+        helper.assertTrue(com.miningdim.pressure.PressureSpawnFreeze.isBound(),
+                "运行服启动期 MobPressureSystem#onServerStarting 必须已绑定 PressureSpawnFreeze");
+
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        com.miningdim.pressure.PressureSpawnFreeze.Handler prevFreeze =
+                com.miningdim.pressure.PressureSpawnFreeze.current();
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                900_405L, 1L, Difficulty.HARD, new RegionBox(-64, 0, -64, 128, 128, 128),
+                null, true, 0L, com.miningdim.core.GenState.READY);
+        fakeInst.setActive(true);
+        com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+
+        UUID[] recordedUuid = new UUID[1];
+        long[] recordedUntil = new long[1];
+        com.miningdim.pressure.PressureSpawnFreeze.bind((id, until) -> {
+            recordedUuid[0] = id;
+            recordedUntil[0] = until;
+        });
+
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.teleportTo(miningLevel, 0.5, 64.0, 0.5, 0.0f, 0.0f);
+            long now = miningLevel.getGameTime();
+            long expectedUntil = now + MinerConstants.DECOY_SPAWN_FREEZE_TICKS;
+            MinerChargeState charge = new MinerChargeState();
+
+            MinerActions.tryDecoy(player, charge, 9, now);
+            helper.assertTrue(player.getUUID().equals(recordedUuid[0]) && recordedUntil[0] == expectedUntil,
+                    "tryDecoy 必须调用 PressureSpawnFreeze.request(player, now + DECOY_SPAWN_FREEZE_TICKS), 实得 "
+                            + recordedUuid[0] + " / " + recordedUntil[0] + " (期望 " + expectedUntil + ")");
+            long capUntil = com.miningdim.entry.MiningCapabilities.get(player)
+                    .map(com.miningdim.entry.IMiningPlayerData::spawnFreezeUntil).orElse(-1L);
+            helper.assertTrue(capUntil == expectedUntil,
+                    "entry capability spawnFreezeUntil 必须保留写入供面板展示, 实得 " + capUntil);
+
+            // 若 capability 已有更长冻结窗口，再次触发不得将其缩短。
+            long longer = expectedUntil + 1_000L;
+            com.miningdim.entry.MiningCapabilities.get(player).orElseThrow().setSpawnFreezeUntil(longer);
+            MinerChargeState freshCharge = new MinerChargeState();
+            MinerActions.tryDecoy(player, freshCharge, 9, now);
+            long capAfter = com.miningdim.entry.MiningCapabilities.get(player).orElseThrow().spawnFreezeUntil();
+            helper.assertTrue(capAfter == longer,
+                    "entry capability 已有更长冻结窗口时 tryDecoy 不得缩短, 实得 " + capAfter);
+        } finally {
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            if (prevFreeze != null) {
+                com.miningdim.pressure.PressureSpawnFreeze.bind(prevFreeze);
+            } else {
+                com.miningdim.pressure.PressureSpawnFreeze.unbind();
+            }
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static com.miningdim.core.IInstanceManager singleRegionManager(com.miningdim.core.InstanceState inst) {
+        return new com.miningdim.core.IInstanceManager() {
+            @Override public com.miningdim.core.InstanceState regionAt(int x, int z) {
+                return inst.regionBox().contains(x, z) ? inst : null;
+            }
+            @Override public java.util.Optional<com.miningdim.core.InstanceState> byId(long id) {
+                return id == inst.instanceId() ? java.util.Optional.of(inst) : java.util.Optional.empty();
+            }
+            @Override public java.util.concurrent.CompletableFuture<com.miningdim.core.InstanceState> allocate(
+                    ServerPlayer r, Difficulty d) { throw new UnsupportedOperationException(); }
+            @Override public void onPlayerEnter(long id, ServerPlayer p) { throw new UnsupportedOperationException(); }
+            @Override public void onPlayerLeave(long id, ServerPlayer p) { throw new UnsupportedOperationException(); }
+            @Override public void release(long id) { throw new UnsupportedOperationException(); }
+            @Override public int activeInstanceCount() { return 1; }
+            @Override public java.util.Collection<com.miningdim.core.InstanceState> snapshot() { return List.of(inst); }
+            @Override public void forEach(java.util.function.Consumer<com.miningdim.core.InstanceState> a) { a.accept(inst); }
+            @Override public long nextSeedFor(long id) { throw new UnsupportedOperationException(); }
+            @Override public RegionBox slideRegion(long id, long s) { throw new UnsupportedOperationException(); }
+            @Override public long deriveNextResetSeed(long id) { throw new UnsupportedOperationException(); }
+        };
+    }
+
     private static boolean approx(double a, double b) {
         return Math.abs(a - b) < 1.0e-6D;
     }

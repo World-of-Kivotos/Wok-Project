@@ -2119,7 +2119,6 @@ function mockPrefsSet(payload: PlayerPrefsSetPayload): PlayerPrefsSetResult {
 const HUB_PANEL_IDS: readonly HubPanelId[] = [
   'home',
   'market',
-  'shop',
   'jobs',
   'mining',
   'quests',

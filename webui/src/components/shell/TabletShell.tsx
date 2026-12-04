@@ -102,7 +102,7 @@ interface ShellNavEntry {
 const SHELL_NAV_ENTRIES: readonly ShellNavEntry[] = [
   { icon: HomeIcon, id: 'home', label: '首页', opOnly: false, route: ROUTE_HOME },
   { icon: StoreIcon, id: 'market', label: '跳蚤市场', opOnly: false, route: ROUTE_MARKET },
-  { icon: ShoppingCartIcon, id: 'shop', label: '系统商店', opOnly: false, route: ROUTE_SHOP },
+  { hubGated: true, icon: ShoppingCartIcon, id: 'shop', label: '系统商店', opOnly: false, route: ROUTE_SHOP },
   { icon: BriefcaseIcon, id: 'jobs', label: '职业', opOnly: false, route: ROUTE_JOBS },
   { icon: PickaxeIcon, id: 'mining', label: '矿洞', opOnly: false, route: ROUTE_MINING },
   { icon: ClipboardListIcon, id: 'quests', label: '任务', opOnly: false, route: ROUTE_QUESTS },

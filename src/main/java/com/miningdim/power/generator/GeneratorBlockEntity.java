@@ -268,7 +268,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
             return;
         }
         if (state == GeneratorState.RUNNING) {
-            tickRunning(serverLevel);
+            tickRunning();
             return;
         }
         int previousRejection = bufferRejectionFe;
@@ -286,7 +286,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         }
     }
 
-    private void tickRunning(ServerLevel serverLevel) {
+    private void tickRunning() {
         ItemStack fuel = inventory.getStackInSlot(SLOT_FUEL_CORE);
         if (!isFuelCoreForThisGenerator(fuel)) {
             state = GeneratorState.IDLE;
@@ -309,10 +309,13 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         reactionTickRemainder++;
         if (reactionTickRemainder == 20) {
             reactionTickRemainder = 0;
-            if (fuel.hurt(1, serverLevel.random, null)) {
+            // 直接递增耐久损耗 (power-03), 不走 ItemStack#hurt 以彻底免疫耐久附魔减免。
+            int nextDamage = fuel.getDamageValue() + 1;
+            if (nextDamage >= fuel.getMaxDamage()) {
                 inventory.setStackInSlot(SLOT_FUEL_CORE, ItemStack.EMPTY);
                 state = GeneratorState.IDLE;
             } else {
+                fuel.setDamageValue(nextDamage);
                 setChanged();
             }
         }

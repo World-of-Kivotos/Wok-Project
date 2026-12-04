@@ -16,9 +16,13 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Chicken;
+import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.inventory.ContainerData;
 import net.minecraft.world.inventory.SimpleContainerData;
+import net.minecraft.world.item.EnchantedBookItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.EnchantmentInstance;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -719,6 +723,83 @@ public final class GeneratorRuntimeGameTests {
             dismantle(helper, anchorRelative);
             clearSphere(helper, anchorRelative, radius);
             MockGameTestPlayers.logout(victim);
+        }
+        helper.succeed();
+    }
+
+    /** power-03: 强行带耐久 III 的燃料芯运行 20*30 tick 后损耗必须精确等于 30，达上限后清槽转 IDLE。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void unbreakingFuelCoreConsumesExactOneDurabilityPerTwentyTicks(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.enchant(Enchantments.UNBREAKING, 3);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+
+            int cycles = 30;
+            for (int tick = 0; tick < cycles * 20; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.fuelCore().getDamageValue() == cycles,
+                    "耐久 III 燃料芯运行 " + (cycles * 20) + " tick 必须精确损耗 " + cycles
+                            + ", 实得 " + controller.fuelCore().getDamageValue());
+
+            controller.fuelCore().setDamageValue(controller.fuelCore().getMaxDamage() - 1);
+            for (int tick = 0; tick < 20; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.fuelCore().isEmpty() && controller.state() == GeneratorState.IDLE,
+                    "燃料芯达到最大耐久后必须清槽并转 IDLE");
+        } finally {
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** power-03: 燃料芯拒绝附魔台/附魔书，并在真实 AnvilMenu 中阻止双残芯合并与打耐久/经验修补书。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void fuelCoreRejectsEnchantingAndAnvilMergeOrBooks(GameTestHelper helper) {
+        ItemStack probe = fuelCore(GeneratorSpec.LOW);
+        ItemStack unbreakingBook = EnchantedBookItem.createForEnchantment(
+                new EnchantmentInstance(Enchantments.UNBREAKING, 3));
+        ItemStack mendingBook = EnchantedBookItem.createForEnchantment(
+                new EnchantmentInstance(Enchantments.MENDING, 1));
+        helper.assertFalse(probe.isEnchantable(), "燃料芯 isEnchantable 必须为 false");
+        helper.assertFalse(probe.canApplyAtEnchantingTable(Enchantments.UNBREAKING),
+                "燃料芯不得在附魔台接受耐久附魔");
+        helper.assertFalse(probe.canApplyAtEnchantingTable(Enchantments.MENDING),
+                "燃料芯不得在附魔台接受经验修补附魔");
+        helper.assertFalse(probe.isBookEnchantable(unbreakingBook), "燃料芯 isBookEnchantable(耐久书) 必须为 false");
+        helper.assertFalse(probe.isBookEnchantable(mendingBook), "燃料芯 isBookEnchantable(经验修补书) 必须为 false");
+
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            player.setGameMode(GameType.SURVIVAL);
+            AnvilMenu menu = new AnvilMenu(0, player.getInventory());
+
+            ItemStack left = fuelCore(GeneratorSpec.LOW);
+            left.setDamageValue(100);
+            ItemStack right = fuelCore(GeneratorSpec.LOW);
+            right.setDamageValue(100);
+            menu.getSlot(0).set(left);
+            menu.getSlot(1).set(right);
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧两枚同档残芯合并结果槽必须为空, 实得 " + menu.getSlot(2).getItem());
+
+            menu.getSlot(1).set(unbreakingBook.copy());
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧燃料芯加耐久书结果槽必须为空, 实得 " + menu.getSlot(2).getItem());
+
+            menu.getSlot(1).set(mendingBook.copy());
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧燃料芯加经验修补书结果槽必须为空, 实得 " + menu.getSlot(2).getItem());
+        } finally {
+            player.closeContainer();
+            MockGameTestPlayers.logout(player);
         }
         helper.succeed();
     }

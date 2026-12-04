@@ -25,6 +25,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -742,6 +743,64 @@ public final class TrapGameTests {
             level.setBlock(beyondPos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(ghostPos, Blocks.AIR.defaultBlockState(), 3);
             level.setBlock(pistonPos, Blocks.AIR.defaultBlockState(), 3);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // mine-worldgen-07: 静态崩塌复用 isCollapsible 白名单并落下真实方块态
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void staticCollapseCeilingPreservesOreAndDropsRealStoneBlockState(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos trapPos = helper.absolutePos(new BlockPos(0, 1, 0));
+        BlockPos gapPos = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos ceilingPos = helper.absolutePos(new BlockPos(0, 3, 0));
+        BlockPos aboveCeilingPos = helper.absolutePos(new BlockPos(0, 4, 0));
+        AABB sampleBox = new AABB(trapPos).inflate(2.0, 5.0, 2.0);
+        EntityBaseline<FallingBlockEntity> falling = EntityBaseline.capture(level, FallingBlockEntity.class, sampleBox);
+        try {
+            level.setBlock(trapPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(gapPos, Blocks.AIR.defaultBlockState(), 3);
+
+            // 首块是钻石矿 (上方有石头): 必须直接放弃，不得吞掉矿石也不得越过矿石拉落上方石头。
+            level.setBlock(ceilingPos, Blocks.DIAMOND_ORE.defaultBlockState(), 3);
+            level.setBlock(aboveCeilingPos, Blocks.STONE.defaultBlockState(), 3);
+            StaticTrapTrigger.fire(level, trapPos, StaticTrapKind.COLLAPSING_TUNNEL);
+            helper.assertTrue(level.getBlockState(ceilingPos).is(Blocks.DIAMOND_ORE),
+                    "mine-worldgen-07: 静态崩塌不得吞掉头顶钻石矿");
+            helper.assertTrue(level.getBlockState(aboveCeilingPos).is(Blocks.STONE),
+                    "mine-worldgen-07: 首块不可坍塌时应直接放弃，不得越过钻石矿拉落上方石头");
+            helper.assertTrue(falling.fresh().isEmpty(),
+                    "头顶钻石矿时不得生成 FallingBlockEntity, 实得 " + falling.fresh().size());
+
+            // 首块是玩家方块 (橡木木板): 同样放弃。
+            level.setBlock(ceilingPos, Blocks.OAK_PLANKS.defaultBlockState(), 3);
+            StaticTrapTrigger.fire(level, trapPos, StaticTrapKind.COLLAPSING_TUNNEL);
+            helper.assertTrue(level.getBlockState(ceilingPos).is(Blocks.OAK_PLANKS),
+                    "mine-worldgen-07: 静态崩塌不得吞掉玩家放置的木板");
+            helper.assertTrue(falling.fresh().isEmpty(),
+                    "头顶木板时不得生成 FallingBlockEntity, 实得 " + falling.fresh().size());
+
+            // 首块是可坍塌石头: 源格清为空气，且下落实体保留 STONE 真实方块态而非砂砾。
+            level.setBlock(aboveCeilingPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(ceilingPos, Blocks.STONE.defaultBlockState(), 3);
+            StaticTrapTrigger.fire(level, trapPos, StaticTrapKind.COLLAPSING_TUNNEL);
+            helper.assertTrue(level.getBlockState(ceilingPos).isAir(),
+                    "FallingBlockEntity.fall 应自动清空源格石头为空气");
+            List<FallingBlockEntity> spawned = falling.fresh();
+            helper.assertTrue(spawned.size() == 1,
+                    "头顶石头坍塌应生成恰好 1 个 FallingBlockEntity, 实得 " + spawned.size());
+            helper.assertTrue(spawned.get(0).getBlockState().is(Blocks.STONE),
+                    "mine-worldgen-07: 下落实体方块态应为真实 STONE 而非砂砾, 实得 "
+                            + spawned.get(0).getBlockState());
+        } finally {
+            falling.discardFresh();
+            level.setBlock(aboveCeilingPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(ceilingPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(gapPos, Blocks.AIR.defaultBlockState(), 3);
+            level.setBlock(trapPos, Blocks.AIR.defaultBlockState(), 3);
         }
         helper.succeed();
     }

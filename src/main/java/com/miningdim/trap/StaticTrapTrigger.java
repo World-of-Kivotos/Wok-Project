@@ -455,11 +455,14 @@ public final class StaticTrapTrigger {
     }
 
     /**
-     * 头顶承重方块坍塌落砂 (FALLING_BLOCK): 从触发点上方 1-5 格找第一块实心非流体方块作坍塌源, 清空并生成会砸下的
-     * 砂砾 FallingBlock (单块伤害 + 累计封顶, 同动态局部坍塌口径)。无承重顶则放弃 (开阔处不坍塌, 无害)。
+     * 头顶承重方块坍塌落块 (FALLING_BLOCK): 从触发点上方 1-5 格找第一块非空气非流体方块,
+     * 复用 {@link DynamicTrapEngine#isCollapsible} 白名单 (与动态坍塌 F036 同口径): 首块不可坍塌
+     * (如矿石/玩家方块) 直接放弃而不继续上找; 可坍塌则直接由 {@link FallingBlockEntity#fall}
+     * 清空源格并落下真实方块态 (不再无差别替换为砂砾)。
      */
     private static void collapseCeiling(ServerLevel level, BlockPos pos) {
         BlockPos source = null;
+        BlockState sourceState = null;
         for (int dy = 1; dy <= 5; dy++) {
             BlockPos c = pos.above(dy);
             if (!level.isLoaded(c)) {
@@ -468,14 +471,14 @@ public final class StaticTrapTrigger {
             BlockState bs = level.getBlockState(c);
             if (!bs.isAir() && bs.getFluidState().isEmpty()) {
                 source = c;
+                sourceState = bs;
                 break;
             }
         }
-        if (source == null) {
+        if (source == null || !DynamicTrapEngine.isCollapsible(sourceState)) {
             return;
         }
-        level.setBlock(source, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
-        FallingBlockEntity fb = FallingBlockEntity.fall(level, source, Blocks.GRAVEL.defaultBlockState());
+        FallingBlockEntity fb = FallingBlockEntity.fall(level, source, sourceState);
         fb.setHurtsEntities(TrapType.COLLAPSING_TUNNEL.damage(), (int) TrapParams.COLLAPSE_DAMAGE_CAP);
     }
 

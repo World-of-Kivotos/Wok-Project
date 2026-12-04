@@ -5,6 +5,7 @@ import com.miningdim.entry.MiningYieldProbe;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Block;
 
+import java.sql.Connection;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
@@ -109,6 +110,33 @@ public final class EconomyService implements IEconomyService {
         ledger.creditBundle(player.getUUID(), creditAmount, azureAmount);
     }
 
+    void grantWithReason(ServerPlayer player, Currency currency, long amount, String reason) {
+        if (ledger instanceof SqliteEconomyLedger sqliteLedger) {
+            sqliteLedger.credit(player.getUUID(), currency, amount, reason);
+        } else {
+            ledger.credit(player.getUUID(), currency, amount);
+        }
+    }
+
+    boolean tryChargeWithReason(ServerPlayer player, Currency currency, long amount, String reason) {
+        if (ledger instanceof SqliteEconomyLedger sqliteLedger) {
+            return sqliteLedger.tryDebit(player.getUUID(), currency, amount, reason);
+        }
+        return ledger.tryDebit(player.getUUID(), currency, amount);
+    }
+
+    void grantBundleWithReason(ServerPlayer player, long creditAmount, long azureAmount, String reason) {
+        if (ledger instanceof SqliteEconomyLedger sqliteLedger) {
+            sqliteLedger.creditBundle(player.getUUID(), creditAmount, azureAmount, reason);
+        } else {
+            ledger.creditBundle(player.getUUID(), creditAmount, azureAmount);
+        }
+    }
+
+    Connection journalConnectionOrNull() {
+        return ledger instanceof SqliteEconomyLedger sqliteLedger ? sqliteLedger.connection() : null;
+    }
+
     @Override
     public boolean tryChargeDaily(ServerPlayer player, Currency currency, long amount,
                                   String dailyKey, long dailyCap) {
@@ -193,7 +221,11 @@ public final class EconomyService implements IEconomyService {
             long effective = ledger.creditFaucetWithCarry(player.getUUID(), faucetKey, exact, today);
             if (effective > 0L) {
                 // faucet 是最大货币注入口, grant 内部 Math.addExact 防溢出击穿 M0 (经济文档 7.3)。
-                ledger.credit(player.getUUID(), Currency.CREDIT, effective);
+                if (ledger instanceof SqliteEconomyLedger sqliteLedger) {
+                    sqliteLedger.credit(player.getUUID(), Currency.CREDIT, effective, "faucet:" + faucetKey);
+                } else {
+                    ledger.credit(player.getUUID(), Currency.CREDIT, effective);
+                }
                 // 入账通知 (成就 credits_earned) 排进提交后队列: 本方法常被并进批量结算的外层事务
                 // (recordMinedOreDrops), 那时本层 inTransaction 返回并不代表已经落盘, 整批回滚则一笔都不通知。
                 ledger.afterCommit(() -> EconomyServices.fireFaucetCredited(player, faucetKey, effective));

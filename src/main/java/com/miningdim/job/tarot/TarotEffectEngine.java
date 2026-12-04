@@ -14,6 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -104,6 +105,9 @@ public final class TarotEffectEngine {
                 continue;
             }
             applyOp(level, caster, op);
+            if (caster.isDeadOrDying()) {
+                return; // 自伤致死 (未被复活契约取消): 立即中止剩余 op, 避免 onDeath 清队列后继续排程。
+            }
         }
     }
 
@@ -183,29 +187,40 @@ public final class TarotEffectEngine {
      * 死亡不掉落环境下不丢物); 赌赢牺牲最大生命 amount (durationTicks 后归还, 下限 floorDown), 返回 false 让
      * 剩余收益 op 继续施加。
      *
-     * 与死神逆位复活契约的边界 (review Minor): 若赌输但玩家身上有未过期复活契约, 直接 setHealth(0) 会被
-     * {@link TarotCombatHandlers#onLivingDeath} 的契约拦截复活, 而本法已返回 true 中止后续收益 op —— 玩家既没
-     * 真死也没拿到赌赢收益 (一次空过)。修正: 赌输前先判定有效契约, 有则视为 "契约救命未真死", 显式消费契约并按
-     * 存活路径继续给收益 (契约的一次性拦截在此被这次自杀消耗, 与拦截外部致死同口径)。
+     * 与死神逆位复活契约的边界: 赌输统一走 {@link #killOrSetHealth} 触发 {@link ServerPlayer#die} 与
+     * {@code LivingDeathEvent}; 若玩家持有未过期复活契约, {@link TarotCombatHandlers#onLivingDeath} 会取消
+     * 死亡事件并回血, 本法随即读 {@code caster.getHealth() <= 0.0F} 返回 false, 继续施加后续收益 op。
      *
-     * @return true 赌输且无契约救命 (当场死亡, 中止剩余 op); false 存活 (赌赢, 或赌输但被契约救; 继续后续 op)
+     * @return true 赌输且未被复活契约救命 (当场死亡, 中止剩余 op); false 存活 (赌赢或被契约救, 继续后续 op)
      */
     private boolean applyDeathGamble(ServerPlayer caster, TarotEffectOp op) {
         if (rollDeath(caster.getRandom(), op.chance())) {
-            MinecraftServer server = caster.getServer();
-            long now = server == null ? 0L : server.getTickCount();
-            double revive = server == null ? -1.0D
-                    : TarotCombatState.consumeDeathContract(caster.getUUID(), now);
-            if (revive < 0.0D) {
-                caster.setHealth(0.0F);
-                return true; // 无契约: 真死, 中止收益。
+            killOrSetHealth(caster, 0.0F, caster.damageSources().magic());
+            if (caster.getHealth() <= 0.0F) {
+                return true; // 无契约或未被复活契约取消: 真死, 中止收益。
             }
-            // 有契约救命: 视为未真死。按契约复活血量保命 (与 onLivingDeath 拦截外部致死同口径), 落入存活收益路径。
-            caster.setHealth((float) Math.min(revive, caster.getMaxHealth()));
         }
         // 牺牲当前最大生命 amount (负向修饰), durationTicks 后归还; 下限 floorDown。
         applyMaxHealthDelta(caster, -op.amount(), 0.0D, op.floorDown(), op.durationTicks());
         return false;
+    }
+
+    /**
+     * 绕过护甲/抗性/吸收地设置玩家生命; 若目标生命 &lt;= 0 且玩家尚未处于死亡态, 先置 0 再调
+     * {@link ServerPlayer#die(DamageSource)} 触发原版死亡管线 ({@code LivingDeathEvent}、
+     * 掉落与矿洞死亡惩罚、死神逆位复活契约、排程与战斗窗口清理)。若事件被契约取消,
+     * {@link TarotCombatHandlers#onLivingDeath} 会把血量恢复至契约回血量并跳过真正死亡。
+     */
+    static void killOrSetHealth(ServerPlayer player, float targetHp, DamageSource source) {
+        if (targetHp > 0.0F) {
+            player.setHealth(targetHp);
+            return;
+        }
+        if (player.isDeadOrDying()) {
+            return;
+        }
+        player.setHealth(0.0F);
+        player.die(source);
     }
 
     /** 赌死判定 (倒吊人逆位): rng < chance 即当场死亡。抽出供 TDD 大样本统计 R 20%/UR 2% 区间。 */
@@ -240,10 +255,10 @@ public final class TarotEffectEngine {
                 p -> p.heal(heal));
     }
 
-    /** 自伤: 直接 setHealth 扣血, 绕过护甲/抗性/吸收 (spec 红线: 否则被自身 buff 吞)。下限 0 (不致死由牌设计保证)。 */
+    /** 自伤: 绕过护甲/抗性/吸收扣血; 归零时经 {@link #killOrSetHealth} 走完整死亡事件管线。 */
     private void dealTrueDamage(ServerPlayer caster, double amount) {
         float newHealth = (float) Math.max(0.0D, caster.getHealth() - amount);
-        caster.setHealth(newHealth);
+        killOrSetHealth(caster, newHealth, caster.damageSources().magic());
     }
 
     /**
@@ -657,12 +672,18 @@ public final class TarotEffectEngine {
         }
         double settleDamage = result[0];
         double surviveHeal = result[1];
-        // 结算扣血绕护甲/抗性 (与延迟期的冻结记账口径一致); 下限 0 (扣到 0 即真死, 不再回血)。
+        // 结算扣血绕护甲/抗性 (与延迟期的冻结记账口径一致); 归零走 killOrSetHealth 触发死亡管线。
+        // 保留 newHealth > 0.0F 判据: 若被复活契约救命也不额外白拿 surviveHeal (+40 血)。
         float newHealth = (float) Math.max(0.0D, caster.getHealth() - settleDamage);
-        caster.setHealth(newHealth);
+        killOrSetHealth(caster, newHealth, caster.damageSources().magic());
         if (newHealth > 0.0F) {
             caster.heal((float) surviveHeal);
         }
+    }
+
+    /** 测试钩子 (同包可见): 直接驱动 {@link #settleLedger} 验证账本致死与复活契约边界。 */
+    void settleLedgerForTest(ServerPlayer caster) {
+        settleLedger(caster);
     }
 
     /**

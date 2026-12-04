@@ -188,7 +188,8 @@ public final class TarotCombatHandlers {
                 event.setAmount(Math.max(0.0F, event.getAmount() - distributed));
                 float each = distributed / recipients.size();
                 for (ServerPlayer recipient : recipients) {
-                    recipient.setHealth(Math.max(0.0F, recipient.getHealth() - each));
+                    float nextHp = Math.max(0.0F, recipient.getHealth() - each);
+                    TarotEffectEngine.killOrSetHealth(recipient, nextHp, recipient.damageSources().magic());
                 }
             }
         }
@@ -277,8 +278,9 @@ public final class TarotCombatHandlers {
             ServerPlayer partnerPlayer = server.getPlayerList().getPlayer(partner);
             TarotCombatState.clearBond(player.getUUID()); // 双向解绑 (避免连死再反向触发)。
             if (partnerPlayer != null && delay > 0) {
-                // 延迟连死: 经调度器在 delay ticks 后对 partner setHealth(0); partner 此时已无绑定, 不会再连锁。
-                TarotRuntime.scheduler().scheduleOnce(partnerPlayer, delay, p -> p.setHealth(0.0F));
+                // 延迟连死: 经调度器在 delay ticks 后走 killOrSetHealth 触发死亡管线; partner 已无绑定, 不会再连锁。
+                TarotRuntime.scheduler().scheduleOnce(partnerPlayer, delay,
+                        p -> TarotEffectEngine.killOrSetHealth(p, 0.0F, p.damageSources().magic()));
             }
         }
     }

@@ -1868,4 +1868,194 @@ public final class TarotGameTests {
         }
     }
 
+    // ============================================================
+    // job-tarot-02: 塔罗致死扣血必须走 killOrSetHealth 触发 LivingDeathEvent 与复活契约
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void lethalFoolReversedSelfTrueDamageFiresLivingDeathOnce(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        java.util.UUID id = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr =
+                player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH);
+        double prevBaseMaxHp = maxHpAttr == null ? 20.0D : maxHpAttr.getBaseValue();
+        int[] uncanceledDeaths = {0};
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingDeathEvent> probe = e -> {
+            if (e.getEntity() == player && !e.isCanceled()) {
+                uncanceledDeaths[0]++;
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                true,
+                net.minecraftforge.event.entity.living.LivingDeathEvent.class,
+                probe);
+        try {
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(50.0D);
+            }
+            player.setHealth(50.0F);
+            TarotCardData fool = loadCard(TarotArcana.FOOL);
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyCard(level, player, fool, TarotQuality.R, false);
+
+            helper.assertTrue(uncanceledDeaths[0] == 1,
+                    "50 血打出愚者逆位 R (自伤 70) 必须恰好触发 1 次未取消 LivingDeathEvent, 实得 " + uncanceledDeaths[0]);
+            helper.assertTrue(player.isDeadOrDying() && player.getHealth() <= 0.0F,
+                    "自伤致死后玩家必须进入死亡态, health=" + player.getHealth());
+            helper.assertTrue(TarotRuntime.scheduler().pendingCountFor(id) == 0,
+                    "自伤真死后不得继续排程愚者逆位后续 self_heal_over_time, 实得 "
+                            + TarotRuntime.scheduler().pendingCountFor(id));
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(prevBaseMaxHp);
+            }
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void lethalSelfTrueDamageAndLedgerSavedByDeathContract(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        java.util.UUID id = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr =
+                player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH);
+        double prevBaseMaxHp = maxHpAttr == null ? 20.0D : maxHpAttr.getBaseValue();
+        int[] canceledDeaths = {0};
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingDeathEvent> probe = e -> {
+            if (e.getEntity() == player && e.isCanceled()) {
+                canceledDeaths[0]++;
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                true,
+                net.minecraftforge.event.entity.living.LivingDeathEvent.class,
+                probe);
+        try {
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(50.0D);
+            }
+            player.setHealth(50.0F);
+            long now = player.getServer().getTickCount();
+            TarotCombatState.openContractRaw(id, now + 1200L, 25.0D);
+
+            TarotCardData fool = loadCard(TarotArcana.FOOL);
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyCard(level, player, fool, TarotQuality.R, false);
+
+            helper.assertTrue(canceledDeaths[0] == 1,
+                    "持复活契约打出愚者逆位 R 必须经 LivingDeathEvent 被取消 1 次, 实得 " + canceledDeaths[0]);
+            helper.assertTrue(player.isAlive() && Math.abs(player.getHealth() - 25.0F) < 1e-4F,
+                    "复活契约必须将血量恢复至 25.0, 实得 " + player.getHealth());
+            helper.assertTrue(TarotCombatState.consumeDeathContract(id, player.getServer().getTickCount()) < 0.0D,
+                    "复活契约应已被一次性消耗");
+            helper.assertTrue(TarotRuntime.scheduler().pendingCountFor(id) > 0,
+                    "被复活契约救命后应继续执行愚者逆位后续排程 op");
+
+            // settleLedger 致死被契约救命: 保留 newHealth > 0.0F 判据, 不得额外白拿 surviveHeal (+40)。
+            TarotRuntime.scheduler().cancelFor(id);
+            player.setHealth(10.0F);
+            long t2 = player.getServer().getTickCount();
+            TarotCombatState.openLedger(player, 200, 1.0D, 40.0D);
+            TarotCombatState.recordLedgerDamage(id, 30.0D, t2);
+            TarotCombatState.openContractRaw(id, t2 + 1200L, 18.0D);
+            engine.settleLedgerForTest(player);
+            helper.assertTrue(canceledDeaths[0] == 2,
+                    "settleLedger 致死也必须经 LivingDeathEvent 触发复活契约, 实得 " + canceledDeaths[0]);
+            helper.assertTrue(Math.abs(player.getHealth() - 18.0F) < 1e-4F,
+                    "settleLedger 被契约救命后血量应等于契约回血 18.0 (不得叠加 surviveHeal 40), 实得 " + player.getHealth());
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(prevBaseMaxHp);
+            }
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void damageShareAndLoversBondLethalTriggerLivingDeathEvent(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer victim = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer teammate = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer bondA = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer bondB = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        int[] teammateDeaths = {0};
+        int[] bondBDeaths = {0};
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingDeathEvent> probe = e -> {
+            if (e.isCanceled()) {
+                return;
+            }
+            if (e.getEntity() == teammate) {
+                teammateDeaths[0]++;
+            } else if (e.getEntity() == bondB) {
+                bondBDeaths[0]++;
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                true,
+                net.minecraftforge.event.entity.living.LivingDeathEvent.class,
+                probe);
+
+        // Part A: 队友伤害分摊致死 -> 必须触发 LivingDeathEvent。
+        TarotCombatState.clearAll(victim.getUUID());
+        TarotCombatState.clearAll(teammate.getUUID());
+        victim.setHealth(victim.getMaxHealth());
+        teammate.setHealth(2.0F);
+        TarotCombatState.openDamageShare(victim, java.util.Set.of(victim.getUUID(), teammate.getUUID()), 200, 0.5D);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+                new net.minecraftforge.event.entity.living.LivingHurtEvent(
+                        victim, level.damageSources().magic(), 10.0F));
+        boolean shareOk = teammateDeaths[0] == 1 && teammate.isDeadOrDying();
+
+        // Part B: 恋人绑定延迟连死 -> delay=1 tick 后 partner 必须触发 LivingDeathEvent。
+        TarotCombatState.clearAll(bondA.getUUID());
+        TarotCombatState.clearAll(bondB.getUUID());
+        bondA.setPos(victim.getX(), victim.getY(), victim.getZ());
+        bondB.setPos(victim.getX() + 1.0D, victim.getY(), victim.getZ());
+        bondA.setHealth(bondA.getMaxHealth());
+        bondB.setHealth(bondB.getMaxHealth());
+        TarotCombatState.openLifeBond(bondA, bondB, 200, 32.0D, 1);
+        TarotEffectEngine.killOrSetHealth(bondA, 0.0F, bondA.damageSources().magic());
+
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertTrue(shareOk,
+                        "伤害分摊打死队友必须触发 1 次 LivingDeathEvent 且队友进入死亡态, 实得 count="
+                                + teammateDeaths[0] + ", dead=" + teammate.isDeadOrDying());
+                helper.assertTrue(bondBDeaths[0] == 1 && bondB.isDeadOrDying(),
+                        "恋人绑定延迟连死必须触发 1 次 LivingDeathEvent 且伴侣进入死亡态, 实得 count="
+                                + bondBDeaths[0] + ", dead=" + bondB.isDeadOrDying());
+            } finally {
+                net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+                TarotCombatState.clearAll(victim.getUUID());
+                TarotCombatState.clearAll(teammate.getUUID());
+                TarotCombatState.clearAll(bondA.getUUID());
+                TarotCombatState.clearAll(bondB.getUUID());
+                TarotRuntime.scheduler().cancelFor(bondA.getUUID());
+                TarotRuntime.scheduler().cancelFor(bondB.getUUID());
+                MockGameTestPlayers.logout(victim);
+                MockGameTestPlayers.logout(teammate);
+                MockGameTestPlayers.logout(bondA);
+                MockGameTestPlayers.logout(bondB);
+            }
+            helper.succeed();
+        });
+    }
+
 }

@@ -5,12 +5,16 @@ import com.miningdim.champion.AffixQuality;
 import com.miningdim.champion.StarRank;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.testutil.MockGameTestPlayers;
+import com.mojang.authlib.GameProfile;
+import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
@@ -26,6 +30,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * launch/15-combat-minor 精英怪与主动技能回归用例
@@ -202,6 +207,67 @@ public final class ChampionCombatMinorGameTests {
             }
         }
         helper.succeed();
+    }
+
+    /** champion-active-skills-12: 小男孩起手打断门槛仅计入存活非旁观/非创造玩家 (1 生存 + 1 创造 + 1 旁观 = 120)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void littleBoyExcludesSpectatorAndCreativeFromInterruptThreshold(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos anchor = helper.absolutePos(new BlockPos(1, 2, 1));
+        ServerPlayer survival = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer creative = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer spectator = makeMockSpectatorPlayer(level);
+        Zombie champion = Objects.requireNonNull(EntityType.ZOMBIE.create(level));
+        try {
+            double cx = anchor.getX() + 0.5D;
+            double cy = anchor.getY();
+            double cz = anchor.getZ() + 0.5D;
+            champion.moveTo(cx, cy, cz, 0.0F, 0.0F);
+            level.addFreshEntity(champion);
+            Map<AffixDef, AffixQuality> affixes = new EnumMap<>(AffixDef.class);
+            affixes.put(AffixDef.LITTLE_BOY, AffixQuality.COMMON);
+            ChampionPromoter.applyChampion(champion, 5, affixes);
+            champion.setHealth(champion.getMaxHealth() * 0.4F);
+
+            survival.teleportTo(level, cx + 2.0D, cy, cz, 0.0F, 0.0F);
+            creative.teleportTo(level, cx - 2.0D, cy, cz, 0.0F, 0.0F);
+            spectator.teleportTo(level, cx, cy, cz + 2.0D, 0.0F, 0.0F);
+            helper.assertFalse(survival.isCreative() || survival.isSpectator(), "前提: survival 应为生存模式");
+            helper.assertTrue(creative.isCreative() && !creative.isSpectator(), "前提: creative 应为创造模式");
+            helper.assertTrue(spectator.isSpectator() && !spectator.isCreative(), "前提: spectator 应为旁观模式");
+
+            ChampionLittleBoyHandler handler = new ChampionLittleBoyHandler();
+            handler.maybeIgnite(champion, level, level.getGameTime());
+            helper.assertTrue(handler.hasTrackedState(champion.getUUID()), "低于背水血线时小男孩应起手蓄力");
+            double threshold = handler.trackedThresholdForTest(champion.getUUID());
+            helper.assertTrue(Math.abs(threshold - 120.0D) < 1e-6D,
+                    "1 生存 + 1 创造 + 1 旁观打断门槛应为 120.0, 实得=" + threshold);
+        } finally {
+            MockGameTestPlayers.logout(survival);
+            MockGameTestPlayers.logout(creative);
+            MockGameTestPlayers.logout(spectator);
+            champion.discard();
+        }
+        helper.succeed();
+    }
+
+    private static ServerPlayer makeMockSpectatorPlayer(ServerLevel level) {
+        ServerPlayer player = new ServerPlayer(
+                level.getServer(), level, new GameProfile(UUID.randomUUID(), "test-spectator")) {
+            @Override
+            public boolean isSpectator() {
+                return true;
+            }
+
+            @Override
+            public boolean isCreative() {
+                return false;
+            }
+        };
+        Connection connection = new Connection(PacketFlow.SERVERBOUND);
+        new EmbeddedChannel(connection);
+        level.getServer().getPlayerList().placeNewPlayer(connection, player);
+        return player;
     }
 
     private static TextColor findTranslatableColor(Component root, String key) {

@@ -173,7 +173,7 @@ public final class ChampionLittleBoyHandler {
     }
 
     /** 对一只实体 (若是装配小男孩且到达背水血线的本工程冠军) 起手蓄力。 */
-    private void maybeIgnite(LivingEntity entity, ServerLevel level, long nowTick) {
+    void maybeIgnite(LivingEntity entity, ServerLevel level, long nowTick) {
         if (chargingByChampion.containsKey(entity.getUUID())) {
             return; // 已在蓄力 (防御; 起手摘词条后本不会再检出)。
         }
@@ -252,6 +252,11 @@ public final class ChampionLittleBoyHandler {
 
     boolean hasTrackedState(UUID championId) {
         return chargingByChampion.containsKey(championId);
+    }
+
+    double trackedThresholdForTest(UUID championId) {
+        ChargeState state = chargingByChampion.get(championId);
+        return state == null ? -1.0D : state.interruptThreshold;
     }
 
     /** 蓄力期冠军死亡: 摘状态自然终止 (无引爆; removeAffix 已在起手落定, 死亡不复活词条)。 */
@@ -356,12 +361,13 @@ public final class ChampionLittleBoyHandler {
         return champion.getHealth() / max;
     }
 
-    /** 半径内存活服务端玩家 (3D 距离 &lt;= radius): 起手玩家计数 + 蓄力警告 + 引爆结算共用。 */
+    /** 半径内存活非旁观/非创造服务端玩家 (3D 距离 &lt;= radius): 起手玩家计数 + 蓄力警告 + 引爆结算共用。 */
     private static List<ServerPlayer> alivePlayersWithin(ServerLevel level, LivingEntity center, double radius) {
         List<ServerPlayer> result = new ArrayList<>();
         double radiusSq = radius * radius;
         for (ServerPlayer player : level.players()) {
-            if (player.isAlive() && player.distanceToSqr(center) <= radiusSq) {
+            if (player.isAlive() && !player.isSpectator() && !player.isCreative()
+                    && player.distanceToSqr(center) <= radiusSq) {
                 result.add(player);
             }
         }

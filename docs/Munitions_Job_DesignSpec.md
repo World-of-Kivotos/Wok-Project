@@ -119,6 +119,7 @@
 > [全服经济收支总表](Economy_BalanceSheet_DesignSpec.md)四A「军火商及全仓其他既有机器不电气化,不增 FE 接口或 FE 成本」。
 > 代码侧军火台的 FE 消耗确已落地(取证:`MunitionsProduction.settle` 的门 4 与 `feCostPerBatch`、`MunitionsBenchBlockEntity.tryStartCraft` 的手动闸、`MunitionsConfig` 的 `fePerRifleEquivalentRound` 与 `benchEnergyCapacity`)。
 > 本文只如实记录现状:究竟是撤销那三条边界声明(承认军火商为已批准的电气化例外),还是回退军火台的电力闸门,**待用户裁定**。裁定前 Economy_BalanceSheet 四A 的能源技术账缺军火台这笔 FE sink,全服 faucet/sink 核对不完整。
+> **当前配置可关(D8 / `job-munitions-05`)**:`miningdim-munitions.toml` 的 `[recipe] fePerRifleEquivalentRound` 默认值维持 `100000`,已支持设为 `0` 关闭军火台电力闸门(`MunitionsProduction.feCostPerBatch` 返回 `0`,被动 `settle` / `waitingOnTimeOnly` 与手动 `tryStartCraft` / `finishActiveCraft` 均免电放行,界面不再误显缺电)。若开服不强制军火商发电,服主将该键改为 `0` 即可。
 
 ---
 

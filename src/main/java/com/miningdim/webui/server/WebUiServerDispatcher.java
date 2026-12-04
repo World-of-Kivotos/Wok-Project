@@ -176,6 +176,13 @@ public final class WebUiServerDispatcher {
      * action handler) 一律让异常自然冒泡到此。
      */
     public static void dispatchAndRespond(ServerPlayer sender, long requestId, String action, String payloadJson) {
+        // 断线丢包纵深防御 (webui-host-01): enqueueWork 排队期间玩家已断线时直接丢弃且不回执，
+        // 避免 AccessHub 缺席或登录门关闭时执行挂单/扣物等副作用后背包不再落盘。
+        if (sender.hasDisconnected()) {
+            LOGGER.debug("Web UI action '{}' dropped for disconnected player {} (requestId={})",
+                    action, sender.getName().getString(), requestId);
+            return;
+        }
         // 限流门 (F008), 在判重之前: 被限流的请求不该把自己的 requestId 烧进防重放窗口, 否则客户端拿同一 id
         // 重试只会得到 duplicate_request 而不是重新获得执行机会。DEBUG 而非 WARN: 这条失败任何人都能无限触发,
         // 正是本类要防的日志放大器 (与判重/未知 action 同纪律)。

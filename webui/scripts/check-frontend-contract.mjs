@@ -825,6 +825,169 @@ runCheck(
 )
 
 // ============================================================
+// 16. [webui-frontend-10] SERVER_ACTIONS 与 Java WebUiServerDispatcher 注册表零差对齐
+// ============================================================
+
+function walkJavaProdFiles(dir) {
+  const out = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === 'testutil') {
+        continue
+      }
+      out.push(...walkJavaProdFiles(full))
+      continue
+    }
+    if (entry.name.endsWith('.java') && !entry.name.endsWith('GameTests.java')) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+const JAVA_SRC_ROOT = path.resolve(SCRIPT_DIR, '..', '..', 'src', 'main', 'java')
+
+runCheck(
+  'webui-frontend-10-server-actions-parity',
+  'lib/actions.ts 的 SERVER_ACTIONS 与 Java 生产 WebUiServerDispatcher.register 注册表完全一致',
+  () => {
+    const actionsText = requireFile('lib/actions.ts')
+    const arrayMatch = actionsText.match(/export\s+const\s+SERVER_ACTIONS\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)
+    assert.ok(arrayMatch, 'lib/actions.ts 中找不到 export const SERVER_ACTIONS = [...] as const')
+    const tsList = [...arrayMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1])
+    const tsSet = new Set(tsList)
+    assert.equal(tsSet.size, tsList.length, 'lib/actions.ts 的 SERVER_ACTIONS 存在重复项')
+
+    const javaFiles = walkJavaProdFiles(JAVA_SRC_ROOT)
+    assert.ok(javaFiles.length > 0, `Java 源码目录下无文件: ${JAVA_SRC_ROOT}`)
+
+    const constMap = new Map()
+    const strippedByFile = new Map()
+    for (const file of javaFiles) {
+      const stripped = stripComments(readFileSync(file, 'utf8'))
+      strippedByFile.set(file, stripped)
+      const className = path.basename(file, '.java')
+      const constRe =
+        /(?:public\s+|private\s+|protected\s+)?static\s+final\s+String\s+([A-Z0-9_]+)\s*=\s*"([^"]+)"\s*;/g
+      let match
+      while ((match = constRe.exec(stripped)) !== null) {
+        constMap.set(`${className}.${match[1]}`, match[2])
+      }
+    }
+
+    const javaSet = new Set()
+    const unresolved = []
+    for (const file of javaFiles) {
+      const stripped = strippedByFile.get(file)
+      const className = path.basename(file, '.java')
+      const regRe = /WebUiServerDispatcher\.register\s*\(\s*([^,\s]+)\s*,/g
+      let match
+      while ((match = regRe.exec(stripped)) !== null) {
+        const arg = match[1]
+        if (arg.startsWith('"') && arg.endsWith('"')) {
+          javaSet.add(arg.slice(1, -1))
+        } else if (arg.includes('.')) {
+          const resolved = constMap.get(arg)
+          if (resolved !== undefined) {
+            javaSet.add(resolved)
+          } else {
+            unresolved.push(`${className}:${arg}`)
+          }
+        } else {
+          const resolved = constMap.get(`${className}.${arg}`)
+          if (resolved !== undefined) {
+            javaSet.add(resolved)
+          } else {
+            unresolved.push(`${className}:${arg}`)
+          }
+        }
+      }
+    }
+
+    const districtNamesFile = path.join(
+      JAVA_SRC_ROOT,
+      'com',
+      'miningdim',
+      'district',
+      'core',
+      'DistrictActionNames.java',
+    )
+    const districtStripped = strippedByFile.get(districtNamesFile)
+    assert.ok(districtStripped !== undefined, '找不到 DistrictActionNames.java')
+    for (const m of districtStripped.matchAll(/static\s+final\s+String\s+[A-Z0-9_]+\s*=\s*"([^"]+)"\s*;/g)) {
+      javaSet.add(m[1])
+    }
+
+    assert.equal(
+      unresolved.length,
+      0,
+      `存在无法静态解析的 WebUiServerDispatcher.register 参数: ${unresolved.join(', ')}`,
+    )
+    const onlyInTs = [...tsSet].filter((a) => !javaSet.has(a)).sort()
+    const onlyInJava = [...javaSet].filter((a) => !tsSet.has(a)).sort()
+    assert.equal(
+      onlyInTs.length === 0 && onlyInJava.length === 0,
+      true,
+      `SERVER_ACTIONS 与 Java 注册表不一致: 仅前端=[${onlyInTs.join(', ')}] 仅后端=[${onlyInJava.join(', ')}]`,
+    )
+    return `SERVER_ACTIONS 与 Java 注册表完全一致 (${String(tsSet.size)} == ${String(javaSet.size)})`
+  },
+)
+
+// ============================================================
+// 17. [webui-frontend-10] HubPanelId / HUB_PANEL_META 与 Java HubWebUiActions.PANEL_IDS 键集相等
+// ============================================================
+
+runCheck(
+  'webui-frontend-10-hub-panel-ids-parity',
+  'lib/panels.ts 的 HUB_PANEL_META 键集与 Java HubWebUiActions.PANEL_IDS 完全一致',
+  () => {
+    const panelsText = requireFile('lib/panels.ts')
+    const metaMatch = panelsText.match(
+      /export\s+const\s+HUB_PANEL_META\s*:\s*Record<HubPanelId,\s*HubPanelMeta>\s*=\s*\{([\s\S]*?)\n\}/,
+    )
+    assert.ok(metaMatch, 'lib/panels.ts 中找不到 export const HUB_PANEL_META')
+    const tsKeys = [...metaMatch[1].matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*:\s*\{/gm)].map((m) => m[1])
+    const tsSet = new Set(tsKeys)
+    assert.equal(tsSet.size, tsKeys.length, 'lib/panels.ts 的 HUB_PANEL_META 存在重复键')
+
+    const typesText = requireFile('lib/types.ts')
+    const unionMatch = typesText.match(/export\s+type\s+HubPanelId\s*=([\s\S]*?)(?:\n\n|\nexport\s)/)
+    assert.ok(unionMatch, 'lib/types.ts 中找不到 export type HubPanelId')
+    const typeKeys = new Set([...unionMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]))
+
+    const hubJavaFile = path.join(
+      JAVA_SRC_ROOT,
+      'com',
+      'miningdim',
+      'webui',
+      'server',
+      'HubWebUiActions.java',
+    )
+    const hubJava = stripComments(readFileSync(hubJavaFile, 'utf8'))
+    const javaMatch = hubJava.match(/PANEL_IDS\s*=\s*List\.of\s*\(([\s\S]*?)\)/)
+    assert.ok(javaMatch, 'HubWebUiActions.java 中找不到 PANEL_IDS = List.of(...)')
+    const javaKeys = [...javaMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])
+    const javaSet = new Set(javaKeys)
+
+    const onlyInMeta = [...tsSet].filter((k) => !javaSet.has(k)).sort()
+    const onlyInJava = [...javaSet].filter((k) => !tsSet.has(k)).sort()
+    const onlyInType = [...typeKeys].filter((k) => !javaSet.has(k)).sort()
+    const missingInType = [...javaSet].filter((k) => !typeKeys.has(k)).sort()
+    assert.equal(
+      onlyInMeta.length === 0 &&
+        onlyInJava.length === 0 &&
+        onlyInType.length === 0 &&
+        missingInType.length === 0,
+      true,
+      `面板 ID 漂移: meta多=[${onlyInMeta.join(', ')}] java多=[${onlyInJava.join(', ')}] type多=[${onlyInType.join(', ')}] type缺=[${missingInType.join(', ')}]`,
+    )
+    return `HUB_PANEL_META / HubPanelId / HubWebUiActions.PANEL_IDS 三方一致 (${String(javaSet.size)} 键)`
+  },
+)
+
+// ============================================================
 // 汇总输出
 // ============================================================
 

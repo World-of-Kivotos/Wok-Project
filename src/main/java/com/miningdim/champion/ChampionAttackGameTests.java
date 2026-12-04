@@ -421,4 +421,73 @@ public final class ChampionAttackGameTests {
             helper.succeed();
         });
     }
+
+    /**
+     * champion-01 (紧接 FR-07): 不死图腾救命时不派发 LivingDeathEvent，必须在早退前调用
+     * {@link ChampionEffectRegistries#clearDot(UUID)} 清除 DOT 与 DOT_SOURCES (不动 CONTROL/RETALIATION)，
+     * 防止下 1 秒 1 HP 玩家被残留 DoT 再次烧死。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH,
+            timeoutTicks = 160)
+    public static void lethalDotTotemSaveClearsDotSourcesAndPreservesControlRetaliation(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        UUID playerId = player.getUUID();
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+
+        helper.runAfterDelay(SPAWN_INVULNERABLE_WAIT_TICKS, () -> {
+            ChampionDotTickHandler tickHandler = new ChampionDotTickHandler();
+            boolean registered = false;
+            boolean scheduledFollowUp = false;
+            try {
+                long nowTick = helper.getLevel().getServer().overworld().getGameTime();
+                ChampionEffectRegistries.clearAll(playerId);
+                ChampionEffectRegistries.dotSourcesFor(playerId)
+                        .refresh(UUID.randomUUID(), AffixDef.BURNING, AffixQuality.MYTHIC, nowTick);
+                ChampionEffectRegistries.dotFor(playerId).record("test-champ/BURNING", 6.0D);
+                ChampionEffectRegistries.controlFor(playerId).admit(nowTick, 20L);
+                ChampionEffectRegistries.retaliationFor(playerId, player.getMaxHealth());
+                helper.assertTrue(ChampionEffectRegistries.hasDot(playerId), "前提校验: 玩家应登记活跃 DoT 源");
+
+                player.setHealth(5.0F);
+                ChampionDotTickHandler.applyDotDamage(player, 8.0D);
+
+                helper.assertTrue(player.getOffhandItem().isEmpty(),
+                        "致死 DoT 触发后副手不死图腾必须被消耗");
+                helper.assertTrue(player.isAlive() && Math.abs(player.getHealth() - 1.0F) < 1e-4F,
+                        "图腾救命后玩家应存活且为 1 HP, 实得 alive=" + player.isAlive() + ", hp=" + player.getHealth());
+                helper.assertFalse(ChampionEffectRegistries.hasDot(playerId),
+                        "图腾救命后必须清除 DOT 与 DOT_SOURCES (hasDot 应为 false)");
+                helper.assertTrue(ChampionEffectRegistries.hasControl(playerId),
+                        "clearDot 不得误删 CONTROL 聚合器");
+                helper.assertTrue(ChampionEffectRegistries.hasRetaliation(playerId),
+                        "clearDot 不得误删 RETALIATION 聚合器");
+
+                // 推进 25 tick (> 1s DoT 结算周期): 玩家在真实 ChampionDotTickHandler 驱动下必须继续存活且无残留 DoT。
+                MinecraftForge.EVENT_BUS.register(tickHandler);
+                registered = true;
+                helper.runAfterDelay(25, () -> {
+                    try {
+                        helper.assertTrue(player.isAlive(),
+                                "图腾救命后再推 25 tick 玩家必须仍存活 (无残留 DoT 二次烧死)");
+                        helper.assertFalse(ChampionEffectRegistries.hasDot(playerId),
+                                "图腾救命后 25 tick 内 hasDot 必须保持为 false");
+                    } finally {
+                        MinecraftForge.EVENT_BUS.unregister(tickHandler);
+                        ChampionEffectRegistries.clearAll(playerId);
+                        MockGameTestPlayers.logout(player);
+                    }
+                    helper.succeed();
+                });
+                scheduledFollowUp = true;
+            } finally {
+                if (!scheduledFollowUp) {
+                    if (registered) {
+                        MinecraftForge.EVENT_BUS.unregister(tickHandler);
+                    }
+                    ChampionEffectRegistries.clearAll(playerId);
+                    MockGameTestPlayers.logout(player);
+                }
+            }
+        });
+    }
 }

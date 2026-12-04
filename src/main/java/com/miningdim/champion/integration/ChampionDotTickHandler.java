@@ -256,7 +256,10 @@ public final class ChampionDotTickHandler {
             // 不死图腾已在上一句 hurt 内被原版消耗并把玩家复活到 1 血 (LivingEntity.hurt 先 actuallyHurt 把血扣到 0,
             // 再进 checkTotemDeathProtection 先 shrink(1) 后 setHealth(1))。这是【致死伤害已足额落地 + 死亡被合法抵消】,
             // 不是下面兜底要救的【伤害被吞】; 若照补 genericKill, 该源在 bypasses_invulnerability 标签内, 会在
-            // checkTotemDeathProtection 首句就被判定为不允许图腾救命, 玩家白烧保命道具仍死。故本秒到此为止。
+            // checkTotemDeathProtection 首句就被判定为不允许图腾救命, 玩家白烧保命道具仍死。
+            // 同时图腾救命不派发 LivingDeathEvent, CleanupHandler#onDeath 不会跑, 必须立刻清 DoT 源与缓冲
+            // (不动 CONTROL/RETALIATION), 避免下 1 秒 1 HP 玩家被残留 DoT 再次烧死。
+            ChampionEffectRegistries.clearDot(player.getUUID());
             return;
         }
         // 兜底: DoT 是红线4钳后【权威】量, 必须能致死。magic 不在 bypasses_invulnerability 标签内, 会被 spawn 保护/

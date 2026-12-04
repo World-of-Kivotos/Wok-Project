@@ -73,7 +73,7 @@ public final class FarmerSystem {
      *
      * 为何在本子系统自注册而非改共享 JobCommands: 卖菜是农夫专有的经济交互, 包内闭合 (不污染 /job 通用根, 不改
      * 共享 JobCommands)。amount 下界 1 由 {@link IntegerArgumentType#integer(int)} 在 Brigadier 层强制。
-     * 反馈用 {@link Component#literal} (不引入新 lang key, 共享 lang 文件由集成阶段维护)。
+     * 反馈均走 {@link Component#translatable} 翻译键 ({@code message.miningdim.farmer.sell_*})。
      */
     @SubscribeEvent
     public void onRegisterCommands(RegisterCommandsEvent event) {
@@ -129,22 +129,22 @@ public final class FarmerSystem {
         int amount = IntegerArgumentType.getInteger(ctx, "amount");
         FarmerWheatSellService.SellResult result = FarmerWheatSellService.sell(player, amount);
         if (result.economyOffline()) {
-            ctx.getSource().sendFailure(Component.literal("Economy service is not available; nothing was sold."));
+            ctx.getSource().sendFailure(Component.translatable("message.miningdim.farmer.sell_offline"));
             return 0;
         }
         if (result.belowMastery()) {
-            ctx.getSource().sendFailure(Component.literal(
-                    "You must reach farmer mastery level " + FarmerConstants.SELL_MIN_MASTERY_LEVEL
-                            + " to sell wheat; nothing was sold."));
+            ctx.getSource().sendFailure(Component.translatable(
+                    "message.miningdim.farmer.sell_below_mastery",
+                    FarmerConstants.SELL_MIN_MASTERY_LEVEL));
             return 0;
         }
         if (result.soldCount() <= 0) {
-            ctx.getSource().sendFailure(Component.literal("You have no mod wheat to sell."));
+            ctx.getSource().sendFailure(Component.translatable("message.miningdim.farmer.sell_nothing"));
             return 0;
         }
         ctx.getSource().sendSuccess(
-                () -> Component.literal("Sold " + result.soldCount() + " wheat for "
-                        + result.creditsGranted() + " credit(s)."),
+                () -> Component.translatable("message.miningdim.farmer.sell_done",
+                        result.soldCount(), result.creditsGranted()),
                 false);
         return result.soldCount();
     }

@@ -155,6 +155,7 @@ import type {
   MarketListPayload,
   MarketListResult,
   MarketListing,
+  MarketMinePayload,
   MarketMineResult,
   MarketP2pCapResult,
   MarketPendingPayoutResult,
@@ -1295,11 +1296,18 @@ function depositToInventory(action: WebUiActionName, itemId: string, count: numb
   throw plainFailure(action, '背包已满, 无法取回物品')
 }
 
-function mockMarketMine(): MarketMineResult {
+function mockMarketMine(payload: MarketMinePayload): MarketMineResult {
+  const mine = listings
+    .filter((listing) => listing.sellerName === MOCK_PLAYER_NAME)
+    .sort((left, right) => right.createdAt - left.createdAt || right.id - left.id)
+  const page = Math.max(0, Math.trunc(payload.page ?? 0))
+  const pageSize = Math.max(1, Math.min(100, Math.trunc(payload.pageSize ?? 20)))
+  const offset = page * pageSize
   return {
-    listings: listings
-      .filter((listing) => listing.sellerName === MOCK_PLAYER_NAME)
-      .map((listing) => ({ ...listing })),
+    listings: mine.slice(offset, offset + pageSize).map((listing) => ({ ...listing })),
+    page,
+    pageSize,
+    total: mine.length,
   }
 }
 
@@ -6471,7 +6479,7 @@ function resolveMock(action: WebUiActionName, payload: unknown): unknown {
     case 'market.cancel':
       return mockMarketCancel(payload as MarketCancelPayload)
     case 'market.mine':
-      return mockMarketMine()
+      return mockMarketMine(payload as MarketMinePayload)
     case 'market.history':
       return mockMarketHistory(payload as MarketHistoryPayload)
     case 'market.feePreview':

@@ -175,22 +175,10 @@ public final class MarketActions {
     };
 
     // ============================================================
-    // market.mine: {} -> {listings:[...自己 ACTIVE...]}
+    // market.mine: {page?,pageSize?} -> {listings:[...自己 ACTIVE...],page,pageSize,total}
     // ============================================================
 
-    static final WebUiAction MINE = (sender, payload) -> {
-        // 服务端权威: 取 sender 自己的 ACTIVE 挂单, 不信前端传入的 uuid。
-        List<ListingRow> rows = MarketServices.marketEngine()
-                .listingsBySeller(sender.getUUID(), "ACTIVE");
-
-        JsonArray listings = new JsonArray();
-        for (ListingRow r : rows) {
-            listings.add(listingJson(r));
-        }
-        JsonObject result = new JsonObject();
-        result.add("listings", listings);
-        return GSON.toJson(result);
-    };
+    static final WebUiAction MINE = MarketActions::handleMine;
 
     /**
      * 一条挂单的 JSON 形状 (market.list 与 market.mine 共用, 二者契约本就同形, 此前是逐字重复的两份)。
@@ -577,5 +565,29 @@ public final class MarketActions {
                     "该槽位物品已变化，请刷新背包后重试", false,
                     Map.of("slot", Integer.toString(slot)));
         }
+    }
+
+    /** 独立方法处理 market.mine 分页 (net-trust-04), 仿 market.history 防超 32767 字符触发 RESPONSE_TOO_LARGE。 */
+    private static String handleMine(ServerPlayer sender, JsonObject payload) {
+        int page = Math.max(0, optInt(payload, "page", DEFAULT_PAGE));
+        int pageSize = clamp(optInt(payload, "pageSize", DEFAULT_PAGE_SIZE), 1, MAX_PAGE_SIZE);
+        long offsetLong = (long) page * (long) pageSize;
+        UUID self = sender.getUUID();
+        MarketEngine engine = MarketServices.marketEngine();
+        int total = engine.countListingsBySeller(self, "ACTIVE");
+        List<ListingRow> rows = offsetLong > Integer.MAX_VALUE
+                ? List.of()
+                : engine.listingsBySellerPage(self, "ACTIVE", (int) offsetLong, pageSize);
+
+        JsonArray listings = new JsonArray();
+        for (ListingRow r : rows) {
+            listings.add(listingJson(r));
+        }
+        JsonObject result = new JsonObject();
+        result.add("listings", listings);
+        result.addProperty("page", page);
+        result.addProperty("pageSize", pageSize);
+        result.addProperty("total", total);
+        return GSON.toJson(result);
     }
 }

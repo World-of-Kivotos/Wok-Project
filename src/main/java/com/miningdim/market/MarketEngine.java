@@ -349,6 +349,16 @@ public final class MarketEngine {
         return dao.listingsBySeller(seller, statusOrNull);
     }
 
+    /** 某卖家的分页挂单 (net-trust-04, 保留原 listingsBySeller 签名不动)。 */
+    public List<ListingRow> listingsBySellerPage(UUID seller, String statusOrNull, int offset, int limit) {
+        return dao.listingsBySellerPage(seller, statusOrNull, offset, limit);
+    }
+
+    /** 某卖家的挂单总条数 (net-trust-04, 供 market.mine 返回 total)。 */
+    public int countListingsBySeller(UUID seller, String statusOrNull) {
+        return dao.countListingsBySeller(seller, statusOrNull);
+    }
+
     /** 该玩家参与的成交流水 (买/卖任一侧), 按时间倒序分页 (market.history)。 */
     public List<TxnRow> transactionsByPlayer(UUID player, int offset, int limit) {
         return dao.transactionsByPlayer(player, offset, limit);

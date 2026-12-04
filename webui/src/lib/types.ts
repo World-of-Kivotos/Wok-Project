@@ -2062,12 +2062,20 @@ export interface MarketCancelResult {
   count: number
 }
 
-/** market.mine 入参 (MarketActions.MINE, :142-154) —— 不读 payload, 服务端权威取 sender 自己的 ACTIVE 挂单。 */
-export type MarketMinePayload = EmptyPayload
+/** market.mine 入参 (MarketActions.MINE, net-trust-04) —— 服务端权威取 sender 自己的 ACTIVE 挂单分页。 */
+export interface MarketMinePayload {
+  /** 缺省 0。 */
+  page?: number
+  /** 缺省 20, 服务端钳在 1..100。 */
+  pageSize?: number
+}
 
-/** market.mine 回执 (MarketActions.MINE, :142-154)。与 market.list 的 listings 同形, 但无 page / pageSize 字段。 */
+/** market.mine 回执 (MarketActions.MINE, net-trust-04)。仿 market.history 带 page / pageSize / total。 */
 export interface MarketMineResult {
   listings: MarketListing[]
+  page: number
+  pageSize: number
+  total: number
 }
 
 /**

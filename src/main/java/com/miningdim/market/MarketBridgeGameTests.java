@@ -607,4 +607,71 @@ public final class MarketBridgeGameTests {
         }
         helper.succeed();
     }
+
+    /** net-trust-04: 同一卖家 150 条 ACTIVE 挂单经 market.mine 分页返回 20/10 条且 total=150，不超 32767 字符上限。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marketMinePaginatesLargeSellerInventoryWithinResponseLimit(GameTestHelper helper) {
+        MarketDaoSqlite dao = MarketDb.openInMemory();
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            byte[] nbt = MarketEngine.serializeStack(new ItemStack(Items.COBBLESTONE, 1));
+            long baseTs = 1_700_000_000_000L;
+            for (int i = 0; i < 150; i++) {
+                dao.insertListing(seller.getUUID(), seller.getName().getString(),
+                        "minecraft:cobblestone", nbt, 1, 10L + i, MarketConstants.CURRENCY_CREDIT, baseTs);
+            }
+
+            JsonObject req0 = new JsonObject();
+            req0.addProperty("page", 0);
+            req0.addProperty("pageSize", 20);
+            String raw0 = MarketActions.MINE.handle(seller, req0);
+            helper.assertTrue(raw0.length() <= FriendlyByteBuf.MAX_STRING_LENGTH,
+                    "分页回执必须控制在 32767 字符内, 实得 " + raw0.length());
+            JsonObject page0 = JsonParser.parseString(raw0).getAsJsonObject();
+            JsonArray rows0 = page0.getAsJsonArray("listings");
+            helper.assertTrue(rows0.size() == 20
+                            && page0.get("page").getAsInt() == 0
+                            && page0.get("pageSize").getAsInt() == 20
+                            && page0.get("total").getAsInt() == 150,
+                    "第 0 页应返回 20 条且 total=150, 实得 size=" + rows0.size() + " total=" + page0.get("total"));
+
+            JsonObject reqLast = new JsonObject();
+            reqLast.addProperty("page", 7);
+            reqLast.addProperty("pageSize", 20);
+            JsonObject pageLast = handle(MarketActions.MINE, seller, reqLast);
+            JsonArray rowsLast = pageLast.getAsJsonArray("listings");
+            helper.assertTrue(rowsLast.size() == 10
+                            && pageLast.get("page").getAsInt() == 7
+                            && pageLast.get("total").getAsInt() == 150,
+                    "末页 (page=7, size=20) 应返回 10 条且 total=150, 实得 " + rowsLast.size());
+
+            Set<Long> page0Ids = new HashSet<>();
+            for (JsonElement e : rows0) {
+                page0Ids.add(e.getAsJsonObject().get("id").getAsLong());
+            }
+            for (JsonElement e : rowsLast) {
+                helper.assertFalse(page0Ids.contains(e.getAsJsonObject().get("id").getAsLong()),
+                        "同时间戳挂单按 id DESC 稳定排序，首页与末页不得重叠");
+            }
+
+            JsonObject defaultPage = handle(MarketActions.MINE, seller, new JsonObject());
+            helper.assertTrue(defaultPage.getAsJsonArray("listings").size() == 20
+                            && defaultPage.get("total").getAsInt() == 150,
+                    "缺省 payload 应按默认 page=0, pageSize=20 返回 20 条");
+
+            JsonObject overflowReq = new JsonObject();
+            overflowReq.addProperty("page", 200_000_000);
+            overflowReq.addProperty("pageSize", 20);
+            JsonObject overflowPage = handle(MarketActions.MINE, seller, overflowReq);
+            helper.assertTrue(overflowPage.getAsJsonArray("listings").isEmpty()
+                            && overflowPage.get("total").getAsInt() == 150,
+                    "超大 page 偏移溢出时应安全返回空列表与真实 total=150");
+        } finally {
+            MockGameTestPlayers.logout(seller);
+            restoreMarket(prevMarket);
+        }
+        helper.succeed();
+    }
 }

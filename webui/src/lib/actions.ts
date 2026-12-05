@@ -39,6 +39,7 @@
  *   achievement.*       AchievementWebUiActions
  *   title.*             TitleWebUiActions
  *   district.* / plot.* / admin.district.* / admin.plot.*   DistrictWebUiActions
+ *   social.*            SocialWebUiActions
  */
 export const SERVER_ACTIONS = [
   'achievement.claimRewards',
@@ -139,6 +140,20 @@ export const SERVER_ACTIONS = [
   'quest.claim',
   'quest.refresh',
   'quest.turnIn',
+  'social.bootstrap',
+  'social.chat.history',
+  'social.chat.send',
+  'social.contacts.page',
+  'social.friend.accept',
+  'social.friend.decline',
+  'social.friend.remove',
+  'social.friend.request',
+  'social.moment.comment',
+  'social.moment.like',
+  'social.moment.post',
+  'social.moments.page',
+  'social.profile.update',
+  'social.theme.select',
   'system.batch',
   'system.echo',
   'system.handshake',

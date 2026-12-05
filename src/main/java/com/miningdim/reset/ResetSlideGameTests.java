@@ -1,15 +1,19 @@
 package com.miningdim.reset;
 
 import com.miningdim.core.Difficulty;
+import com.miningdim.core.GenState;
 import com.miningdim.core.IResetService;
 import com.miningdim.core.InstanceState;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.core.RegionBox;
+import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
@@ -155,6 +159,53 @@ public final class ResetSlideGameTests {
                     "instance must be enterable (READY/READY_FALLBACK) after a completed reset, got "
                             + inst.genState());
         });
+    }
+
+    // ============================================================
+    // mine-instance-08: ResetJob.abort 必须经 markFailed 异常完成挂起的 allocate future
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "reset_fail_drains_allocate")
+    public static void resetJobAbortMarksInstanceFailedAndCompletesPendingAllocateExceptionally(GameTestHelper helper) {
+        MinecraftServer server = helper.getLevel().getServer();
+        InstanceState easy = null;
+        for (InstanceState candidate : MiningServices.instanceManager().snapshot()) {
+            if (candidate.difficulty() == Difficulty.EASY && candidate.shared()) {
+                easy = candidate;
+                break;
+            }
+        }
+        if (easy == null) {
+            helper.fail("missing resident shared EASY instance");
+            return;
+        }
+        GenState prevState = easy.genState();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        CompletableFuture<InstanceState> allocFuture = null;
+        try {
+            easy.setGenState(GenState.RESETTING);
+            allocFuture = MiningServices.instanceManager().allocate(player, Difficulty.EASY);
+            helper.assertFalse(allocFuture.isDone(),
+                    "前置条件: RESETTING 期间 allocate 必须挂入 pendingAllocations 等待兑现");
+
+            ResetJob job = new ResetJob(server, easy, IResetService.ResetMode.SAME_SEED,
+                    (ResetSystem) MiningServices.resetService());
+            job.abort(new IllegalStateException("simulated reset failure"));
+
+            helper.assertTrue(easy.genState() == GenState.FAILED,
+                    "ResetJob.abort 后实例状态应为 FAILED, 实得 " + easy.genState());
+            helper.assertTrue(job.completion().isCompletedExceptionally(),
+                    "ResetJob.abort 后自身 completion future 必须异常完成");
+            helper.assertTrue(allocFuture.isCompletedExceptionally(),
+                    "mine-instance-08: ResetJob.abort 必须经 IInstanceManager.markFailed 异常完成挂起的 allocate future");
+        } finally {
+            if (allocFuture != null && !allocFuture.isDone()) {
+                MiningServices.instanceManager().markFailed(easy.instanceId());
+            }
+            easy.setGenState(prevState);
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
     }
 
     // ============================================================

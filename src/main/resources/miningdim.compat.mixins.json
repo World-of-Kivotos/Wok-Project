@@ -2,6 +2,7 @@
   "required": false,
   "minVersion": "0.8.5",
   "package": "com.miningdim.mixin.compat",
+  "plugin": "com.miningdim.mixin.compat.CompatMixinPlugin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "miningdim.refmap.json",
   "mixins": [

@@ -587,4 +587,40 @@ public final class QuestWebUiGameTests {
             EconomyServices.registerEconomyService(previous);
         }
     }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void refreshRejectsClaimedSlotWithExactShape(GameTestHelper helper) {
+        IEconomyService previous = currentEconomy();
+        registerFreshEconomy();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            QuestService service = QuestServices.service();
+            QuestBoard board = service.boardOf(player);
+            QuestDefinition daily0 = board.daily().get(0).definition();
+            board.restorePeriodic(QuestClock.currentUtcDayStamp(),
+                    List.of(new QuestProgress(daily0, daily0.objective().requiredCount(), true)),
+                    QuestClock.currentUtcWeekStamp(), List.of());
+            long cost = QuestRewards.refreshCost(QuestSource.DAILY);
+            EconomyServices.economyService().grant(player, Currency.CREDIT, cost * 2L);
+            long before = EconomyServices.economyService().creditBalance(player);
+
+            JsonObject result = handle(helper, REFRESH_ACTION, player, refreshPayload("daily", 0));
+            helper.assertTrue("ALREADY_CLAIMED".equals(result.get("outcome").getAsString()),
+                    "quest.refresh 对已领奖槽必须回 ALREADY_CLAIMED, 实得 " + result);
+            helper.assertTrue(result.get("cost").getAsLong() == cost,
+                    "回执 cost 必须等于权威日常重摇费 " + cost + ", 实得 " + result.get("cost"));
+            helper.assertTrue(result.has("replacement") && result.get("replacement").isJsonNull(),
+                    "已领奖槽被拒时 replacement 必须为显式 JSON null, 实得 " + result);
+            helper.assertTrue(EconomyServices.economyService().creditBalance(player) == before,
+                    "已领奖槽被拒不得扣费, 余额前 " + before + " 后 "
+                            + EconomyServices.economyService().creditBalance(player));
+            helper.assertTrue(daily0.id().equals(board.daily().get(0).definition().id())
+                            && board.daily().get(0).claimed(),
+                    "已领奖槽任务与领取标记不得被替换");
+        } finally {
+            MockGameTestPlayers.logout(player);
+            restoreEconomy(previous);
+        }
+        helper.succeed();
+    }
 }

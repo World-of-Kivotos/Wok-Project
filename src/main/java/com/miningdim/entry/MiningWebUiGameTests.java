@@ -556,11 +556,44 @@ public final class MiningWebUiGameTests {
         for (String key : new String[]{
                 GateResult.LEVEL_TOO_LOW.reasonKey(),
                 GateResult.INSUFFICIENT_FUNDS.reasonKey(),
+                GateResult.DEATH_REENTRY_COOLDOWN.reasonKey(),
                 "message.miningdim.gate.insufficient_funds_actionbar",
                 "message.miningdim.enter.already_inside",
                 "message.miningdim.enter.hard_death_drops",
                 "message.miningdim.leave.not_inside"}) {
             helper.assertTrue(zh.has(key) && en.has(key), "两份 lang 都必须有玩家提示翻译键 " + key);
+        }
+        helper.succeed();
+    }
+
+    /** 18.6 (mine-instance-06): 矿区死亡重生必须送回进入前坐标并清空矿山运行态; 末地通关重生不得被劫持。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void miningRespawnTeleportsBackToFallbackAndSkipsEndConquered(GameTestHelper helper) {
+        EntrySystem entrySystem = new EntrySystem();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.setNoGravity(true);
+            IMiningPlayerData data = dataOf(player);
+            BlockPos start = player.blockPosition();
+            BlockPos fallback = start.offset(4, 0, -3);
+            data.snapshotFallback(player.level().dimension(), fallback, player.gameMode.getGameModeForPlayer());
+            data.setCurrentInstanceId(Long.MAX_VALUE);
+            data.setDanger(0.6f);
+
+            // 末地通关 respawn (endConquered = true) 不得劫持传送或清矿山态。
+            entrySystem.onPlayerRespawn(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerRespawnEvent(player, true));
+            helper.assertTrue(start.equals(player.blockPosition()) && data.currentInstanceId() == Long.MAX_VALUE,
+                    "isEndConquered=true 不得触发回退传送或清空实例指针");
+
+            // 正常死亡重生 (endConquered = false): 恒送回 prevPos 并走统一离开汇聚清态。
+            entrySystem.onPlayerRespawn(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerRespawnEvent(player, false));
+            helper.assertTrue(fallback.equals(player.blockPosition()),
+                    "死亡重生必须传送回 snapshotFallback 记录的 prevPos " + fallback + ", 实得 " + player.blockPosition());
+            helper.assertTrue(data.currentInstanceId() == IMiningPlayerData.NO_INSTANCE && data.danger() == 0.0f,
+                    "死亡重生后必须清空矿山运行态, 实得 instanceId=" + data.currentInstanceId() + " danger=" + data.danger());
+        } finally {
+            dataOf(player).clearMiningState();
+            MockGameTestPlayers.logout(player);
         }
         helper.succeed();
     }

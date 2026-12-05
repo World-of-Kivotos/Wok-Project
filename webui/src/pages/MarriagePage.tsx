@@ -1,6 +1,6 @@
 import { CheckIcon, CoinsIcon, HeartIcon, UsersIcon, XIcon } from 'lucide-react'
 import type { ReactElement } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   Button,
   ConfirmDangerDialog,
@@ -12,7 +12,6 @@ import {
   ItemIcon,
   ItemSlotGrid,
   LoadingBlock,
-  Meter,
   Panel,
   Stat,
   Tag,
@@ -52,8 +51,8 @@ import { callMock, nowMs, useMockAction } from '../mock'
  * action (清单 A16 的缺口), 真服里唯一可信的在线玩家名来源是 marriage.state 里那些**在线且带名字的求婚方**;
  * mock 世界的 otherPlayers 只是这个缺口的占位, 故只在假数据模式下并入候选, 免得真服里列出一串查无此人的名字。
  *
- * 缺口 (未在此臆造契约): "传送至配偶"没有任何对应 action, 下方那块是纯前端演示计时器, 不产生任何
- * 服务端状态变更, 文案已明说。
+ * 游戏内婚戒交互: 传送至配偶与共享背包存取均在游戏内通过手持婚戒完成 (不潜行右键发起蓄力传送,
+ * 潜行右键打开共享背包, 对应 MarriageSystem#startTeleport / MarriageTeleport#tryStart), 平板仅展示说明与只读视图。
  */
 
 const STATUS_LABEL: Record<MarriageStatus, string> = {
@@ -104,13 +103,6 @@ const MILESTONE_LABEL: Record<string, string> = {
 }
 
 type Banner = { tone: FeedbackTone; message: string } | null
-
-type TeleportPhase = 'idle' | 'channeling' | 'cooldown'
-
-/** 纯前端本地模拟, 数值无平衡依据, 只为让蓄力/冷却两种视觉态可被触发 (见文件头缺口说明)。 */
-const TELEPORT_CHANNEL_MS = 3_000
-const TELEPORT_COOLDOWN_MS = 20_000
-const TELEPORT_TICK_MS = 100
 
 /** 分钟级粒度即可: 再婚冷却动辄以天计, 不需要秒级刷新。 */
 function formatDuration(remainingMs: number): string {
@@ -214,27 +206,6 @@ export function MarriagePage(): ReactElement {
   usePolling(stateQuery.reload, POLL_INTERVAL_MS.marriageState)
 
   const nowClock = useLiveClock(30_000)
-
-  const [teleportPhase, setTeleportPhase] = useState<TeleportPhase>('idle')
-  const [teleportStartedAt, setTeleportStartedAt] = useState(0)
-  const [teleportCooldownUntil, setTeleportCooldownUntil] = useState(0)
-
-  // 传送进度条只在读条/冷却期间需要活体时钟, idle 时一拍都不跑 (第二参即 enabled)。
-  const teleportTick = useLiveClock(TELEPORT_TICK_MS, teleportPhase !== 'idle')
-
-  useEffect(() => {
-    if (teleportPhase === 'channeling' && teleportTick - teleportStartedAt >= TELEPORT_CHANNEL_MS) {
-      setTeleportPhase('cooldown')
-      setTeleportCooldownUntil(Date.now() + TELEPORT_COOLDOWN_MS)
-      setBanner({ tone: 'info', message: '传送功能尚未开放, 刚才只是演示效果, 位置没有改变' })
-    }
-  }, [teleportPhase, teleportTick, teleportStartedAt])
-
-  useEffect(() => {
-    if (teleportPhase === 'cooldown' && teleportTick >= teleportCooldownUntil) {
-      setTeleportPhase('idle')
-    }
-  }, [teleportPhase, teleportTick, teleportCooldownUntil])
 
   const sharedNameOf = useItemDisplayNames(
     sharedQuery.status === 'ready' ? sharedQuery.data.items : [],
@@ -458,19 +429,6 @@ export function MarriagePage(): ReactElement {
       disabled: !proposal.proposerOnline,
     }))
 
-  /*
-   * 下界必须夹住 0。时钟由 useLiveClock 在 idle 期间停表, 重新启动那一拍走的是 effect ——
-   * 于是"点下传送"这一次渲染里 teleportTick 还是停表时的旧值, 差值为负。夹住之后那一帧读作"刚开始",
-   * 一帧后时钟补上真值; 不夹的话进度条会先闪一个负宽度。
-   */
-  const teleportChannelElapsed =
-    teleportPhase === 'channeling'
-      ? Math.min(TELEPORT_CHANNEL_MS, Math.max(0, teleportTick - teleportStartedAt))
-      : 0
-  const teleportCooldownRemaining =
-    teleportPhase === 'cooldown' ? Math.max(0, teleportCooldownUntil - teleportTick) : 0
-  const teleportCooldownElapsed = TELEPORT_COOLDOWN_MS - teleportCooldownRemaining
-  const canTeleport = data.status === 'married' && data.spouseOnline
   // 双方共用一个 pendingDivorce, 没有单独的"我的 uuid"字段可读: 发起方不等于配偶 uuid 即是自己。
   const isPendingDivorceInitiatedBySelf =
     data.pendingDivorce !== null && data.pendingDivorce.initiatorUuid !== data.spouseUuid
@@ -483,11 +441,6 @@ export function MarriagePage(): ReactElement {
     sharedQuery.status === 'ready' && selectedSharedSlot !== undefined
       ? sharedQuery.data.items.find((item) => item.slot === selectedSharedSlot)
       : undefined
-
-  function handleStartTeleport(): void {
-    setTeleportStartedAt(Date.now())
-    setTeleportPhase('channeling')
-  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -815,45 +768,21 @@ export function MarriagePage(): ReactElement {
           </Panel>
 
           <Panel
-            description="传送功能尚未开放, 下面的蓄力与冷却只是效果演示, 不会真的改变你的位置。"
+            description="该功能在游戏内通过婚戒触发, 平板仅提供操作说明。"
             title="传送至配偶"
           >
-            <div className="flex flex-col gap-3">
-              {teleportPhase === 'idle' ? (
-                <div className="flex items-center gap-2">
-                  <Button disabled={!canTeleport} onClick={handleStartTeleport} variant="brand">
-                    传送至配偶
-                  </Button>
-                  {canTeleport ? null : <span className="text-muted-foreground text-sm">配偶当前不在线</span>}
-                </div>
-              ) : teleportPhase === 'channeling' ? (
-                <div className="flex flex-col gap-2">
-                  <Meter label="蓄力中" max={TELEPORT_CHANNEL_MS} tone="brand" value={teleportChannelElapsed} />
-                  <div>
-                    <Button
-                      onClick={() => {
-                        setTeleportPhase('idle')
-                      }}
-                      size="sm"
-                      variant="destructive"
-                    >
-                      取消
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <Meter
-                  label={`冷却中, 还需 ${String(Math.ceil(teleportCooldownRemaining / 1000))} 秒`}
-                  max={TELEPORT_COOLDOWN_MS}
-                  tone="warning"
-                  value={teleportCooldownElapsed}
-                />
-              )}
+            <div className="flex flex-col gap-2 text-muted-foreground text-sm">
+              <p>
+                手持婚戒右键发起传送（不潜行；双方需在线、静止、同维度且不在矿洞，蓄力期间移动或潜行会打断）。
+              </p>
+              <p className="text-xs">
+                手持婚戒潜行右键可打开共享背包。
+              </p>
             </div>
           </Panel>
 
           <Panel
-            description="这里只能查看, 存取物品请在游戏里打开共享背包。"
+            description="这里只能查看, 存取物品请在游戏内手持婚戒潜行右键打开共享背包。"
             title={`共享背包 (等级 ${String(data.sharedInvLevel)}, ${String(data.sharedInvSlots)} 格)`}
           >
             {sharedQuery.status === 'loading' ? (

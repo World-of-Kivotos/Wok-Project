@@ -1,5 +1,6 @@
 package com.miningdim.job.tarot;
 
+import com.miningdim.combat.PlayerBonusMaxHealthCap;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
@@ -48,13 +49,21 @@ public final class MaxHealthModifierManager {
         if (inst == null) {
             throw new IllegalStateException("entity has no MAX_HEALTH attribute: " + entity);
         }
-        Map<UUID, Double> ledger = sources.computeIfAbsent(entity.getUUID(), k -> new HashMap<>());
-        double base = baseValue(inst); // 移除聚合修饰后的 maxHealth (含其它属性来源, 不含本管理器)。
-        double currentAggregate = aggregate(ledger);
+        Map<UUID, Double> existing = sources.get(entity.getUUID());
+        double base = baseValue(inst); // 移除聚合修饰后的 maxHealth (含其它属性来源, 供减向 floorDown 使用)。
+        double currentAggregate = existing == null ? 0.0D : aggregate(existing);
         double applied = effectiveDelta(delta, capUp, floorDown, base, currentAggregate);
-        if (applied == 0.0D) {
-            return; // 无净效果 (如减向已触底): 不入账, 不分配空来源。
+        if (applied > 0.0D && entity instanceof ServerPlayer sp) {
+            // 跨职业全局帽 (job-brewer-06): 必须使用 inst.getBaseValue() (不含金酒等瞬态修饰) 与金酒同锚;
+            // 自身已占额度按正向来源之和统计, 防止 "正+40 -> 负-20 -> 正+20 -> 负到期" 击穿全局帽。
+            double otherBonus = PlayerBonusMaxHealthCap.otherBonus(PlayerBonusMaxHealthCap.SOURCE_TAROT, sp);
+            double positiveSelf = existing == null ? 0.0D : positiveAggregate(existing);
+            applied = PlayerBonusMaxHealthCap.clampRemaining(applied, inst.getBaseValue(), otherBonus, positiveSelf);
         }
+        if (applied == 0.0D) {
+            return; // 无净效果 (如减向已触底或跨职业全局帽已满): 不入账, 不分配空来源。
+        }
+        Map<UUID, Double> ledger = existing != null ? existing : sources.computeIfAbsent(entity.getUUID(), k -> new HashMap<>());
         ledger.put(source, applied);
         reapply(inst, ledger);
         clampCurrentHealth(entity);
@@ -73,15 +82,23 @@ public final class MaxHealthModifierManager {
         if (ledger.isEmpty()) {
             sources.remove(entity.getUUID());
         }
+        if (entity instanceof ServerPlayer sp) {
+            PlayerBonusMaxHealthCap.notifyChanged(PlayerBonusMaxHealthCap.SOURCE_TAROT, sp);
+        }
     }
 
     /** 移除实体身上全部来源的 maxHealth 修饰 (登出/死亡/换维度统一调; 无修饰则 no-op 幂等)。 */
     public void remove(LivingEntity entity) {
         AttributeInstance inst = entity.getAttribute(Attributes.MAX_HEALTH);
+        boolean hadModifier = inst != null && inst.getModifier(MAX_HEALTH_MODIFIER_UUID) != null;
         if (inst != null) {
             removeFrom(inst);
         }
-        sources.remove(entity.getUUID());
+        Map<UUID, Double> removed = sources.remove(entity.getUUID());
+        boolean hadLedger = removed != null && !removed.isEmpty();
+        if ((hadModifier || hadLedger) && entity instanceof ServerPlayer sp) {
+            PlayerBonusMaxHealthCap.notifyChanged(PlayerBonusMaxHealthCap.SOURCE_TAROT, sp);
+        }
     }
 
     /** 当前是否有本管理器施加的 maxHealth 修饰 (测试/诊断)。 */
@@ -131,6 +148,16 @@ public final class MaxHealthModifierManager {
         double sum = 0.0D;
         for (double d : ledger.values()) {
             sum += d;
+        }
+        return sum;
+    }
+
+    private static double positiveAggregate(Map<UUID, Double> ledger) {
+        double sum = 0.0D;
+        for (double d : ledger.values()) {
+            if (d > 0.0D) {
+                sum += d;
+            }
         }
         return sum;
     }

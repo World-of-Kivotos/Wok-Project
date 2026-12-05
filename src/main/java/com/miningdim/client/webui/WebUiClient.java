@@ -60,6 +60,9 @@ public final class WebUiClient {
     private static final WebUiBridge BRIDGE = new WebUiBridge();
     @Nullable
     private static volatile WebBrowser browser;
+    /** /wokcase 独立浏览器实例，避免与常驻平板 SPA 共用 browser/loadedUrl 触发整页重载 (webui-host-07)。 */
+    @Nullable
+    private static volatile WebBrowser caseBrowser;
     // 单例浏览器当前已加载的页面 URL: 供 openScreen 在 forceReload=false 时判断能否跳过重载 (决策 J4)。
     @Nullable
     private static volatile String loadedUrl;
@@ -402,7 +405,35 @@ public final class WebUiClient {
             hint(Minecraft.getInstance(), "[WOK] 武器箱界面资源损坏, 请检查客户端模组。");
             return;
         }
-        openScreen(page, "WOK Case", true, false);
+        openCaseBrowserScreen(page, "WOK Case");
+    }
+
+    /** 在独立的 {@link #caseBrowser} 中打开 jar 内置开箱页，不覆盖常驻平板 SPA 的 browser 与 loadedUrl。 */
+    private static void openCaseBrowserScreen(String pageUrl, String title) {
+        socialPageOpen = false;
+        Minecraft mc = Minecraft.getInstance();
+        if (!ModList.get().isLoaded("mcef") || !MCEF.isInitialized()) {
+            hint(mc, "[MiningDim] WebUI 不可用: 未安装或未初始化 MCEF。");
+            return;
+        }
+        BRIDGE.setAllowedPage(pageUrl);
+        WebBrowser b = caseBrowser;
+        if (b == null) {
+            b = new WebBrowser(true);
+            int w = mc.getWindow().getWidth();
+            int h = mc.getWindow().getHeight();
+            if (!b.create(pageUrl, w, h)) {
+                hint(mc, "[MiningDim] WebUI 浏览器创建失败 (MCEF 未就绪)。");
+                return;
+            }
+            caseBrowser = b;
+        } else {
+            b.loadURL(pageUrl);
+        }
+        BRIDGE.setBrowser(b);
+        BRIDGE.onScreenOpened();
+        BRIDGE.onEvent("panelOpened", "{}");
+        mc.setScreen(new WebUiScreen(b, net.minecraft.network.chat.Component.literal(title)));
     }
 
     /**
@@ -466,6 +497,7 @@ public final class WebUiClient {
             b.loadURL(pageUrl);
             loadedUrl = pageUrl;
         }
+        BRIDGE.setBrowser(b);
         return b;
     }
 

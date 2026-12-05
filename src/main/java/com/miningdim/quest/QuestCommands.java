@@ -165,13 +165,22 @@ public final class QuestCommands {
         }
         QuestService.RefreshResult result =
                 QuestServices.service().refresh(player, questSource, playerFacingSlot - 1);
-        if (result.outcome() == QuestService.RefreshOutcome.NOT_ENOUGH_CREDIT) {
-            source.sendFailure(Component.literal("信用点不足, 重摇需要 " + result.cost()));
-            return 0;
+        switch (result.outcome()) {
+            case REFRESHED -> {
+                source.sendSuccess(() -> Component.literal("已重摇 (-" + result.cost() + " 信用点): "
+                        + line(result.replacement())).withStyle(ChatFormatting.AQUA), false);
+                return Command.SINGLE_SUCCESS;
+            }
+            case NOT_ENOUGH_CREDIT -> {
+                source.sendFailure(Component.literal("信用点不足, 重摇需要 " + result.cost()));
+                return 0;
+            }
+            case ALREADY_CLAIMED -> {
+                source.sendFailure(Component.literal("该槽位奖励已经领过, 本周期不能再重摇"));
+                return 0;
+            }
         }
-        source.sendSuccess(() -> Component.literal("已重摇 (-" + result.cost() + " 信用点): "
-                + line(result.replacement())).withStyle(ChatFormatting.AQUA), false);
-        return Command.SINGLE_SUCCESS;
+        throw new IllegalStateException("unhandled quest refresh outcome: " + result.outcome());
     }
 
     /** 任务系统关停时给出明确回执, 而不是让玩家对着一块空板猜是不是自己没任务。 */

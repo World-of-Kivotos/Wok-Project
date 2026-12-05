@@ -1,6 +1,8 @@
 package com.miningdim.instance;
 
 import com.miningdim.core.Difficulty;
+import com.miningdim.core.GenState;
+import com.miningdim.core.InstanceState;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.RegionBox;
 import com.miningdim.core.RegionLayout;
@@ -8,6 +10,7 @@ import com.miningdim.persistence.MiningSavedData;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
@@ -164,6 +167,133 @@ public final class RegionSlideGameTests {
         helper.assertTrue(s.boxOf(Difficulty.HARD).equals(hardOld),
                 "s 是不可变快照, with() 生成新对象不得就地修改原快照 (本用例全程未调用 RegionLayout.set, 不污染全局)");
 
+        helper.succeed();
+    }
+
+    // ============================================================
+    // mine-instance-08: rebuildFromStorage 销毁 FAILED 固定实例前必须先 retireRegion
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "instance_failed_rebuild")
+    public static void rebuildFromStorageRetiresOldRegionOfFailedFixedInstance(GameTestHelper helper) {
+        MinecraftServer server = helper.getLevel().getServer();
+        ServerLevel miningLevel = server.getLevel(MiningConstants.MINING_LEVEL);
+        if (miningLevel == null) {
+            helper.fail("矿山维度 miningdim:mining 缺失");
+            return;
+        }
+
+        MiningSavedData scratch = new MiningSavedData();
+        scratch.initGlobalSeedIfAbsent(42L);
+        int failedOriginX = 4_000_000;
+        int frontierX = 4_004_800;
+        scratch.initRegionFrontierIfAbsent(frontierX);
+
+        long failedEasyId = scratch.allocateInstanceId();
+        RegionBox failedEasyBox = new RegionBox(failedOriginX, MiningConstants.REGION_MIN_Y, 0,
+                MiningConstants.REGION_SIZE_X, MiningConstants.REGION_HEIGHT, MiningConstants.REGION_SIZE_Z);
+        scratch.putInstance(new InstanceState(failedEasyId, 11L, Difficulty.EASY,
+                failedEasyBox, null, true, 0L, GenState.FAILED));
+        scratch.setFixedInstanceId(Difficulty.EASY, failedEasyId);
+
+        long mediumId = scratch.allocateInstanceId();
+        scratch.putInstance(new InstanceState(mediumId, 22L, Difficulty.MEDIUM,
+                new RegionBox(4_001_600, MiningConstants.REGION_MIN_Y, 0,
+                        MiningConstants.REGION_SIZE_X, MiningConstants.REGION_HEIGHT, MiningConstants.REGION_SIZE_Z),
+                null, true, 0L, GenState.READY));
+        scratch.setFixedInstanceId(Difficulty.MEDIUM, mediumId);
+
+        long hardId = scratch.allocateInstanceId();
+        scratch.putInstance(new InstanceState(hardId, 33L, Difficulty.HARD,
+                new RegionBox(4_003_200, MiningConstants.REGION_MIN_Y, 0,
+                        MiningConstants.REGION_SIZE_X, MiningConstants.REGION_HEIGHT, MiningConstants.REGION_SIZE_Z),
+                null, true, 0L, GenState.READY));
+        scratch.setFixedInstanceId(Difficulty.HARD, hardId);
+
+        RegionLayout.Snapshot prevLayout = RegionLayout.current();
+        try {
+            InstanceManager manager = new InstanceManager(server, miningLevel, scratch);
+            manager.rebuildFromStorage();
+
+            helper.assertTrue(scratch.getInstance(failedEasyId) == null,
+                    "FAILED 固定实例重建时应被销毁");
+            long newEasyId = scratch.fixedInstanceId(Difficulty.EASY).orElse(-1L);
+            helper.assertTrue(newEasyId > 0L && newEasyId != failedEasyId,
+                    "重建后应为 EASY 创建新的固定实例, 实得 " + newEasyId);
+            InstanceState rebuilt = scratch.getInstance(newEasyId);
+            helper.assertTrue(rebuilt != null && rebuilt.genState() == GenState.READY
+                            && rebuilt.regionBox().originX() == frontierX,
+                    "新建的 EASY 固定实例必须从 frontier 分配并处于 READY, 实得 " + rebuilt);
+            helper.assertTrue(scratch.retiredRegions().size() == 1,
+                    "mine-instance-08: 销毁 FAILED 固定实例前必须将旧 region 入队 retiredRegions, 实得 "
+                            + scratch.retiredRegions().size() + " 条");
+            MiningSavedData.RetiredRegion retired = scratch.retiredRegions().get(0);
+            helper.assertTrue(retired.originX() == failedOriginX && retired.originZ() == 0,
+                    "退役 region 原点应为 (" + failedOriginX + ", 0), 实得 ("
+                            + retired.originX() + ", " + retired.originZ() + ")");
+        } finally {
+            RegionLayout.set(prevLayout);
+        }
+        helper.succeed();
+    }
+
+    /** mine-instance-09: slideRegion 与 rebuildFromStorage(FAILED) 均须将旧 RegionBox 实际尺寸传入 retireRegion。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "instance_retire_size")
+    public static void slideRegionAndFailedRebuildRecordActualBoxSizeInRetiredRegions(GameTestHelper helper) {
+        MinecraftServer server = helper.getLevel().getServer();
+        ServerLevel miningLevel = server.getLevel(MiningConstants.MINING_LEVEL);
+        if (miningLevel == null) {
+            helper.fail("矿山维度 miningdim:mining 缺失");
+            return;
+        }
+
+        MiningSavedData scratch = new MiningSavedData();
+        scratch.initGlobalSeedIfAbsent(99L);
+        scratch.initRegionFrontierIfAbsent(4_104_800);
+
+        long failedId = 990_001L;
+        long slideId = 990_002L;
+        long hardId = 990_003L;
+        scratch.putInstance(new InstanceState(failedId, 1L, Difficulty.EASY,
+                new RegionBox(4_100_000, MiningConstants.REGION_MIN_Y, 0,
+                        128, MiningConstants.REGION_HEIGHT, 128),
+                null, true, 0L, GenState.FAILED));
+        scratch.setFixedInstanceId(Difficulty.EASY, failedId);
+
+        scratch.putInstance(new InstanceState(slideId, 2L, Difficulty.MEDIUM,
+                new RegionBox(4_101_600, MiningConstants.REGION_MIN_Y, 0,
+                        128, MiningConstants.REGION_HEIGHT, 128),
+                null, true, 0L, GenState.READY));
+        scratch.setFixedInstanceId(Difficulty.MEDIUM, slideId);
+
+        scratch.putInstance(new InstanceState(hardId, 3L, Difficulty.HARD,
+                new RegionBox(4_103_200, MiningConstants.REGION_MIN_Y, 0,
+                        MiningConstants.REGION_SIZE_X, MiningConstants.REGION_HEIGHT, MiningConstants.REGION_SIZE_Z),
+                null, true, 0L, GenState.READY));
+        scratch.setFixedInstanceId(Difficulty.HARD, hardId);
+
+        RegionLayout.Snapshot prevLayout = RegionLayout.current();
+        try {
+            InstanceManager manager = new InstanceManager(server, miningLevel, scratch);
+            manager.rebuildFromStorage();
+            manager.slideRegion(slideId, 12345L);
+
+            helper.assertTrue(scratch.retiredRegions().size() == 2,
+                    "应记录 rebuildFromStorage 与 slideRegion 两条退役条目, 实得 "
+                            + scratch.retiredRegions().size());
+            MiningSavedData.RetiredRegion fromRebuild = scratch.retiredRegions().get(0);
+            MiningSavedData.RetiredRegion fromSlide = scratch.retiredRegions().get(1);
+            helper.assertTrue(fromRebuild.originX() == 4_100_000
+                            && fromRebuild.sizeX() == 128 && fromRebuild.sizeZ() == 128,
+                    "rebuildFromStorage 退役条目必须保留旧盒尺寸 128x128, 实得 "
+                            + fromRebuild.sizeX() + "x" + fromRebuild.sizeZ());
+            helper.assertTrue(fromSlide.originX() == 4_101_600
+                            && fromSlide.sizeX() == 128 && fromSlide.sizeZ() == 128,
+                    "slideRegion 退役条目必须保留旧盒尺寸 128x128, 实得 "
+                            + fromSlide.sizeX() + "x" + fromSlide.sizeZ());
+        } finally {
+            RegionLayout.set(prevLayout);
+        }
         helper.succeed();
     }
 }

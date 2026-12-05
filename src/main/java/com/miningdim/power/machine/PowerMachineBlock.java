@@ -23,6 +23,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -51,7 +52,8 @@ public final class PowerMachineBlock extends Block implements EntityBlock {
             return InteractionResult.SUCCESS;
         }
         BlockEntity blockEntity = level.getBlockEntity(pos);
-        if (player instanceof ServerPlayer serverPlayer && blockEntity instanceof net.minecraft.world.MenuProvider provider) {
+        if (player instanceof ServerPlayer serverPlayer && !(serverPlayer instanceof FakePlayer)
+                && blockEntity instanceof net.minecraft.world.MenuProvider provider) {
             NetworkHooks.openScreen(serverPlayer, provider, buffer -> buffer.writeBlockPos(pos));
         }
         return InteractionResult.CONSUME;

@@ -1,6 +1,7 @@
 package com.miningdim.job.miner;
 
 import com.miningdim.core.InstanceState;
+import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.trap.TrapRegistry;
 import net.minecraft.core.BlockPos;
@@ -45,6 +46,11 @@ public final class TrapScanService {
     public static List<BlockPos> scan(ServerPlayer player, int level) {
         List<BlockPos> empty = List.of();
         if (level < MinerConstants.TRAP_SCAN_UNLOCK_LEVEL) {
+            return empty;
+        }
+        // 维度门必须排在 regionAt 之前 (regionAt 只比 XZ), 防止玩家站在主世界/下界同 XZ 坐标时
+        // 越门并对非矿洞维度调用 TrapRegistry.get 建出空存档 (与 OreScanService#scanDetailed 同口径)。
+        if (!player.level().dimension().equals(MiningConstants.MINING_LEVEL)) {
             return empty;
         }
         InstanceState instance = MiningServices.instanceManager()

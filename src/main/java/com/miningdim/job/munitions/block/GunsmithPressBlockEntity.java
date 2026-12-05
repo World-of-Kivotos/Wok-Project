@@ -58,7 +58,17 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
     public static final int DATA_REQUIRED_TICKS = 4;
     public static final int DATA_ACTIVE = 5;
     public static final int DATA_SELECTED_VARIANT = 6;
-    public static final int DATA_COUNT = 7;
+    /** 服务端实时冲压基础工费低/高 15 位半字 (hot-reload-config-datapack-06, 仅显示)。 */
+    public static final int DATA_BASE_WORK_FEE_LO = 7;
+    public static final int DATA_BASE_WORK_FEE_HI = 8;
+    /** 当前选中品质+型号的实时冲压工费低/高 15 位半字 (hot-reload-config-datapack-06)。 */
+    public static final int DATA_SELECTED_PRESS_FEE_LO = 9;
+    public static final int DATA_SELECTED_PRESS_FEE_HI = 10;
+    /** 各稀有度实时解锁等级 (5 槽, 下标对应 GunsmithPartRarity.ordinal())。 */
+    public static final int DATA_RARITY_UNLOCK_BASE = 11;
+    /** 各稀有度实时工费倍率 ×100 取整 (5 槽, 下标对应 GunsmithPartRarity.ordinal())。 */
+    public static final int DATA_RARITY_MULT_PCT_BASE = 16;
+    public static final int DATA_COUNT = 21;
     private static final int HYDRAULIC_SOUND_INTERVAL = 34;
 
     /**
@@ -130,7 +140,17 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
                 case DATA_PROGRESS_TICKS -> productionProgressTicks();
                 case DATA_REQUIRED_TICKS -> productionRequiredTicks();
                 case DATA_ACTIVE -> isPressing() ? 1 : 0;
-                default -> 0;
+                case DATA_BASE_WORK_FEE_LO -> MunitionsBenchBlockEntity.lowHalf15(
+                        MunitionsConfig.PRESS_WORK_FEE_CREDITS.get());
+                case DATA_BASE_WORK_FEE_HI -> MunitionsBenchBlockEntity.highHalf15(
+                        MunitionsConfig.PRESS_WORK_FEE_CREDITS.get());
+                case DATA_SELECTED_PRESS_FEE_LO -> MunitionsBenchBlockEntity.lowHalf15(
+                        clampFeeToInt(MunitionsConfig.pressWorkFeeCredits(
+                                selectedQuality, selectedVariant.rarity())));
+                case DATA_SELECTED_PRESS_FEE_HI -> MunitionsBenchBlockEntity.highHalf15(
+                        clampFeeToInt(MunitionsConfig.pressWorkFeeCredits(
+                                selectedQuality, selectedVariant.rarity())));
+                default -> rarityConfigData(index);
             };
         }
 
@@ -144,6 +164,22 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
             return DATA_COUNT;
         }
     };
+
+    private static int clampFeeToInt(long fee) {
+        return fee <= 0L ? 0 : (int) Math.min(Integer.MAX_VALUE, fee);
+    }
+
+    private static int rarityConfigData(int index) {
+        GunsmithPartRarity[] rarities = GunsmithPartRarity.values();
+        if (index >= DATA_RARITY_UNLOCK_BASE && index < DATA_RARITY_UNLOCK_BASE + rarities.length) {
+            return MunitionsConfig.rarityUnlockLevel(rarities[index - DATA_RARITY_UNLOCK_BASE]);
+        }
+        if (index >= DATA_RARITY_MULT_PCT_BASE && index < DATA_RARITY_MULT_PCT_BASE + rarities.length) {
+            return Math.max(0, (int) Math.round(
+                    MunitionsConfig.pressRarityFeeMultiplier(rarities[index - DATA_RARITY_MULT_PCT_BASE]) * 100.0D));
+        }
+        return 0;
+    }
 
     public GunsmithPressBlockEntity(BlockPos pos, BlockState state) {
         super(ModMunitionsBlockEntities.GUNSMITH_PRESS.get(), pos, state);

@@ -2,10 +2,13 @@ package com.miningdim.job.munitions.menu;
 
 import com.miningdim.job.munitions.ModMunitionsBlocks;
 import com.miningdim.job.munitions.ModMunitionsMenus;
+import com.miningdim.job.munitions.MunitionsConfig;
 import com.miningdim.job.munitions.MunitionsLevels;
 import com.miningdim.job.munitions.block.GunsmithPressBlock;
 import com.miningdim.job.munitions.block.GunsmithPressBlockEntity;
+import com.miningdim.job.munitions.block.MunitionsBenchBlockEntity;
 import com.miningdim.job.munitions.gunsmith.GunsmithPartQuality;
+import com.miningdim.job.munitions.gunsmith.GunsmithPartRarity;
 import com.miningdim.job.munitions.gunsmith.GunsmithPartVariant;
 import com.miningdim.job.munitions.gunsmith.GunsmithPlatform;
 import com.miningdim.job.munitions.gunsmith.GunsmithPressPart;
@@ -271,6 +274,46 @@ public final class GunsmithPressMenu extends AbstractMiningMenu {
 
     public boolean isPressing() {
         return data.get(GunsmithPressBlockEntity.DATA_ACTIVE) != 0;
+    }
+
+    private boolean isConfigSynced() {
+        return data.get(GunsmithPressBlockEntity.DATA_RARITY_UNLOCK_BASE) > 0;
+    }
+
+    /** 服务端实时基础冲压工费 (信用点; 首次同步前退回本地配置副本)。 */
+    public int baseWorkFeeCredits() {
+        if (!isConfigSynced()) {
+            return MunitionsConfig.PRESS_WORK_FEE_CREDITS.get();
+        }
+        return MunitionsBenchBlockEntity.unpackHalves15(
+                data.get(GunsmithPressBlockEntity.DATA_BASE_WORK_FEE_LO),
+                data.get(GunsmithPressBlockEntity.DATA_BASE_WORK_FEE_HI));
+    }
+
+    /** 当前选中品质与型号的服务端实时冲压工费 (信用点)。 */
+    public long selectedPressFeeCredits() {
+        if (!isConfigSynced()) {
+            return MunitionsConfig.pressWorkFeeCredits(selectedQuality(), selectedVariant().rarity());
+        }
+        return MunitionsBenchBlockEntity.unpackHalves15(
+                data.get(GunsmithPressBlockEntity.DATA_SELECTED_PRESS_FEE_LO),
+                data.get(GunsmithPressBlockEntity.DATA_SELECTED_PRESS_FEE_HI));
+    }
+
+    /** 指定稀有度的服务端实时解锁等级。 */
+    public int rarityUnlockLevel(GunsmithPartRarity rarity) {
+        if (!isConfigSynced()) {
+            return MunitionsConfig.rarityUnlockLevel(rarity);
+        }
+        return data.get(GunsmithPressBlockEntity.DATA_RARITY_UNLOCK_BASE + rarity.ordinal());
+    }
+
+    /** 指定稀有度的服务端实时工费倍率 (由 ×100 整数还原)。 */
+    public double rarityFeeMultiplier(GunsmithPartRarity rarity) {
+        if (!isConfigSynced()) {
+            return MunitionsConfig.pressRarityFeeMultiplier(rarity);
+        }
+        return data.get(GunsmithPressBlockEntity.DATA_RARITY_MULT_PCT_BASE + rarity.ordinal()) / 100.0D;
     }
 
     private static final class OutputSlot extends SlotItemHandler {

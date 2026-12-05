@@ -68,7 +68,12 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
     public static final int DATA_SELECTED_TIER = 6;
     public static final int DATA_ELAPSED_TICKS = 7;
     public static final int DATA_REQUIRED_TICKS = 8;
-    private static final int DATA_COUNT = 9;
+    /** 服务端实时校准条显示配置 (hot-reload-config-datapack-06, 仅追加在 0..8 之后)。 */
+    public static final int DATA_CALIBRATION_BAR_WIDTH = 9;
+    public static final int DATA_CALIBRATION_GREEN_WIDTH = 10;
+    public static final int DATA_CALIBRATION_PROGRESS_GOAL = 11;
+    public static final int DATA_CALIBRATION_QUALITY_THRESHOLD = 12;
+    private static final int DATA_COUNT = 13;
 
     /** ContainerData 槽数 (Menu 客户端侧建同尺寸 SimpleContainerData 用)。 */
     public static int DATA_COUNT() {
@@ -136,6 +141,10 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
                 case DATA_SELECTED_TIER -> selectedTier == null ? -1 : selectedTier.index();
                 case DATA_ELAPSED_TICKS -> calibration.elapsedTicks();
                 case DATA_REQUIRED_TICKS -> calibration.requiredTicks();
+                case DATA_CALIBRATION_BAR_WIDTH -> EngineerConfig.CALIBRATION_BAR_WIDTH.get();
+                case DATA_CALIBRATION_GREEN_WIDTH -> EngineerConfig.CALIBRATION_GREEN_WIDTH.get();
+                case DATA_CALIBRATION_PROGRESS_GOAL -> EngineerConfig.CALIBRATION_PROGRESS_GOAL.get();
+                case DATA_CALIBRATION_QUALITY_THRESHOLD -> EngineerConfig.CALIBRATION_QUALITY_BONUS_THRESHOLD.get();
                 default -> 0;
             };
         }

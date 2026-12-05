@@ -124,7 +124,17 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
     public static final int DATA_BUFFER_CAP_HI = 15;
     /** 最近一次工费扣款是否因余额不足被阻断 (0=正常, 1=欠费等待重试; 纯瞬态, 不进 NBT)。 */
     public static final int DATA_FEE_BLOCKED = 16;
-    private static final int DATA_COUNT = 17;
+    /** 服务端实时显示配置槽 (hot-reload-config-datapack-06, 仅追加在 0..16 之后, 不进 NBT)。 */
+    public static final int DATA_WORK_FEE_PER_TEN_LO = 17;
+    public static final int DATA_WORK_FEE_PER_TEN_HI = 18;
+    public static final int DATA_REFINE_UNLOCK_LEVEL = 19;
+    public static final int DATA_DIRECT_ROUNDS_PER_BATCH = 20;
+    public static final int DATA_REFINED_ROUNDS_PER_BATCH = 21;
+    public static final int DATA_RECIPE_PRIMER_COST = 22;
+    public static final int DATA_RECIPE_CASING_COST = 23;
+    public static final int DATA_RECIPE_BULLET_HEAD_COST = 24;
+    public static final int DATA_RECIPE_PROPELLANT_COST = 25;
+    private static final int DATA_COUNT = 26;
     /** 被动/手动欠费后的扣款重试与余额复检节流间隔 (tick, 5 秒; 200 tick 内最多重试 3 次)。 */
     public static final long FEE_RETRY_INTERVAL_TICKS = 100L;
     /** 欠费 actionbar 提示节流间隔 (tick, 10 秒, 避免刷屏)。 */
@@ -316,6 +326,15 @@ public final class MunitionsBenchBlockEntity extends BlockEntity implements Menu
                 case DATA_BUFFERED_ROUNDS_HI -> highHalf15(bufferedRounds);
                 case DATA_BUFFER_CAP_HI -> highHalf15(bufferCap());
                 case DATA_FEE_BLOCKED -> feeBlocked ? 1 : 0;
+                case DATA_WORK_FEE_PER_TEN_LO -> lowHalf15(MunitionsConfig.WORK_FEE_PER_TEN_ROUNDS.get());
+                case DATA_WORK_FEE_PER_TEN_HI -> highHalf15(MunitionsConfig.WORK_FEE_PER_TEN_ROUNDS.get());
+                case DATA_REFINE_UNLOCK_LEVEL -> MunitionsConfig.REFINE_UNLOCK_LEVEL.get();
+                case DATA_DIRECT_ROUNDS_PER_BATCH -> MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get();
+                case DATA_REFINED_ROUNDS_PER_BATCH -> MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get();
+                case DATA_RECIPE_PRIMER_COST -> MunitionsConfig.RECIPE_PRIMER_COST.get();
+                case DATA_RECIPE_CASING_COST -> MunitionsConfig.RECIPE_CASING_COST.get();
+                case DATA_RECIPE_BULLET_HEAD_COST -> MunitionsConfig.RECIPE_BULLET_HEAD_COST.get();
+                case DATA_RECIPE_PROPELLANT_COST -> MunitionsConfig.RECIPE_PROPELLANT_COST.get();
                 default -> 0;
             };
         }

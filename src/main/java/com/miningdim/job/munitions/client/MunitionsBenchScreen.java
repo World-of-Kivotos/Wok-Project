@@ -318,13 +318,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         return slot == null ? 0 : slot.getItem().getCount();
     }
 
-    private static int materialCost(int i) {
-        return switch (i) {
-            case 0 -> MunitionsConfig.RECIPE_PRIMER_COST.get();
-            case 1 -> MunitionsConfig.RECIPE_CASING_COST.get();
-            case 2 -> MunitionsConfig.RECIPE_BULLET_HEAD_COST.get();
-            default -> MunitionsConfig.RECIPE_PROPELLANT_COST.get();
-        };
+    private int materialCost(int i) {
+        return menu.recipeMaterialCost(i);
     }
 
     // ================================================================== header
@@ -375,8 +370,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
                 tr("param.work_fee_value", workFeePerRound()),
                 tr("param.power_fee_value", GunsmithUi.formatMegaFe(m.feBatch())),
                 menu.isRefineUnlocked()
-                        ? tr("param.refine_value", MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get())
-                        : tr("param.direct_value", MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get())
+                        ? tr("param.refine_value", menu.refinedRoundsPerBatch())
+                        : tr("param.direct_value", menu.directRoundsPerBatch())
         };
         for (int i = 0; i < labels.length; i++) {
             int y = PARAM_ROW_Y + i * PARAM_ROW_PITCH;
@@ -704,10 +699,10 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         return null;
     }
 
-    private static List<Component> propellantTooltip(boolean refineUnlocked) {
-        int unlockLevel = MunitionsConfig.REFINE_UNLOCK_LEVEL.get();
-        int direct = MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get();
-        int refined = MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get();
+    private List<Component> propellantTooltip(boolean refineUnlocked) {
+        int unlockLevel = menu.refineUnlockLevel();
+        int direct = menu.directRoundsPerBatch();
+        int refined = menu.refinedRoundsPerBatch();
         if (refineUnlocked) {
             return List.of(title(tr("tip.refine.title")), gray(tr("tip.refine.desc", unlockLevel, refined)));
         }
@@ -757,9 +752,9 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
                 : "gui.miningdim.munitions.mode_single");
     }
 
-    /** 每发工费 = 每 10 发工费 / 10 (如 15 -> "1.5", 20 -> "2")。 */
-    private static String workFeePerRound() {
-        return BigDecimal.valueOf(MunitionsConfig.WORK_FEE_PER_TEN_ROUNDS.get(), 1)
+    /** 每发工费 = 服务端实时每 10 发工费 / 10 (如 15 -> "1.5", 20 -> "2")。 */
+    private String workFeePerRound() {
+        return BigDecimal.valueOf(menu.workFeePerTenRounds(), 1)
                 .stripTrailingZeros().toPlainString();
     }
 

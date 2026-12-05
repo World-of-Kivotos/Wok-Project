@@ -539,7 +539,7 @@ public final class GunsmithPressScreen extends GunsmithStyledScreen<GunsmithPres
                 int unlock = rarityUnlockLevel(rarity);
                 Component last = level >= unlock
                         ? tip(Component.translatable(K + "variant.fee_mult",
-                        formatMultiplier(MunitionsConfig.pressRarityFeeMultiplier(rarity))), GunsmithUi.TIP_GRAY)
+                        formatMultiplier(menu.rarityFeeMultiplier(rarity))), GunsmithUi.TIP_GRAY)
                         : tip(Component.translatable(K + "need_level", unlock), GunsmithUi.TIP_RED);
                 return List.of(tip(Component.translatable(variant.labelKey()), GunsmithUi.TIP_TITLE),
                         tip(Component.translatable(rarity.labelKey()), GunsmithUi.rarityLight(rarity)),
@@ -591,9 +591,9 @@ public final class GunsmithPressScreen extends GunsmithStyledScreen<GunsmithPres
             return List.of(
                     tip(Component.translatable(K + "fee_tip.title"), GunsmithUi.TIP_TITLE),
                     tip(Component.translatable(K + "fee_tip.formula",
-                            MunitionsConfig.PRESS_WORK_FEE_CREDITS.get(),
+                            menu.baseWorkFeeCredits(),
                             quality.materialMultiplier(),
-                            formatMultiplier(MunitionsConfig.pressRarityFeeMultiplier(rarity)),
+                            formatMultiplier(menu.rarityFeeMultiplier(rarity)),
                             GunsmithUi.formatCount(fee)), GunsmithUi.TIP_GRAY),
                     tip(Component.translatable(K + "fee_tip.charged"), GunsmithUi.TIP_GRAY));
         }
@@ -755,13 +755,13 @@ public final class GunsmithPressScreen extends GunsmithStyledScreen<GunsmithPres
         return MunitionsLevels.partQualityUnlockLevel(quality);
     }
 
-    private static int rarityUnlockLevel(GunsmithPartRarity rarity) {
-        return MunitionsConfig.rarityUnlockLevel(rarity);
+    private int rarityUnlockLevel(GunsmithPartRarity rarity) {
+        return menu.rarityUnlockLevel(rarity);
     }
 
-    /** 与服务端扣费同一个方法 (向上取整)。 */
-    private static long pressFee(GunsmithPartQuality quality, GunsmithPartRarity rarity) {
-        return MunitionsConfig.pressWorkFeeCredits(quality, rarity);
+    /** 读服务端经 ContainerData 实时同步的冲压工费 (避免热改配置后与扣款不一致)。 */
+    private long pressFee(GunsmithPartQuality quality, GunsmithPartRarity rarity) {
+        return menu.selectedPressFeeCredits();
     }
 
     private static Component productName(GunsmithPlatform platform, GunsmithPressPart part, GunsmithPartVariant variant) {

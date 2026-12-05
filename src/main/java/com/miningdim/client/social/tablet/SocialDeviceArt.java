@@ -28,8 +28,6 @@ public final class SocialDeviceArt {
     public static final ResourceLocation WHITE = new ResourceLocation("miningdim",
             "textures/gui/halolink/white.png");
 
-    private static final int IMAGE_W = 1024;
-    private static final int IMAGE_H = 640;
     /** 屏幕开窗在正面图里占的宽/高比例（960×600 于 1024×640）。 */
     public static final double SCREEN_FRAC = 960.0D / 1024.0D;
 
@@ -77,13 +75,7 @@ public final class SocialDeviceArt {
                         argb[y * w + x] = image.getPixelRGBA(x, y);
                     }
                 }
-                if (w != IMAGE_W || h != IMAGE_H) {
-                    // 贴图换了尺寸就按实际尺寸建网格，平面映射仍然按比例走。
-                    mesh = TabletDeviceModel.mesh(argb, w, h, new UiRect(0, 0, w, h));
-                } else {
-                    mesh = TabletDeviceModel.mesh(argb, IMAGE_W, IMAGE_H,
-                            new UiRect(0, 0, IMAGE_W, IMAGE_H));
-                }
+                mesh = TabletDeviceModel.mesh(argb, w, h, new UiRect(0, 0, w, h));
             }
             return mesh;
         } catch (IOException | RuntimeException exception) {
@@ -96,12 +88,12 @@ public final class SocialDeviceArt {
     /** 贴图像素 x → 机身空间 x。 */
     public static double deviceX(TabletPose3D.Face face, double imageX) {
         double devW = face.wf() * deviceScale();
-        return (imageX / IMAGE_W - 0.5D) * devW;
+        return (imageX / mesh().width() - 0.5D) * devW;
     }
 
     /** 贴图像素 y（向下）→ 机身空间 y（向上）。 */
     public static double deviceY(TabletPose3D.Face face, double imageY) {
         double devH = face.hf() * deviceScale();
-        return (0.5D - imageY / IMAGE_H) * devH;
+        return (0.5D - imageY / mesh().height()) * devH;
     }
 }

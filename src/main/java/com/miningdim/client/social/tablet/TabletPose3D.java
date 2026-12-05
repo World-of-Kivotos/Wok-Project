@@ -219,16 +219,14 @@ public final class TabletPose3D {
 
     /** FOV compensation {@code 1 / (P11 · tan 35°)}. */
     public static double kf(double p11) {
-        double projection = p11 > 0.0D && Double.isFinite(p11) ? p11 : P11_HAND;
-        return 1.0D / (projection * TAN_HALF);
+        return 1.0D / (p11 * TAN_HALF);
     }
 
     /** View-space point → screen fraction {u, v} (v downwards). */
     public static double[] projectFrac(double[] v, double aspect, double p11) {
-        double projection = p11 > 0.0D ? p11 : P11_HAND;
         double w = -v[2];
-        return new double[]{0.5D + 0.5D * (projection / aspect) * v[0] / w,
-                0.5D - 0.5D * projection * v[1] / w};
+        return new double[]{0.5D + 0.5D * (p11 / aspect) * v[0] / w,
+                0.5D - 0.5D * p11 * v[1] / w};
     }
 
     // =========================================================================================
@@ -246,9 +244,6 @@ public final class TabletPose3D {
         if (x >= 1.0D) {
             return 1.0D;
         }
-        if (!(ZOOM_OVERSHOOT > 0.0D)) {
-            return EASE_ZOOM.apply(x);
-        }
         if (x < peakAt) {
             return (1.0D + ovz) * ZOOM_EASE.apply(x / peakAt);
         }
@@ -260,9 +255,6 @@ public final class TabletPose3D {
      * screen; o = min(1.5 %, 0.9 × the limit). The map's end fills the screen anyway.
      */
     public static ZoomParams zoomParams(boolean map, TabletD2Geometry g, double kRead, End end) {
-        if (!(ZOOM_OVERSHOOT > 0.0D)) {
-            return new ZoomParams(0.0D, 1.0D, Double.POSITIVE_INFINITY);
-        }
         double lim = Double.POSITIVE_INFINITY;
         if (!map) {
             End r = readRect(kRead);
@@ -271,7 +263,7 @@ public final class TabletPose3D {
             double eR = (double) (g.w() - e.right()) / g.w();
             double eT = (double) e.top() / g.h();
             double eB = (double) (g.h() - e.bottom()) / g.h();
-            double cc = (end.cy() - r.cy()) / Math.max(1e-9, end.s() - r.s());
+            double cc = (end.cy() - r.cy()) / (end.s() - r.s());
             lim = Math.min(Math.min(bound(eL, end.s() / 2.0D - eL), bound(eR, end.s() / 2.0D - eR)),
                     Math.min(bound(eT, end.s() / 2.0D - cc - eT), bound(eB, cc + end.s() / 2.0D - eB)));
         }
@@ -297,7 +289,7 @@ public final class TabletPose3D {
      */
     public static Rect rectAt(double p, double k, End end, boolean close, ZoomParams zp) {
         End r = readRect(k);
-        End f = end == null ? new End(FILL_S, FILL_CY) : end;
+        End f = end;
         if (p >= 1.0D) {
             return new Rect(f.s(), f.cy(), 1.0D, 0.0D);
         }
@@ -308,7 +300,7 @@ public final class TabletPose3D {
         } else if (close) {
             z = CLOSE_EASE.apply(x);
         } else {
-            z = zoomZ(x, zp.o() * f.s() / Math.max(1e-9, f.s() - r.s()), zp.peakAt());
+            z = zoomZ(x, zp.o() * f.s() / (f.s() - r.s()), zp.peakAt());
         }
         double sway = close ? 0.0D : breathAt(p);
         return new Rect(lerp(r.s(), f.s(), z), lerp(r.cy(), f.cy(), z) + sway, z, sway);
@@ -321,10 +313,6 @@ public final class TabletPose3D {
     /** The key frames as absolute poses around READ {@code read}. */
     public static List<Pose> keyPoses(Face fc, double k, Pose read) {
         Pose r = read;
-        if (r == null) {
-            End rr = readRect(k);
-            r = poseFromRect(rr.s(), rr.cy(), fc);
-        }
         double zr = Math.abs(r.z());
         List<Pose> out = new ArrayList<>(KEYS.size());
         for (Key key : KEYS) {
@@ -440,7 +428,7 @@ public final class TabletPose3D {
                 idx.add(i);
             }
         }
-        if (CLOSE_SKIP_KEYS.isEmpty() || idx.size() == keys.size()
+        if (idx.size() == keys.size()
                 || p <= KEYS.get(idx.get(0)).p() || p >= KEYS.get(idx.get(idx.size() - 1)).p()) {
             return raisePoseOpen(p, fc, k, read);
         }
@@ -508,7 +496,7 @@ public final class TabletPose3D {
 
     /** Press-down progress of the held item (or arm) at p: ease(p / 0.30). */
     public static double gunProgress(double p, TabletEasing ease) {
-        return (ease == null ? EASE_GUN : ease).apply(clamp01(p / GUN_HIDE_AT));
+        return ease.apply(clamp01(p / GUN_HIDE_AT));
     }
 
     /**
@@ -563,9 +551,6 @@ public final class TabletPose3D {
 
     /** The hands follow the device's lower corners: x inward by mx/w·Wf, y up by mb/h·Hf. */
     public static double[] deviceInset(Face fc, TabletD2Geometry g) {
-        if (g == null) {
-            return new double[]{0.0D, 0.0D};
-        }
         return new double[]{-((double) g.k().marginX() / g.w()) * fc.wf(),
                 ((double) g.k().marginBottom() / g.h()) * fc.hf()};
     }

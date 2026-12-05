@@ -311,9 +311,9 @@ public final class WineCellarBlockEntity extends BlockEntity implements MenuProv
         lastSettleEpochMillis = isLocked() ? UNSET : tag.getLong(K_LAST_SETTLE);
         lockedSave = null;
 
-        // F027 修复后的结算算法保证 debt 恒落在 [0,1) (见 CellarSettle 类 javadoc 不变式)。旧档里 >=1 的债是
-        // 本缺陷 (燃料债无上限累加) 累积出的产物: 强行让玩家偿还一笔本不该存在的欠款只会把缺陷后果延续下去,
-        // 故不采信, 直接归零并留痕方便排查异常存档。
+        // 正常余债是已陈酿但尚不足一份的耗粮，断粮时也要保留，否则反复取空燃料就能免去这部分成本。
+        // CellarSettle.Result.fuelDebt 只回存 [0,1) 的小数。F027 之前的旧档可能累积未支付的整份欠款。
+        // 这部分欠款来自旧算法，迁移时清零并记录异常，避免向玩家追扣。
         double loadedFuelDebt = tag.getDouble(K_FUEL_DEBT); // 缺键默认 0.0。
         if (loadedFuelDebt >= 0.0D && loadedFuelDebt < 1.0D) {
             fuelDebt = loadedFuelDebt;

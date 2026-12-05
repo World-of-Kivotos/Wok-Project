@@ -1,5 +1,6 @@
 package com.miningdim.job;
 
+import com.miningdim.core.MiningConstants;
 import com.miningdim.core.Subsystem;
 import com.miningdim.effect.ModJobEffects;
 import com.miningdim.effect.VulnerabilityHurtHandler;
@@ -11,11 +12,12 @@ import com.miningdim.network.MiningNetwork;
 import com.miningdim.progression.ExperienceServices;
 import com.miningdim.progression.ExperienceSnapshot;
 import com.miningdim.progression.ExperienceTrackHandler;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
@@ -49,7 +51,8 @@ public final class JobFrameworkSystem implements Subsystem {
 
     @Override
     public void register(IEventBus modBus, IEventBus forgeBus) {
-        // 构造期注入门面 (引用绑定先于任何取用)。
+        // 构造期注入无状态门面 (引用绑定先于任何取用); 停服不清空, 否则单人二次进档或退单人后连公服
+        // (不触发 ServerAboutToStartEvent) 都会因门面为空崩溃。
         JobServices.registerJobService(jobService);
 
         // 将现有八个职业进度注册为全服经验轨道。持久化仍沿用原 capability/NBT，旧存档无需迁移。
@@ -59,6 +62,18 @@ public final class JobFrameworkSystem implements Subsystem {
             ExperienceServices.experienceService().registerSource(
                     JobExperienceTracks.legacySource(job), JobExperienceTracks.track(job));
         }
+
+        // 职业升级即时同步 S2C (job-core-miner-03): ExperienceServices.AWARD_LISTENERS 随进程存活, 跨单人重进有效。
+        ExperienceServices.registerAwardListener((player, award, levelBefore) -> {
+            ResourceLocation trackId = award.trackId();
+            if (MiningConstants.MODID.equals(trackId.getNamespace())
+                    && trackId.getPath().startsWith("job/")
+                    && player instanceof ServerPlayer serverPlayer
+                    && !(serverPlayer instanceof FakePlayer)
+                    && award.snapshot().level() != levelBefore) {
+                syncTo(serverPlayer);
+            }
+        });
 
         // 职业进度存储已并入 entry 唯一权威 capability (第 2.3 节), 此处不再注册第二套玩家 capability。
 
@@ -93,13 +108,7 @@ public final class JobFrameworkSystem implements Subsystem {
         }
     }
 
-    @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
-        // 清门面引用, 防跨存档/跨重启脏引用 (与 MiningServices.reset 同纪律)。
-        JobServices.reset();
-    }
-
-    /** 把某玩家全职业进度下发 S2C 同步客户端镜像 (登录 / OP 改级后调用)。 */
+    /** 把某玩家全职业进度下发 S2C 同步客户端镜像 (登录 / 升级 / OP 改级后调用)。 */
     public void syncTo(ServerPlayer player) {
         Optional<IMiningPlayerData> data = MiningCapabilities.get(player);
         if (data.isEmpty()) {

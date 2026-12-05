@@ -46,7 +46,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.minecraftforge.fml.ModList;
+import com.miningdim.testutil.OptionalModGate;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -205,7 +205,9 @@ public final class CookingStationGameTests {
             useOn(helper, player, pos);
             helper.assertFalse(isLit(helper, pos), "下方没有热源时预览开关不得开火");
 
-            if (!ModList.get().isLoaded("farmersdelight")) {
+            if (!OptionalModGate.isLoadedOrLogSkip("farmersdelight",
+                    "stovetopFryerNeedsFarmersDelightHeatAndSitsOnCampfireTray",
+                    "optional dependency absent; running fallback assertions")) {
                 helper.setBlock(SUPPORT_REL, Blocks.CAMPFIRE);
                 helper.assertTrue(support(helper, pos) == StovetopFryerBlock.Support.NONE
                                 && !StovetopFryerBlock.isHeated(helper.getLevel(), pos),
@@ -303,7 +305,9 @@ public final class CookingStationGameTests {
      */
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void stovetopFryerGoesOutWhenAConductedHeatSourceDisappears(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
+        if (!OptionalModGate.isLoadedOrLogSkip("farmersdelight",
+                "stovetopFryerGoesOutWhenAConductedHeatSourceDisappears",
+                "optional dependency absent; running fallback assertions")) {
             BlockPos at = helper.absolutePos(STATION_REL);
             helper.setBlock(SUPPORT_REL, Blocks.STONE);
             helper.getLevel().setBlock(at, ChefBlocks.DEEP_FRYER_RUSTIC.get().defaultBlockState()

@@ -303,10 +303,16 @@ public final class FreshnessProcessingGameTests {
             var previousDrops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, area);
             net.minecraft.world.level.block.entity.CampfireBlockEntity.cookTick(level,
                     campfire.getBlockPos(), campfire.getBlockState(), campfire);
+            var afterDrops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, area);
             helper.assertTrue(campfire.getItems().get(0).isEmpty()
-                            && level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, area).stream()
-                            .anyMatch(entity -> !previousDrops.contains(entity) && entity.getItem().is(FreshnessItems.ROT.get())),
-                    "满载营火首次出品必须通过实际掉落实体继承腐烂结果");
+                            && afterDrops.stream().anyMatch(entity -> !previousDrops.contains(entity)
+                            && entity.getItem().is(FreshnessItems.ROT.get())),
+                    "满载营火首次出品必须通过实际掉落实体继承腐烂结果; pos=" + campfire.getBlockPos()
+                            + ", loaded=" + level.hasChunkAt(campfire.getBlockPos())
+                            + ", slot=" + campfire.getItems().get(0) + ", before=" + previousDrops.stream()
+                            .map(entity -> entity.getUUID() + ":" + entity.getItem()).toList()
+                            + ", after=" + afterDrops.stream()
+                            .map(entity -> entity.getUUID() + ":" + entity.getItem()).toList());
             helper.succeed();
         } finally {
             FreshnessConfig.MODE.set(previousMode);

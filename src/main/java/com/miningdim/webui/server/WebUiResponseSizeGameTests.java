@@ -4,16 +4,24 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.market.PlayerWebUiActions;
+import com.miningdim.network.MiningNetwork;
 import com.miningdim.network.S2CWebUiResponse;
 import com.miningdim.testutil.MockGameTestPlayers;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.EncoderException;
+import io.netty.util.ReferenceCountUtil;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 回执体积 GameTest: 客户端可控的入参不许把 S2CWebUiResponse 撑出 writeUtf 的字符上限。
@@ -211,5 +219,108 @@ public final class WebUiResponseSizeGameTests {
         }
         helper.assertTrue(existing != null, "player.prefs.set 必须由 PlayerWebUiActions.registerAll 注册");
         return existing;
+    }
+
+    /** webui-host-02: 登录前 system.handshake 收到 30K 非对象或畸形 JSON 时返回 INVALID_REQUEST 且绝不回显原文。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nonObjectAndMalformedHandshakePayloadReturnInvalidRequestWithoutEcho(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            EmbeddedChannel channel = (EmbeddedChannel) player.connection.connection.channel();
+            drainResponses(channel);
+
+            String oversized = "\"SECRET_MARKER_" + "x".repeat(30_000) + "\"";
+            WebUiServerDispatcher.dispatchAndRespond(player, 90_101L, "system.handshake", oversized);
+            S2CWebUiResponse r1 = singleResponse(helper, drainResponses(channel), 90_101L);
+            JsonObject e1 = JsonParser.parseString(r1.resultJson()).getAsJsonObject();
+            helper.assertFalse(r1.success(), "非对象 payload 必须失败");
+            helper.assertTrue(WebUiErrorCodes.INVALID_REQUEST.equals(e1.get("errorCode").getAsString()),
+                    "非对象 payload 必须返回 INVALID_REQUEST, 实得 " + r1.resultJson());
+            helper.assertFalse(r1.resultJson().contains("SECRET_MARKER_"),
+                    "回执不得回显客户端 payload 原文");
+
+            WebUiServerDispatcher.dispatchAndRespond(player, 90_102L, "system.handshake", "{SECRET_BAD_JSON");
+            S2CWebUiResponse r2 = singleResponse(helper, drainResponses(channel), 90_102L);
+            JsonObject e2 = JsonParser.parseString(r2.resultJson()).getAsJsonObject();
+            helper.assertFalse(r2.success(), "畸形 JSON 必须失败");
+            helper.assertTrue(WebUiErrorCodes.INVALID_REQUEST.equals(e2.get("errorCode").getAsString()),
+                    "畸形 JSON 必须返回 INVALID_REQUEST, 实得 " + r2.resultJson());
+            helper.assertFalse(r2.resultJson().contains("SECRET_BAD_JSON"),
+                    "畸形 JSON 回执不得回显原文");
+        } finally {
+            WebUiServerDispatcher.clearPlayer(player.getUUID());
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** webui-host-02: system.batch 校验 calls 与条目形状为 INVALID_REQUEST，且通用 WARN 截断至 256 字符。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void batchRejectsMalformedCallsShapeAsInvalidRequestAndTruncatesWarnMessage(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            WebUiServerDispatcher.WebUiAction batch = WebUiServerDispatcher.resolve("system.batch");
+            helper.assertTrue(batch != null, "system.batch 必须已注册");
+            String[] badPayloads = {
+                    "{}",
+                    "{\"calls\":\"not-an-array\"}",
+                    "{\"calls\":[123]}",
+                    "{\"calls\":[{\"action\":1,\"payload\":{}}]}",
+                    "{\"calls\":[{\"action\":\"player.isOp\",\"payload\":[]}]}"
+            };
+            for (String raw : badPayloads) {
+                WebUiBusinessException ex = rejection(helper, batch, player,
+                        JsonParser.parseString(raw).getAsJsonObject());
+                helper.assertTrue(WebUiErrorCodes.INVALID_REQUEST.equals(ex.errorCode()),
+                        "畸形 batch payload " + raw + " 必须回 INVALID_REQUEST, 实得 " + ex.errorCode());
+            }
+            String truncated = WebUiServerDispatcher.truncateForLog("z".repeat(400));
+            helper.assertTrue(truncated.length() == WebUiServerDispatcher.MAX_WARN_MESSAGE_CHARS + 3
+                            && truncated.endsWith("..."),
+                    "WARN message 必须截断至 256 字符加省略号, 实得长度 " + truncated.length());
+        } finally {
+            WebUiServerDispatcher.clearPlayer(player.getUUID());
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static List<S2CWebUiResponse> drainResponses(EmbeddedChannel channel) {
+        FriendlyByteBuf probeBuf = new FriendlyByteBuf(Unpooled.buffer());
+        int discriminator;
+        try {
+            MiningNetwork.CHANNEL.encodeMessage(new S2CWebUiResponse(0L, true, "{}"), probeBuf);
+            discriminator = probeBuf.readUnsignedByte();
+        } finally {
+            probeBuf.release();
+        }
+        ResourceLocation mainChannel = new ResourceLocation(MiningConstants.MODID, "main");
+        List<S2CWebUiResponse> responses = new ArrayList<>();
+        Object outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            try {
+                if (outbound instanceof ClientboundCustomPayloadPacket packet
+                        && mainChannel.equals(packet.getIdentifier())) {
+                    FriendlyByteBuf copy = new FriendlyByteBuf(packet.getData().copy());
+                    try {
+                        if (copy.readVarInt() == discriminator) {
+                            responses.add(S2CWebUiResponse.decode(copy));
+                        }
+                    } finally {
+                        copy.release();
+                    }
+                }
+            } finally {
+                ReferenceCountUtil.release(outbound);
+            }
+        }
+        return responses;
+    }
+
+    private static S2CWebUiResponse singleResponse(GameTestHelper helper, List<S2CWebUiResponse> list,
+                                                   long requestId) {
+        List<S2CWebUiResponse> matched = list.stream().filter(r -> r.requestId() == requestId).toList();
+        helper.assertTrue(matched.size() == 1, "期望恰好 1 条 requestId=" + requestId + " 回执, 实得 " + matched.size());
+        return matched.get(0);
     }
 }

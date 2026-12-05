@@ -157,6 +157,8 @@ public final class MarketActions {
         long unitPrice = payload.get("unitPrice").getAsLong();
         // currency 缺省 CREDIT (市场只允许 CREDIT; 显式传 AZURE/其它由引擎拒绝)。
         String currency = optString(payload, "currency", MarketConstants.CURRENCY_CREDIT);
+        String expectedItemId = optString(payload, "expectedItemId", null);
+        verifyExpectedSlotItem(sender, slot, expectedItemId);
 
         // 引擎在挂单时按偏离费向卖家收取挂单手续费 (上单即收 sink), 回执含 listingId 与已付 listFee 供前端展示。
         PlaceResult pr = MarketServices.marketEngine().place(sender, slot, count, unitPrice, currency);
@@ -205,24 +207,10 @@ public final class MarketActions {
     };
 
     // ============================================================
-    // market.mine: {} -> {listings:[...自己 ACTIVE...]}
+    // market.mine: {page?,pageSize?} -> {listings:[...自己 ACTIVE...],page,pageSize,total}
     // ============================================================
 
-    static final WebUiAction MINE = (sender, payload) -> {
-        // 服务端权威: 取 sender 自己的 ACTIVE 挂单, 不信前端传入的 uuid。
-        List<ListingRow> rows = MarketServices.marketEngine()
-                .listingsBySeller(sender.getUUID(), "ACTIVE");
-
-        long nowMinute = MarketServices.marketEngine().nowMinute();
-        JsonArray listings = new JsonArray();
-        for (ListingRow r : rows) {
-            // 我的挂单**照常列出**已腐烂的 (卖家要看到它、自己撤单), 前端按 freshRotten 标"已腐烂"。
-            listings.add(listingJson(r, nowMinute));
-        }
-        JsonObject result = new JsonObject();
-        result.add("listings", listings);
-        return GSON.toJson(result);
-    };
+    static final WebUiAction MINE = MarketActions::handleMine;
 
     /**
      * 一条挂单的 JSON 形状 (market.list 与 market.mine 共用, 二者契约本就同形, 此前是逐字重复的两份)。
@@ -642,5 +630,47 @@ public final class MarketActions {
 
     private static int clamp(int v, int lo, int hi) {
         return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** 主线程内直比对槽位物品注册名 (webui-frontend-02), 防过时背包镜像按槽挂错物品且免改 MarketEngine。 */
+    private static void verifyExpectedSlotItem(ServerPlayer sender, int slot, String expectedItemId) {
+        if (expectedItemId == null || expectedItemId.isEmpty()) {
+            return;
+        }
+        Inventory inv = sender.getInventory();
+        if (slot < 0 || slot >= inv.items.size()) {
+            return;
+        }
+        ItemStack actual = inv.items.get(slot);
+        if (actual.isEmpty() || !expectedItemId.equals(MarketEngine.itemIdOf(actual))) {
+            throw new WebUiBusinessException(WebUiErrorCodes.SLOT_CHANGED,
+                    "该槽位物品已变化，请刷新背包后重试", false,
+                    Map.of("slot", Integer.toString(slot)));
+        }
+    }
+
+    /** 独立方法处理 market.mine 分页 (net-trust-04), 仿 market.history 防超 32767 字符触发 RESPONSE_TOO_LARGE。 */
+    private static String handleMine(ServerPlayer sender, JsonObject payload) {
+        int page = Math.max(0, optInt(payload, "page", DEFAULT_PAGE));
+        int pageSize = clamp(optInt(payload, "pageSize", DEFAULT_PAGE_SIZE), 1, MAX_PAGE_SIZE);
+        long offsetLong = (long) page * (long) pageSize;
+        UUID self = sender.getUUID();
+        MarketEngine engine = MarketServices.marketEngine();
+        int total = engine.countListingsBySeller(self, "ACTIVE");
+        List<ListingRow> rows = offsetLong > Integer.MAX_VALUE
+                ? List.of()
+                : engine.listingsBySellerPage(self, "ACTIVE", (int) offsetLong, pageSize);
+
+        long nowMinute = engine.nowMinute();
+        JsonArray listings = new JsonArray();
+        for (ListingRow r : rows) {
+            listings.add(listingJson(r, nowMinute));
+        }
+        JsonObject result = new JsonObject();
+        result.add("listings", listings);
+        result.addProperty("page", page);
+        result.addProperty("pageSize", pageSize);
+        result.addProperty("total", total);
+        return GSON.toJson(result);
     }
 }

@@ -51,7 +51,7 @@ public final class FreshnessShiftMoveGameTests {
     public static void mergesIntoPlayerInventoryWhenOnlyFreshnessDiffers(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
         player.getInventory().clearContent();
-        ChestMenu menu = chestMenu(player, 9);
+        ChestMenu menu = chestMenu(player);
 
         // 目标槽 (背包第 0 格): 2 个面包, 剩 20 小时; 源堆: 1 个面包, 剩 10 小时 (差 10 小时, 窗口是 4.5 小时?
         // —— 熟食 48 小时保质期的窗口 = max(48/8, 2) = 6 小时, 所以这里刻意取 4 小时差, 落在窗口内)。
@@ -83,7 +83,7 @@ public final class FreshnessShiftMoveGameTests {
     public static void refusesWhenTheGapIsTooBigOrTheStackDoesNotFit(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
         player.getInventory().clearContent();
-        ChestMenu menu = chestMenu(player, 9);
+        ChestMenu menu = chestMenu(player);
         int inventoryStart = menu.slots.size() - 36;
 
         // 差 20 小时: 远超窗口 (6 小时), 不并。
@@ -123,7 +123,7 @@ public final class FreshnessShiftMoveGameTests {
         player.getInventory().clearContent();
 
         // 箱子界面: 箱子里的槽也参与合并 (设计: 只对玩家背包和白名单容器生效)。
-        ChestMenu chest = chestMenu(player, 9);
+        ChestMenu chest = chestMenu(player);
         Slot chestSlot = chest.slots.get(0);
         ItemStack inChest = breadRemaining(2, 20L * 60L);
         ((Container) chestSlot.container).setItem(0, inChest);
@@ -157,7 +157,7 @@ public final class FreshnessShiftMoveGameTests {
     public static void reverseDirectionScansInReverseOrder(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
         player.getInventory().clearContent();
-        ChestMenu menu = chestMenu(player, 9);
+        ChestMenu menu = chestMenu(player);
         int inventoryStart = menu.slots.size() - 36;
         // 背包最后一格 (反向扫的第一个) 是可并的目标。
         player.getInventory().setItem(8, breadRemaining(2, 20L * 60L));
@@ -174,11 +174,10 @@ public final class FreshnessShiftMoveGameTests {
     // 夹具
     // ============================================================
 
-    /** 一个箱子界面 (27 格 + 玩家背包): 不摆方块, 判据只看槽与容器。 */
-    private static ChestMenu chestMenu(ServerPlayer player, int rows) {
-        SimpleContainer container = new SimpleContainer(27);
-        return new ChestMenu(net.minecraft.world.inventory.MenuType.GENERIC_9x3, 0, player.getInventory(),
-                container, 3);
+    /** 一个末影箱界面 (27 格 + 玩家背包): 使用真实储物容器。 */
+    private static ChestMenu chestMenu(ServerPlayer player) {
+        player.getEnderChestInventory().clearContent();
+        return ChestMenu.threeRows(0, player.getInventory(), player.getEnderChestInventory());
     }
 
     /** 一件"盖了章、剩余正好多少分钟"的面包 (熟食: 48 小时保质期, 合并窗口 = 6 小时)。 */

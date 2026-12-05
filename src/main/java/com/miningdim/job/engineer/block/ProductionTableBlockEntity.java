@@ -28,10 +28,13 @@ import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.IItemHandlerModifiable;
 import net.minecraftforge.items.ItemStackHandler;
 import net.minecraftforge.items.wrapper.RangedWrapper;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -65,7 +68,12 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
     public static final int DATA_SELECTED_TIER = 6;
     public static final int DATA_ELAPSED_TICKS = 7;
     public static final int DATA_REQUIRED_TICKS = 8;
-    private static final int DATA_COUNT = 9;
+    /** 服务端实时校准条显示配置 (hot-reload-config-datapack-06, 仅追加在 0..8 之后)。 */
+    public static final int DATA_CALIBRATION_BAR_WIDTH = 9;
+    public static final int DATA_CALIBRATION_GREEN_WIDTH = 10;
+    public static final int DATA_CALIBRATION_PROGRESS_GOAL = 11;
+    public static final int DATA_CALIBRATION_QUALITY_THRESHOLD = 12;
+    private static final int DATA_COUNT = 13;
 
     /** ContainerData 槽数 (Menu 客户端侧建同尺寸 SimpleContainerData 用)。 */
     public static int DATA_COUNT() {
@@ -104,9 +112,21 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
         }
     };
 
-    /** 反漏斗暴露: 任何 side 只给输入槽只写包装 (RangedWrapper 限定 [0,1)), 输出槽不暴露 (9.1)。 */
+    /** 反漏斗暴露: 任何 side 只给输入槽只写包装 (禁止 extractItem), 输出槽不暴露 (9.1, automation-create-bypass-05)。 */
     private final LazyOptional<IItemHandler> inputOnlyHandler =
-            LazyOptional.of(() -> new RangedWrapper(inventory, SLOT_INPUT, SLOT_INPUT + 1));
+            LazyOptional.of(() -> new InsertOnlyRangedWrapper(inventory, SLOT_INPUT, SLOT_INPUT + 1));
+
+    /** 只允许外部投入、拒绝漏斗/机械臂抽取输入槽的包装 (对齐 MunitionsBenchBlockEntity 同款实现, 免跨模块依赖)。 */
+    private static final class InsertOnlyRangedWrapper extends RangedWrapper {
+        InsertOnlyRangedWrapper(IItemHandlerModifiable inventory, int minSlot, int maxSlot) {
+            super(inventory, minSlot, maxSlot);
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            return ItemStack.EMPTY;
+        }
+    }
 
     private final ContainerData dataAccess = new ContainerData() {
         @Override
@@ -121,6 +141,10 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
                 case DATA_SELECTED_TIER -> selectedTier == null ? -1 : selectedTier.index();
                 case DATA_ELAPSED_TICKS -> calibration.elapsedTicks();
                 case DATA_REQUIRED_TICKS -> calibration.requiredTicks();
+                case DATA_CALIBRATION_BAR_WIDTH -> EngineerConfig.CALIBRATION_BAR_WIDTH.get();
+                case DATA_CALIBRATION_GREEN_WIDTH -> EngineerConfig.CALIBRATION_GREEN_WIDTH.get();
+                case DATA_CALIBRATION_PROGRESS_GOAL -> EngineerConfig.CALIBRATION_PROGRESS_GOAL.get();
+                case DATA_CALIBRATION_QUALITY_THRESHOLD -> EngineerConfig.CALIBRATION_QUALITY_BONUS_THRESHOLD.get();
                 default -> 0;
             };
         }
@@ -313,6 +337,27 @@ public final class ProductionTableBlockEntity extends BlockEntity implements Men
         calibration.reset();
         selectedTier = null;
         operatorUUID = null;
+    }
+
+    /**
+     * 方块移除路径的唯一析出口 (C-02)。输入矿石与已产出的护甲板都只存在于本 BE 的 NBT 里, 战利品表只掉方块
+     * 本体, 不经此处清空槽位就等于随 BE 一起蒸发。
+     *
+     * 先 {@link #resetProduction()} 再清槽: 清输入槽会触发 onContentsChanged, 那条分支自己也会 reset 校准,
+     * 顺序反过来虽然结果相同, 但会让"移除时怎么收尾进行中的 QTE"分散在两处; 显式先收尾, 析出只剩一条语义。
+     */
+    public List<ItemStack> dropContents() {
+        resetProduction();
+        List<ItemStack> drops = new ArrayList<>(SLOT_COUNT);
+        for (int slot = 0; slot < SLOT_COUNT; slot++) {
+            ItemStack stack = inventory.getStackInSlot(slot);
+            if (!stack.isEmpty()) {
+                drops.add(stack);
+                inventory.setStackInSlot(slot, ItemStack.EMPTY);
+            }
+        }
+        setChanged();
+        return drops;
     }
 
     /**

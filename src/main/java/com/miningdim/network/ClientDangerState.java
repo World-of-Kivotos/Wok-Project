@@ -15,6 +15,7 @@ public final class ClientDangerState {
     private ClientDangerState() {
     }
 
+    private static volatile boolean received = false;
     private static volatile long instanceId = -1L;
     private static volatile float danger = 0.0f;
     private static volatile float dangerMax = 1.0f;
@@ -28,6 +29,22 @@ public final class ClientDangerState {
         dangerMax = msg.dangerMax();
         tier = msg.tierEnum();
         lightDimFactor = msg.lightDimFactor();
+        received = true;
+    }
+
+    /** 离开矿洞维度或登出服务器时清空快照, 防止再次进入矿洞在新包到达前闪现旧危险度。 */
+    public static void clear() {
+        received = false;
+        instanceId = -1L;
+        danger = 0.0f;
+        dangerMax = 1.0f;
+        tier = IMiningNetwork.DangerTier.SAFE;
+        lightDimFactor = 0.0f;
+    }
+
+    /** 是否已收到过服务端下发的 DangerSyncS2C (未清空)。 */
+    public static boolean hasData() {
+        return received;
     }
 
     public static long instanceId() {

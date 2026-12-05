@@ -132,9 +132,9 @@ public final class WineCellarGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void fuelShortfallTruncatesAgingThenDecays(GameTestHelper helper) {
         BrewerConfig.ensureLoadedForTest();
-        // F027 修复后的窖级保鲜 (非逐瓶配给): 2 瓶 vintage 0, 1 天, 燃料 20 (本步应耗 32 > 20)。预算只够
-        // agedFraction = 20/32 = 0.625: 两瓶先增龄到 0.625, 剩余 0.375 天的时间比例按 200/天 衰退
-        // (=75 年), 0.625-75 << 0 直接归零变质。燃料债不再无界累加, 扣满 20 后归零 (不欠账)。
+        // 两瓶新酒每年共耗 32 份。20 份只够两瓶各增龄 0.625 年，恰好用尽预算。
+        // 剩余 0.375 个现实日按每天 200 年衰退，共退 75 年，两瓶均归零变质。
+        // 未陈酿的时长不产生燃料债。
         CellarSettle.Result r = CellarSettle.settle(
                 List.of(new CellarSettle.BottleState(0.0D, false, 1), new CellarSettle.BottleState(0.0D, false, 1)),
                 DAY, 20, NO_MOON, 0.0D);
@@ -202,8 +202,8 @@ public final class WineCellarGameTests {
     public static void fuelDebtNeverCarriesAnUnpayableBalance(GameTestHelper helper) {
         BrewerConfig.ensureLoadedForTest();
         // 12 瓶 vintage 10, 1 天, 燃料仅 64 (每瓶每年耗 16+5×10²=516, 合计 6192 远超 64 的支付能力)。
-        // 预算全部投入本步 (budget=64<fullDemand), agedFraction=64/6192, debt 精确加满到预算上限即被扣光,
-        // 不再像旧实现那样把 6192-64=6128 的差额结转成永久欠款。
+        // 64 份只够每瓶增龄 64/6192 年。燃料耗尽后，剩余现实时长按断粮衰退结算。
+        // 只扣实际支付的 64 份，不把未陈酿时段的 6128 份结转成欠款。
         List<CellarSettle.BottleState> tenYearBottles = java.util.Collections.nCopies(12,
                 new CellarSettle.BottleState(10.0D, false, 1));
         CellarSettle.Result r = CellarSettle.settle(tenYearBottles, DAY, 64, NO_MOON, 0.0D);
@@ -222,7 +222,7 @@ public final class WineCellarGameTests {
     public static void dailyOneWheatTopUpNoLongerBuysAFullDayOfAging(GameTestHelper helper) {
         BrewerConfig.ensureLoadedForTest();
         // 回归 "每天上线插 1 颗干小麦再离开" 的旁路: 12 瓶 vintage 0, 1 天, 燃料仅 1 (应耗 12×16=192)。
-        // 修复前 fuelLeft>0 就整步满额增龄 (骗过门控买满整天陈酿); 修复后按预算 1/192 截断, 未覆盖部分照衰退处理。
+        // 一份只够每瓶增龄 1/192 年，余下的 191/192 个现实日按断粮衰退结算。
         List<CellarSettle.BottleState> bottles = java.util.Collections.nCopies(12,
                 new CellarSettle.BottleState(0.0D, false, 1));
         CellarSettle.Result r = CellarSettle.settle(bottles, DAY, 1, NO_MOON, 0.0D);

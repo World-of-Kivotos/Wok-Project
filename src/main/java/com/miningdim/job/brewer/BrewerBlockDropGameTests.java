@@ -1,6 +1,8 @@
 package com.miningdim.job.brewer;
 
 import com.miningdim.core.MiningConstants;
+import com.miningdim.freshness.FreshnessClockData;
+import com.miningdim.freshness.FreshnessData;
 import com.miningdim.job.brewer.cellar.WineCellarBlockEntity;
 import com.miningdim.job.brewer.cellar.WineCellarRegistry;
 import com.miningdim.job.brewer.station.BrewingStationBlockEntity;
@@ -49,6 +51,10 @@ public final class BrewerBlockDropGameTests {
                     ItemStack wine = new ItemStack(BrewerItems.itemFor(WineType.VODKA), 3);
                     WineNbt.stamp(wine, WineQuality.LOW, player.getUUID());
                     ItemStack first = cellar ? wine.copy() : new ItemStack(FarmerItems.FARMER_WHEAT.get(), 11);
+                    if (!cellar) {
+                        first.getOrCreateTag().putString("drop_test", "preserved");
+                        FreshnessData.stamp(first, FreshnessClockData.nowMinute(helper.getLevel()));
+                    }
                     ItemStack last = cellar ? new ItemStack(BrewerItems.DRIED_WHEAT.get(), 7) : wine.copy();
                     inventory.setStackInSlot(0, first.copy());
                     if (cellar) {
@@ -63,6 +69,11 @@ public final class BrewerBlockDropGameTests {
                     List<ItemEntity> drops = helper.getLevel().getEntitiesOfClass(ItemEntity.class, area).stream()
                             .filter(entity -> !prior.contains(entity.getUUID())).toList();
                     helper.assertTrue(count(drops, first) == first.getCount(), "all inputs/wine drop with their NBT");
+                    if (!cellar) {
+                        helper.assertTrue(drops.stream().map(ItemEntity::getItem)
+                                .filter(stack -> ItemStack.isSameItemSameTags(stack, first))
+                                .allMatch(FreshnessData::isStamped), "wheat retains its freshness stamp");
+                    }
                     helper.assertTrue(count(drops, last) == last.getCount() + (cellar ? 192 : 0), "all fuel/output drops exactly once");
                     helper.assertTrue(drops.stream().allMatch(drop -> drop.getItem().getCount() <= 64),
                             "all dropped stacks respect normal item limits");

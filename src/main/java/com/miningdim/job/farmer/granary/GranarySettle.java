@@ -53,9 +53,11 @@ public final class GranarySettle {
         if (creditedHours < 0) {
             throw new IllegalArgumentException("creditedHours must be >= 0, got " + creditedHours);
         }
-        int itemHours = clampItemHours(itemStopHours);
-        int remainingCap = STOP_CAP_HOURS - itemHours;
-        if (remainingCap <= 0) {
+        if (itemStopHours < 0 || itemStopHours > STOP_CAP_HOURS) {
+            throw new IllegalArgumentException("itemStopHours=" + itemStopHours + " outside [0, " + STOP_CAP_HOURS + "]");
+        }
+        int remainingCap = STOP_CAP_HOURS - itemStopHours;
+        if (remainingCap == 0) {
             return new Result(creditedHours, 0, true);
         }
         long storedHours = deadlineHour - entryHour;
@@ -66,7 +68,7 @@ public final class GranarySettle {
         int due = storedHours < MIN_STORE_HOURS ? 0 : (int) Math.min(Integer.MAX_VALUE, storedHours - 1L);
         int granted = Math.min(Math.max(0, due - creditedHours), remainingCap);
         int newCredited = creditedHours + granted;
-        return new Result(newCredited, granted, itemHours + granted >= STOP_CAP_HOURS);
+        return new Result(newCredited, granted, granted == remainingCap);
     }
 
     /**
@@ -88,10 +90,6 @@ public final class GranarySettle {
 
     /** 还能再停多少小时。 */
     public static int remainingCap(ItemStack stack) {
-        return Math.max(0, STOP_CAP_HOURS - clampItemHours(FreshnessData.stoppedHours(stack)));
-    }
-
-    private static int clampItemHours(int itemStopHours) {
-        return Math.max(0, Math.min(STOP_CAP_HOURS, itemStopHours));
+        return STOP_CAP_HOURS - FreshnessData.stoppedHours(stack);
     }
 }

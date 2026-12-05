@@ -17,7 +17,7 @@ import java.util.Optional;
  * <ol>
  *   <li>结构本身成立 (封闭、没进水、没超技术上限、没两座账台);</li>
  *   <li>室内格数够本档, 并且每个入册的囤有 9 格空间 (囤比可支撑的多时, 超出的是「待启用」不算入册);</li>
- *   <li>气窗每 4 个囤 1 扇且至少 1 扇; 冷库与官仓再加「每 2 个囤 1 个冷源且至少 2 个」。</li>
+ *   <li>气窗按屋内全部囤计算，每 4 个囤 1 扇且至少 1 扇。冷库与官仓每 2 个入册囤需要 1 个冷源且至少 2 个。</li>
  * </ol>
  */
 public final class GranaryAcceptance {
@@ -39,7 +39,7 @@ public final class GranaryAcceptance {
      *
      * @param tier        拟验收的档位
      * @param scan        当前结构判定结果
-     * @param pendingBins 这座粮仓里「待启用」的囤数 (超出的那部分不计入要求)
+     * @param pendingBins 这座粮仓里「待启用」的囤数 (只从格数和冷源要求中扣除)
      */
     public static Verdict check(GranaryTier tier, ScanResult scan, int pendingBins) {
         List<String> problems = new ArrayList<>();
@@ -52,7 +52,10 @@ public final class GranaryAcceptance {
         if (scan.binsNotEnclosed() > 0) {
             problems.add("有 " + scan.binsNotEnclosed() + " 个储粮囤不算数 (嵌在墙里或有一面朝外)");
         }
-        int enrolled = Math.max(0, scan.bins() - pendingBins);
+        if (pendingBins < 0 || pendingBins > scan.bins()) {
+            throw new IllegalArgumentException("pendingBins=" + pendingBins + " outside [0, bins=" + scan.bins() + "]");
+        }
+        int enrolled = scan.bins() - pendingBins;
         int cellsNeeded = Math.max(tier.minInteriorCells(), enrolled * GranaryStructureScanner.CELLS_PER_BIN);
         if (scan.interiorCells() < cellsNeeded) {
             problems.add("室内 " + scan.interiorCells() + " 格, 这一档至少要 " + cellsNeeded + " 格");
@@ -74,7 +77,7 @@ public final class GranaryAcceptance {
     /**
      * 按档位自己算「待启用几个」再裁决 (界面与验收路径用这个)。
      *
-     * 撑不住的囤排不进要求: 可支撑数按这一档算 (冷源只在冷库与官仓算), 多出来的部分是待启用。
+     * 超出可支撑数的囤待启用，验收时仍需为它们留足气窗。
      */
     public static Verdict check(GranaryTier tier, ScanResult scan) {
         return check(tier, scan, pendingBins(tier, scan));

@@ -1962,6 +1962,9 @@ export type TarotBuyPackErrorEnvelope = WebUiBusinessErrorEnvelope<TarotBuyPackE
 
 /** market.list / market.mine 共用的挂单形状 (MarketActions.listingJson, :163-176)。 */
 export interface MarketListing {
+  freshRotten: boolean
+  freshUntimed: boolean
+  freshHours?: number | null
   /** Java long -> number。 */
   id: number
   sellerName: string
@@ -1983,13 +1986,15 @@ export interface MarketListing {
 
 /** market.list 入参 (MarketActions.LIST, :63-81)。 */
 export interface MarketListPayload {
+  /** 首次传 0，后续使用上一次回执的 nextOffset。省略时使用旧版固定页码。 */
+  offset?: number
   /** 缺省 undefined 或显式 null 均视为"无过滤"(server 的 optString 对二者一视同仁)。 */
   query?: string | null
   /** 缺省时服务端用 "created_at" (不在白名单, 静默落 newest); 前端应直接省略本字段而非显式传它。 */
   sort?: MarketSort
   /** 缺省 0。 */
   page?: number
-  /** 缺省 20; 服务端无上限钳制。 */
+  /** 缺省 20，服务端限制为 1 至 100。 */
   pageSize?: number
 }
 
@@ -1998,6 +2003,8 @@ export interface MarketListPayload {
  * 陷阱: 无 total 字段, 前端无法算总页数 (admin.listItems 才有 total —— 那是全库唯一一个)。
  */
 export interface MarketListResult {
+  nextOffset: number | null
+  hiddenRotten: number
   listings: MarketListing[]
   page: number
   pageSize: number
@@ -2019,6 +2026,8 @@ export interface MarketPlacePayload {
 
 /** market.place 回执 (MarketActions.PLACE, :87-102)。 */
 export interface MarketPlaceResult {
+  freshWarning: boolean
+  freshMinMinutes: number
   /** Java long -> number。 */
   listingId: number
   /** 上单即收的手续费 (sink); 撤单不退。Java long -> number。 */
@@ -2319,6 +2328,7 @@ export interface MarketTradablePayload {
  * 用 GSON_NULLS 序列化, reasonCode / reason 恒有键 (可交易时值为 JSON null)。
  */
 export interface MarketTradableResult {
+  freshWarning: boolean
   /** 回显入参 slot, 供前端把异步回执对回当前选中格 (换格竞态防串行)。 */
   slot: number
   /** 该格物品的注册 id。 */

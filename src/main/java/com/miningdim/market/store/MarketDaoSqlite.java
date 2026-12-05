@@ -102,7 +102,7 @@ public final class MarketDaoSqlite implements MarketDao {
         if (hasFilter) {
             sql.append(" AND item_id LIKE ?");
         }
-        sql.append(" ORDER BY ").append(orderBy).append(" LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY ").append(orderBy).append(", id DESC LIMIT ? OFFSET ?");
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int p = 1;
             if (hasFilter) {
@@ -222,6 +222,18 @@ public final class MarketDaoSqlite implements MarketDao {
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new MarketStoreException("markCancelled failed for id " + id, e);
+        }
+    }
+
+    @Override
+    public boolean markExpired(long id) {
+        // 条件 UPDATE: 只动还是 ACTIVE 的行 (已被买走/撤单的行不受影响, 返回 false 让巡检跳过)。
+        final String sql = "UPDATE listings SET status = 'EXPIRED' WHERE id = ? AND status = 'ACTIVE'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, id);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new MarketStoreException("markExpired failed for id " + id, e);
         }
     }
 

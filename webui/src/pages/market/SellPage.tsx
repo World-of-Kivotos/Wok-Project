@@ -17,7 +17,7 @@ import {
 import { isMockActive } from '../../lib/bridge'
 import { callErrorText, errorCodeText } from '../../lib/errorText'
 import { useItemDisplayNames } from '../../lib/i18n'
-import type { PlayerInventoryItem } from '../../lib/types'
+import type { MarketPlaceResult, PlayerInventoryItem } from '../../lib/types'
 import { callMock, refreshInventoryMirror, useMockAction, useMockWorld } from '../../mock'
 
 /**
@@ -128,10 +128,6 @@ function buildDenseSlots(
 
 type SubmitState = { status: 'idle' } | { status: 'submitting' } | { status: 'error'; error: Error }
 
-interface PlacedReceipt {
-  listingId: number
-  listFee: number
-}
 
 interface InventoryFetchState {
   status: 'idle' | 'loading' | 'error'
@@ -141,7 +137,7 @@ interface InventoryFetchState {
 interface ListingFormProps {
   readonly stack: PlayerInventoryItem
   readonly itemLabel: string
-  readonly onPlaced: (receipt: PlacedReceipt) => void
+  readonly onPlaced: (receipt: MarketPlaceResult) => void
 }
 
 /**
@@ -207,7 +203,7 @@ function ListingForm({ stack, itemLabel, onPlaced }: ListingFormProps): ReactEle
     setSubmitState({ status: 'submitting' })
     callMock('market.place', { slot: stack.slot, count, unitPrice, expectedItemId: stack.itemId })
       .then((result) => {
-        onPlaced({ listingId: result.listingId, listFee: result.listFee })
+        onPlaced(result)
       })
       .catch((error: unknown) => {
         setSubmitState({ status: 'error', error: toError(error) })
@@ -267,6 +263,9 @@ function ListingForm({ stack, itemLabel, onPlaced }: ListingFormProps): ReactEle
         两组步进器的按钮无障碍名都是"减少"/"增加", 读屏用户离开可见排版后无从分辨改的是哪个字段。
         包一层 role="group" 并把已有的可见标题接成组名, 于是焦点进组时先播报"挂单数量"再播报按钮名。
       */}
+      {tradableQuery.status === 'ready' && tradableQuery.data.freshWarning ? (
+        <p className="text-sm" role="status">这批物品将在 12 小时内腐烂。</p>
+      ) : null}
       <div aria-labelledby={countLabelId} className="flex flex-col gap-2" role="group">
         <span className="text-muted-foreground text-sm" id={countLabelId}>
           数量 (最多 {stack.count})
@@ -372,7 +371,7 @@ export function SellPage(): ReactElement {
     error: null,
   })
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null)
-  const [receipt, setReceipt] = useState<PlacedReceipt | null>(null)
+  const [receipt, setReceipt] = useState<MarketPlaceResult | null>(null)
 
   // 挂载时无条件强制刷新一次背包镜像 (webui-frontend-02), 防止玩家切换页面或重开面板后看到陈旧槽位。
   useEffect(() => {
@@ -408,7 +407,7 @@ export function SellPage(): ReactElement {
     setReceipt(null)
   }
 
-  function handlePlaced(placed: PlacedReceipt): void {
+  function handlePlaced(placed: MarketPlaceResult): void {
     setReceipt(placed)
     // 那件物品已经进了挂单, 选中格随之作废 (库存镜像也会被 callMock 刷新)。
     setSelectedSlot(null)
@@ -474,6 +473,7 @@ export function SellPage(): ReactElement {
               挂单成功 (#{receipt.listingId}), 已扣手续费
               <Currency amount={receipt.listFee} currency="credit" size="sm" />
             </p>
+            {receipt.freshWarning ? <p className="text-sm">距离腐烂还有 {String(receipt.freshMinMinutes)} 分钟。</p> : null}
           </Surface>
         )}
       </Panel>

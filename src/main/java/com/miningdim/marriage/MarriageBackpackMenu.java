@@ -147,7 +147,7 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
      * {@link AbstractContainerMenu} 的 doClick 与 moveItemStackTo 的全部放入路径都经 setByPlayer, 故覆写此一处
      * 即覆盖点击/拖拽/Shift 快移; 取出走 container.removeItem, 归属释放已在容器层做 (见 MarriageBackpackContainer)。
      */
-    private static final class DepositAccountingSlot extends Slot {
+    private static final class DepositAccountingSlot extends Slot implements com.miningdim.menu.FoodStorageSlot {
 
         private final MarriageBackpackMenu owner;
         private final MarriageBackpackContainer container;
@@ -166,7 +166,7 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
             // 归属闸 (quest-marriage-07, 与 mayMergeInto 同口径): 拒绝向配偶名下非空槽点击合并/互换/SWAP,
             // 避免离婚按槽清算时将己方投入误判给对方; 空槽与本人名下槽照常放行。
             if (!this.getItem().isEmpty()) {
-                UUID depositor = depositor();
+                UUID depositor = container.depositorOf(this.getSlotIndex());
                 if (depositor != null && !depositor.equals(viewerId)) {
                     return false;
                 }
@@ -201,8 +201,10 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
         }
 
         /** 该槽当前归属 (合并入栈归属闸判据, 见 {@link MarriageBackpackMenu#moveItemStackTo}); 无归属为 null。 */
-        UUID depositor() {
-            return container.depositorOf(this.getSlotIndex());
+        @Override
+        public boolean mayMergeForViewer() {
+            UUID depositor = container.depositorOf(this.getSlotIndex());
+            return depositor == null || depositor.equals(viewerId);
         }
     }
 
@@ -358,8 +360,7 @@ public final class MarriageBackpackMenu extends AbstractMiningMenu {
         if (!(slot instanceof DepositAccountingSlot accounted)) {
             return true;
         }
-        UUID depositor = accounted.depositor();
-        return depositor == null || depositor.equals(viewerId);
+        return accounted.mayMergeForViewer();
     }
 
     @Override

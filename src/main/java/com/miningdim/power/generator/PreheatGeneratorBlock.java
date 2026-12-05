@@ -25,6 +25,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -83,7 +84,7 @@ public final class PreheatGeneratorBlock extends Block implements EntityBlock {
         if (level.isClientSide) {
             return InteractionResult.SUCCESS;
         }
-        if (player instanceof ServerPlayer serverPlayer
+        if (player instanceof ServerPlayer serverPlayer && !(serverPlayer instanceof FakePlayer)
                 && level.getBlockEntity(pos) instanceof PreheatGeneratorBlockEntity generator) {
             NetworkHooks.openScreen(serverPlayer, generator, buffer -> buffer.writeBlockPos(pos));
         }

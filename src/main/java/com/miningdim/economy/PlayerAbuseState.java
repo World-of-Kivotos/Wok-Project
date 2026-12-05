@@ -59,9 +59,22 @@ public final class PlayerAbuseState {
     private long lockedInstanceId = -1L;
     private long lockedInstanceUntilTick = 0L;
 
+    /** 持久化标脏回调 (由 {@link PlayerAbuseStateData} 绑定; 独立内存实例为 null)。 */
+    private Runnable onDirty;
+
     public PlayerAbuseState() {
         for (HighValueOre ore : HighValueOre.values()) {
             dailyOreCount.put(ore, 0);
+        }
+    }
+
+    void attachDirtyCallback(Runnable onDirty) {
+        this.onDirty = onDirty;
+    }
+
+    private void markDirty() {
+        if (onDirty != null) {
+            onDirty.run();
         }
     }
 
@@ -77,6 +90,7 @@ public final class PlayerAbuseState {
             for (HighValueOre ore : HighValueOre.values()) {
                 dailyOreCount.put(ore, 0);
             }
+            markDirty();
             return true;
         }
         return false;
@@ -91,6 +105,9 @@ public final class PlayerAbuseState {
     public int addDailyOreCount(HighValueOre ore, int delta) {
         int now = dailyOreCount.get(ore) + delta;
         dailyOreCount.put(ore, now);
+        if (delta != 0) {
+            markDirty();
+        }
         return now;
     }
 
@@ -105,7 +122,10 @@ public final class PlayerAbuseState {
     }
 
     public void setLastBreakTick(long tick) {
-        this.lastBreakTick = tick;
+        if (this.lastBreakTick != tick) {
+            this.lastBreakTick = tick;
+            markDirty();
+        }
     }
 
     public boolean afkFrozen() {
@@ -113,7 +133,10 @@ public final class PlayerAbuseState {
     }
 
     public void setAfkFrozen(boolean frozen) {
-        this.afkFrozen = frozen;
+        if (this.afkFrozen != frozen) {
+            this.afkFrozen = frozen;
+            markDirty();
+        }
     }
 
     public boolean hasMoveAnchor() {
@@ -137,6 +160,7 @@ public final class PlayerAbuseState {
         this.anchorX = x;
         this.anchorZ = z;
         this.lastMoveSampleTick = tick;
+        markDirty();
     }
 
     // ---- 18.5 重入冷却 ----
@@ -158,6 +182,7 @@ public final class PlayerAbuseState {
         this.lastInstanceId = instanceId;
         this.lastLeaveTick = tick;
         this.lastLeaveDanger = danger;
+        markDirty();
     }
 
     // ---- 18.6 死亡惩罚 ----
@@ -167,7 +192,10 @@ public final class PlayerAbuseState {
     }
 
     public void setDeathReentryUntilTick(long tick) {
-        this.deathReentryUntilTick = tick;
+        if (this.deathReentryUntilTick != tick) {
+            this.deathReentryUntilTick = tick;
+            markDirty();
+        }
     }
 
     public long lockedInstanceId() {
@@ -182,6 +210,7 @@ public final class PlayerAbuseState {
     public void lockInstance(long instanceId, long untilTick) {
         this.lockedInstanceId = instanceId;
         this.lockedInstanceUntilTick = untilTick;
+        markDirty();
     }
 
     // ---- NBT 读写 (供 Capability 子系统就绪后迁入持久层; 18.x 字段全持久化) ----
@@ -228,22 +257,22 @@ public final class PlayerAbuseState {
 
     public static PlayerAbuseState load(CompoundTag tag) {
         PlayerAbuseState s = new PlayerAbuseState();
-        s.dayStamp = tag.getLong(K_DAY_STAMP);
+        s.dayStamp = tag.contains(K_DAY_STAMP) ? tag.getLong(K_DAY_STAMP) : Long.MIN_VALUE;
         s.dailyOreCount.put(HighValueOre.DIAMOND, tag.getInt(K_DIAMOND));
         s.dailyOreCount.put(HighValueOre.GOLD, tag.getInt(K_GOLD));
         s.dailyOreCount.put(HighValueOre.NETHERITE_SCRAP, tag.getInt(K_NETHERITE));
-        s.lastBreakTick = tag.getLong(K_LAST_BREAK);
+        s.lastBreakTick = tag.contains(K_LAST_BREAK) ? tag.getLong(K_LAST_BREAK) : Long.MIN_VALUE;
         s.afkFrozen = tag.getBoolean(K_AFK);
         if (tag.getBoolean(K_HAS_ANCHOR)) {
             s.anchorX = tag.getDouble(K_ANCHOR_X);
             s.anchorZ = tag.getDouble(K_ANCHOR_Z);
         }
-        s.lastMoveSampleTick = tag.getLong(K_MOVE_SAMPLE);
-        s.lastInstanceId = tag.getLong(K_LAST_INSTANCE);
-        s.lastLeaveTick = tag.getLong(K_LAST_LEAVE);
+        s.lastMoveSampleTick = tag.contains(K_MOVE_SAMPLE) ? tag.getLong(K_MOVE_SAMPLE) : Long.MIN_VALUE;
+        s.lastInstanceId = tag.contains(K_LAST_INSTANCE) ? tag.getLong(K_LAST_INSTANCE) : -1L;
+        s.lastLeaveTick = tag.contains(K_LAST_LEAVE) ? tag.getLong(K_LAST_LEAVE) : Long.MIN_VALUE;
         s.lastLeaveDanger = tag.getFloat(K_LAST_LEAVE_DANGER);
         s.deathReentryUntilTick = tag.getLong(K_DEATH_REENTRY);
-        s.lockedInstanceId = tag.getLong(K_LOCK_INSTANCE);
+        s.lockedInstanceId = tag.contains(K_LOCK_INSTANCE) ? tag.getLong(K_LOCK_INSTANCE) : -1L;
         s.lockedInstanceUntilTick = tag.getLong(K_LOCK_UNTIL);
         return s;
     }

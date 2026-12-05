@@ -10,6 +10,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.server.level.ServerPlayer;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -126,9 +127,11 @@ public enum MoonshinePerk {
     /** 给玩家挂上本词条 (属性修饰固定 UUID 幂等, 或永久夜视效果)。 */
     public void apply(ServerPlayer player) {
         if (isEffect()) {
-            // 永久夜视: 30 天长时 + ambient/不可见粒子 (死亡清, 登录重挂; 不靠 tick 刷新)。
-            player.addEffect(new MobEffectInstance(effect(),
-                    BrewPermanentBuffs.PERMANENT_EFFECT_DURATION_TICKS, 0, true, false, true));
+            // 永久夜视: 30 天长时 + ambient/不可见粒子 (禁牛奶清除; 死亡清, 登录重挂; 不靠 tick 刷新)。
+            MobEffectInstance vision = new MobEffectInstance(effect(),
+                    BrewPermanentBuffs.PERMANENT_EFFECT_DURATION_TICKS, 0, true, false, true);
+            vision.setCurativeItems(List.of());
+            player.addEffect(vision);
             return;
         }
         AttributeInstance inst = player.getAttribute(attribute);

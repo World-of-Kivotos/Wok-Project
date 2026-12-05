@@ -107,8 +107,16 @@ final class PowerRubberWorldgenProvider implements DataProvider {
         waterDepth.addProperty("max_water_depth", 0);
         placement.add(waterDepth);
         JsonObject heightmap = placementType("minecraft:heightmap");
-        heightmap.addProperty("heightmap", "MOTION_BLOCKING");
+        heightmap.addProperty("heightmap", "OCEAN_FLOOR");
         placement.add(heightmap);
+        JsonObject filter = placementType("minecraft:block_predicate_filter");
+        JsonObject predicate = new JsonObject();
+        predicate.addProperty("type", "minecraft:would_survive");
+        JsonObject saplingState = new JsonObject();
+        saplingState.addProperty("Name", MiningConstants.MODID + ":rubber_tree_sapling");
+        predicate.add("state", saplingState);
+        filter.add("predicate", predicate);
+        placement.add(filter);
         placement.add(placementType("minecraft:biome"));
         root.add("placement", placement);
         return root;

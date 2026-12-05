@@ -11,6 +11,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import net.minecraftforge.items.ItemHandlerHelper;
@@ -276,6 +277,150 @@ public final class TarotGuardsGameTests {
         helper.assertTrue(savedData.hasCollected(player.getUUID(), cardId, TarotQuality.SSR),
                 "碎片兑换发出的牌必须同步计入净额账本 (复核 finding 6/7), 否则该牌能无限重开真牌绕开毕业线");
         helper.succeed();
+    }
+
+    // ============================================================
+    // job-tarot-01: 重复转碎片不得虚增账本净额; 高级包同包判重含品质
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void duplicateCommonDrawDoesNotInflateLedgerAfterPlay(GameTestHelper helper) {
+        helper.assertFalse(TarotConfig.TEST_MODE.get(), "前置条件: 测试模式必须关");
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.getInventory().clearContent();
+            TarotPackSavedData savedData = TarotPackSavedData.get(helper.getLevel().getServer().overworld());
+            PackGachaService gacha = new PackGachaService();
+            int cardId = TarotArcana.FOOL.cardId();
+            int expectedRefund = TarotConfig.DUPLICATE_SHARD_REFUND.get();
+
+            PackGachaService.OpenResult first = gacha.openCommon(player, new ScriptedPackRandom(cardId, true));
+            helper.assertTrue(first.cards().size() == 1 && first.shardRefund() == 0,
+                    "首次抽到 FOOL/R 必须发出 1 张真牌且 0 碎片");
+            ItemStack drawn = first.cards().get(0);
+
+            PackGachaService.OpenResult second = gacha.openCommon(player, new ScriptedPackRandom(cardId, true));
+            helper.assertTrue(second.cards().isEmpty() && second.shardRefund() == expectedRefund,
+                    "第二次同 cardId+R 必须转碎片且不发真牌");
+
+            player.setItemInHand(InteractionHand.MAIN_HAND, drawn);
+            boolean played = TarotPlayHandler.tryPlay(helper.getLevel(), player, drawn, InteractionHand.MAIN_HAND);
+            helper.assertTrue(played, "打出手里唯一的正位 FOOL/R 必须成功");
+            helper.assertFalse(savedData.hasCollected(player.getUUID(), cardId, TarotQuality.R),
+                    "重复转碎片不得递增账本净额: 打出唯一真牌后 hasCollected 必须归 false");
+
+            PackGachaService.OpenResult third = gacha.openCommon(player, new ScriptedPackRandom(cardId, true));
+            helper.assertTrue(third.cards().size() == 1 && third.shardRefund() == 0,
+                    "账本归零后第三次抽到 FOOL/R 必须重新产出真牌");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void untrackedOwnedCardBackfillsLedgerOnlyOnce(GameTestHelper helper) {
+        helper.assertFalse(TarotConfig.TEST_MODE.get(), "前置条件: 测试模式必须关");
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.getInventory().clearContent();
+            TarotPackSavedData savedData = TarotPackSavedData.get(helper.getLevel().getServer().overworld());
+            PackGachaService gacha = new PackGachaService();
+            int cardId = TarotArcana.FOOL.cardId();
+            int expectedRefund = TarotConfig.DUPLICATE_SHARD_REFUND.get();
+
+            ItemStack given = TarotCardItem.create(
+                    TarotRegistry.TAROT_CARD.get(), cardId, TarotQuality.R, true, player.getUUID());
+            player.setItemInHand(InteractionHand.MAIN_HAND, given);
+            helper.assertFalse(savedData.hasCollected(player.getUUID(), cardId, TarotQuality.R),
+                    "前置条件: 模拟 /give 的牌尚未进入账本");
+
+            PackGachaService.OpenResult dup1 = gacha.openCommon(player, new ScriptedPackRandom(cardId, true));
+            PackGachaService.OpenResult dup2 = gacha.openCommon(player, new ScriptedPackRandom(cardId, true));
+            helper.assertTrue(dup1.cards().isEmpty() && dup1.shardRefund() == expectedRefund
+                            && dup2.cards().isEmpty() && dup2.shardRefund() == expectedRefund,
+                    "持有未入账牌时连续两次重抽都必须转碎片");
+            helper.assertTrue(savedData.hasCollected(player.getUUID(), cardId, TarotQuality.R),
+                    "首次命中未入账持牌必须补录账本");
+
+            boolean played = TarotPlayHandler.tryPlay(helper.getLevel(), player, given, InteractionHand.MAIN_HAND);
+            helper.assertTrue(played, "打出未入账补录的 FOOL/R 必须成功");
+            helper.assertFalse(savedData.hasCollected(player.getUUID(), cardId, TarotQuality.R),
+                    "补录只能记一次 (不能二次重抽再 +1): 打出该牌后 hasCollected 必须归 false");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void advancedPackSameCardDifferentQualityNotBlockedInSamePack(GameTestHelper helper) {
+        ServerPlayer diffPlayer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer samePlayer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            diffPlayer.getInventory().clearContent();
+            samePlayer.getInventory().clearContent();
+            TarotPackSavedData savedData = TarotPackSavedData.get(helper.getLevel().getServer().overworld());
+            PackGachaService gacha = new PackGachaService();
+            int cardId = TarotArcana.MAGICIAN.cardId();
+            int expectedRefund = TarotConfig.DUPLICATE_SHARD_REFUND.get();
+
+            // 同包先 SR (0.9 >= 0.5) 后 SSR (0.1 < 0.5), 同一 cardId 不同品质必须两张都发。
+            PackGachaService.OpenResult diffQuality = gacha.openAdvanced(
+                    diffPlayer, new ScriptedPackRandom(cardId, true, 0.9D, 0.1D), 2, 0.5D, 0.0D, 99);
+            helper.assertTrue(diffQuality.cards().size() == 2 && diffQuality.shardRefund() == 0,
+                    "高级包同包抽到同 cardId 的 SR 与 SSR 不得互判重复, 实得牌数=" + diffQuality.cards().size()
+                            + " 碎片=" + diffQuality.shardRefund());
+            helper.assertTrue(TarotCardItem.quality(diffQuality.cards().get(0)) == TarotQuality.SR
+                            && TarotCardItem.quality(diffQuality.cards().get(1)) == TarotQuality.SSR,
+                    "两张牌品质必须依次为 SR 与 SSR");
+
+            // 对照组: 同包两张 SR 仍判重, 且 releaseCollected 一次即归零。
+            PackGachaService.OpenResult sameQuality = gacha.openAdvanced(
+                    samePlayer, new ScriptedPackRandom(cardId, true, 0.9D, 0.9D), 2, 0.5D, 0.0D, 99);
+            helper.assertTrue(sameQuality.cards().size() == 1 && sameQuality.shardRefund() == expectedRefund,
+                    "高级包同包两张同 cardId+SR 必须发 1 张并返还碎片");
+            savedData.releaseCollected(samePlayer.getUUID(), cardId, TarotQuality.SR);
+            helper.assertFalse(savedData.hasCollected(samePlayer.getUUID(), cardId, TarotQuality.SR),
+                    "同包重复 SR 不得额外递增账本: releaseCollected 一次后必须归 false");
+        } finally {
+            MockGameTestPlayers.logout(diffPlayer);
+            MockGameTestPlayers.logout(samePlayer);
+        }
+        helper.succeed();
+    }
+
+    /** 可控卡号/正逆位与浮点序列的测试随机源, 仅覆写开包调用到的三个方法。 */
+    private static final class ScriptedPackRandom extends LegacyRandomSource {
+        private final int fixedCardId;
+        private final boolean fixedUpright;
+        private final double[] doubles;
+        private int doubleIndex;
+
+        ScriptedPackRandom(int fixedCardId, boolean fixedUpright, double... doubles) {
+            super(1L);
+            this.fixedCardId = fixedCardId;
+            this.fixedUpright = fixedUpright;
+            this.doubles = doubles;
+        }
+
+        @Override
+        public int nextInt(int bound) {
+            return fixedCardId % bound;
+        }
+
+        @Override
+        public boolean nextBoolean() {
+            return fixedUpright;
+        }
+
+        @Override
+        public double nextDouble() {
+            if (doubleIndex < doubles.length) {
+                return doubles[doubleIndex++];
+            }
+            return 1.0D;
+        }
     }
 
     // ============================================================

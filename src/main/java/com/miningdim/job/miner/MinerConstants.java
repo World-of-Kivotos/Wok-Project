@@ -79,6 +79,27 @@ public final class MinerConstants {
      */
     public static final int CHAIN_PREVIEW_EXPIRE_TICKS = 15;
 
+    /**
+     * 连锁预览目标与玩家的距离上限平方 (格^2): 8 格 = 64。
+     *
+     * 为何要这道闸: 预览目标是客户端上报的裸坐标, 而 {@code Level.getBlockState} 对未加载区块会同步加载乃至
+     * 按 minecraft:noise 现场生成 (主线程 managedBlock 阻塞), 新区块还会永久写进 region 文件。没有距离上限,
+     * 一个改包客户端每包换一个 X/Z 就能驱使服务端无限生成区块。
+     *
+     * 为何取 8 而不是原版交互距离: 原版方块交互距离生存 4.5 格、创造 5 格, 合法准星目标恒在此内; 多出的 3 格
+     * 是留给服务端玩家位置滞后的余量 —— 客户端按自己预测的位置选准星目标, 移动中服务端侧坐标要落后几格。
+     */
+    public static final double CHAIN_PREVIEW_MAX_TARGET_DIST_SQ = 64.0D;
+
+    /**
+     * 服务端受理连锁预览请求的每玩家最小间隔 (tick): 每 tick 至多受理一次。
+     *
+     * 合法客户端每 tick 至多发一包 (见 MinerKeyMappings.requestPreviewIfNeeded 走 ClientTickEvent), 故本闸对
+     * 正常游玩零影响; 改包客户端在单 tick 内灌包时, 超出的包在做任何世界读取与 BFS 之前即被丢弃, 把单 tick
+     * 的预览开销钉死在一次。
+     */
+    public static final int CHAIN_PREVIEW_MIN_REQUEST_INTERVAL_TICKS = 1;
+
     /** 连锁挖矿: 解锁 L2。充能池 16(L2) -> 48(L10) 块; 整池回满 ~5 分(L2) -> ~3.5 分(L10)。 */
     public static final int CHAIN_UNLOCK_LEVEL = 2;
     public static final int CHAIN_POOL_AT_UNLOCK = 16;

@@ -1,6 +1,7 @@
 package com.miningdim.champion.integration;
 
 import com.miningdim.champion.AffixDef;
+import com.miningdim.champion.AffixQuality;
 import com.miningdim.champion.ChampionBossBarText;
 import com.miningdim.champion.MiningChampionData;
 import com.miningdim.champion.MiningChampions;
@@ -136,6 +137,12 @@ public final class ChampionBossBarHandler {
         }
     }
 
+    /** 供同包 GameTest 读取当前实体对应的 BOSS 条标题组件。 */
+    static Component titleForTest(LivingEntity entity) {
+        View view = viewOf(entity);
+        return view == null ? null : view.name;
+    }
+
     /** 实体若是精英怪 (自研 capability 已盖章, star&gt;=1) 则返回其展示 View, 否则 null。 */
     private static View viewOf(LivingEntity entity) {
         MiningChampionData champ = MiningChampions.get(entity).orElse(null);
@@ -147,14 +154,17 @@ public final class ChampionBossBarHandler {
         }
         int tier = champ.star();
         List<Component> affixNames = new ArrayList<>();
-        for (AffixDef def : champ.affixes().keySet()) {
-            // def 恒有效 (来自自研数据), displayNameKey 恒可渲染, 无需 try/catch 优雅退化。
-            affixNames.add(Component.translatable(def.displayNameKey()));
+        for (Map.Entry<AffixDef, AffixQuality> entry : champ.affixes().entrySet()) {
+            // def 与 quality 恒有效 (来自自研数据), 按词条各自品质着色 (规格 9A.7)。
+            AffixDef def = entry.getKey();
+            AffixQuality quality = entry.getValue();
+            affixNames.add(Component.translatable(def.displayNameKey())
+                    .withStyle(Style.EMPTY.withColor(TextColor.fromRgb(quality.displayColor()))));
         }
-        MutableComponent title = ChampionBossBarText.title(entity.getDisplayName(), tier, affixNames);
-        // 文字色 = 星级 signature 色; 条色取最近的离散 BossBarColor —— 与签名粒子统一显示色。
+        // 星级 signature 色只套在名字、星号与分隔符上，避免覆盖词条品质色; 条色取最近的离散 BossBarColor。
         int rgb = StarRank.ofStar(tier).barColorRgb();
-        title = title.withStyle(Style.EMPTY.withColor(TextColor.fromRgb(rgb)));
+        Style tierStyle = Style.EMPTY.withColor(TextColor.fromRgb(rgb));
+        MutableComponent title = ChampionBossBarText.title(entity.getDisplayName(), tier, affixNames, tierStyle);
         BossEvent.BossBarColor barColor = ChampionBossBarText.nearestBossBarColor(rgb);
         return new View(title, tier, barColor, entity.getHealth(), entity.getMaxHealth());
     }

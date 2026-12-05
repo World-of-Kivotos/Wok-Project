@@ -149,14 +149,14 @@ public final class FreshnessObservation {
      * 给展示物品盖章会弄坏它」)。玩家自己那一半由 {@link #settlePlayer} 单独结算, 这里按 Slot 的 container 跳过。
      */
     private static int settleWhitelistedContainer(ServerPlayer player, AbstractContainerMenu menu) {
-        if (!FreshnessConfig.stampingEnabled() || !whitelisted(menu)) {
+        if (!FreshnessConfig.stampingEnabled()) {
             return 0;
         }
         long nowMinute = FreshnessClockData.nowMinute(player.serverLevel());
         List<ItemStack> returns = new ArrayList<>();
         int rotted = 0;
         for (Slot slot : menu.slots) {
-            if (slot.container == player.getInventory()) {
+            if (!FreshnessContainers.isStorageSlot(menu, slot)) {
                 continue;
             }
             ItemStack replacement = FreshnessSettle.settleSlot(slot.getItem(), nowMinute,
@@ -168,12 +168,6 @@ public final class FreshnessObservation {
         }
         giveOrDrop(player, returns);
         return rotted;
-    }
-
-    /** 白名单: 原版箱子 (含末影箱、9×1 到 9×6)、3×3 发射器、潜影盒、漏斗。 */
-    /** 白名单容器 (箱子 / 潜影盒 / 漏斗 / 发射器): 与 Shift 快移合并共用 {@link FreshnessContainers} 那一份判据。 */
-    private static boolean whitelisted(AbstractContainerMenu menu) {
-        return FreshnessContainers.isWhitelistedMenu(menu);
     }
 
     private static void giveOrDrop(ServerPlayer player, List<ItemStack> returns) {

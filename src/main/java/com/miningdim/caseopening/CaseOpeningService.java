@@ -369,8 +369,9 @@ public final class CaseOpeningService {
             });
         } catch (InsufficientFunds insufficient) {
             dao.markRefunded(row.openingId(), System.currentTimeMillis());
-            throw new IllegalStateException("余额不足：需要 " + row.creditCost()
-                    + " CREDIT 与 " + row.azureCost() + " AZURE");
+            throw new WebUiBusinessException(WebUiErrorCodes.INSUFFICIENT_FUNDS,
+                    "余额不足：需要 " + row.creditCost() + " CREDIT 与 " + row.azureCost() + " AZURE",
+                    false);
         } catch (RuntimeException failure) {
             // 事务已回滚, 正常情况下钱与资产都没动、行仍是 RESERVED。仍走对账是为了覆盖提交结果未知的
             // 那一类失败 (连接在 commit 期间断开), 此时只能重新读库确认, 不能凭猜测退款。

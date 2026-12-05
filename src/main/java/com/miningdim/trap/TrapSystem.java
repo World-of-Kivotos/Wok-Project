@@ -5,7 +5,9 @@ import com.miningdim.core.MiningServices;
 import com.miningdim.core.Subsystem;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.LogicalSide;
@@ -179,6 +181,22 @@ public final class TrapSystem implements Subsystem {
             }
             dynamicEngine.evaluateInstance(serverLevel, state, server, gameTime);
         });
+    }
+
+    /** 玩家登出时回收矿山维度陷阱揭示缓存, 防止 revealed 表随在线历史无限增长。 */
+    @SubscribeEvent
+    public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.getServer();
+        if (server == null) {
+            return;
+        }
+        ServerLevel mining = server.getLevel(MiningConstants.MINING_LEVEL);
+        if (mining != null) {
+            TrapRegistry.get(mining).forgetPlayer(player.getUUID());
+        }
     }
 
     private void runDueDelayedTasks(long gameTime) {

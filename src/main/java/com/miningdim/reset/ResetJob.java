@@ -188,7 +188,9 @@ final class ResetJob {
         int cleared = 0;
         for (int cx = minChunkX; cx <= maxChunkX; cx++) {
             for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-                cleared += registry.clearChunk(new ChunkPos(cx, cz));
+                ChunkPos chunkPos = new ChunkPos(cx, cz);
+                cleared += registry.clearChunk(chunkPos);
+                registry.clearRevealedInChunk(chunkPos);
             }
         }
         if (cleared > 0) {

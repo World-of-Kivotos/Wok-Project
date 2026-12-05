@@ -11,6 +11,7 @@ import com.miningdim.champion.MiningChampions;
 import com.miningdim.champion.StarRank;
 import com.miningdim.champion.bloodpool.BloodPool;
 import com.miningdim.champion.bloodpool.BloodPoolRegistry;
+import com.miningdim.champion.reward.ContributionTracker;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -409,6 +410,11 @@ public final class ChampionBloodPoolHandler {
         }
         Entity entity = event.getEntity();
         UUID id = entity.getUUID();
+        Entity.RemovalReason reason = entity.getRemovalReason();
+        if (reason != null && reason.shouldDestroy()) {
+            // 1-5★ 冠军无血池, 必须在 pool == null 早退之前回收贡献账本; UNLOADED_TO_CHUNK 保留账本供重载续战。
+            ContributionTracker.discard(id);
+        }
         BloodPool pool = BloodPoolRegistry.get(id);
         if (pool == null) {
             return;
@@ -416,7 +422,6 @@ public final class ChampionBloodPoolHandler {
         if (entity instanceof LivingEntity living) {
             flushCurrentHp(living, pool);
         }
-        Entity.RemovalReason reason = entity.getRemovalReason();
         if (reason == null) {
             return; // 保守保留: 理论上离场事件必带 reason, 防御性不回收。
         }

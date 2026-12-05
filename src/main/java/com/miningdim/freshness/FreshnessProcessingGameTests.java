@@ -300,19 +300,31 @@ public final class FreshnessProcessingGameTests {
                 campfire.placeFood(null, new ItemStack(Items.BEEF), 100);
             }
             var area = new net.minecraft.world.phys.AABB(campfire.getBlockPos()).inflate(1);
-            var previousDrops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, area);
-            net.minecraft.world.level.block.entity.CampfireBlockEntity.cookTick(level,
-                    campfire.getBlockPos(), campfire.getBlockState(), campfire);
-            var afterDrops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, area);
-            helper.assertTrue(campfire.getItems().get(0).isEmpty()
-                            && afterDrops.stream().anyMatch(entity -> !previousDrops.contains(entity)
-                            && entity.getItem().is(FreshnessItems.ROT.get())),
-                    "满载营火首次出品必须通过实际掉落实体继承腐烂结果; pos=" + campfire.getBlockPos()
-                            + ", loaded=" + level.hasChunkAt(campfire.getBlockPos())
-                            + ", slot=" + campfire.getItems().get(0) + ", before=" + previousDrops.stream()
-                            .map(entity -> entity.getUUID() + ":" + entity.getItem()).toList()
-                            + ", after=" + afterDrops.stream()
-                            .map(entity -> entity.getUUID() + ":" + entity.getItem()).toList());
+            var spawned = new java.util.ArrayList<net.minecraft.world.entity.item.ItemEntity>();
+            java.util.function.Consumer<net.minecraftforge.event.entity.EntityJoinLevelEvent> observer = event -> {
+                if (event.getLevel() == level
+                        && event.getEntity() instanceof net.minecraft.world.entity.item.ItemEntity item
+                        && area.contains(item.position())) {
+                    spawned.add(item);
+                }
+            };
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                    net.minecraftforge.eventbus.api.EventPriority.LOWEST, false,
+                    net.minecraftforge.event.entity.EntityJoinLevelEvent.class, observer);
+            try {
+                net.minecraft.world.level.block.entity.CampfireBlockEntity.cookTick(level,
+                        campfire.getBlockPos(), campfire.getBlockState(), campfire);
+                helper.assertTrue(campfire.getItems().get(0).isEmpty(), "营火首次出品后原料槽必须清空");
+                int rotCount = spawned.stream().map(net.minecraft.world.entity.item.ItemEntity::getItem)
+                        .filter(stack -> stack.is(FreshnessItems.ROT.get())).mapToInt(ItemStack::getCount).sum();
+                helper.assertTrue(spawned.size() == 1 && rotCount == 1,
+                        "满载营火首次出品必须产生一个实际入世的腐烂物; pos=" + campfire.getBlockPos()
+                                + ", loaded=" + level.hasChunkAt(campfire.getBlockPos())
+                                + ", spawned=" + spawned.stream().map(item -> item.getUUID() + ":" + item.getItem()).toList());
+            } finally {
+                net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(observer);
+                spawned.forEach(net.minecraft.world.entity.item.ItemEntity::discard);
+            }
             helper.succeed();
         } finally {
             FreshnessConfig.MODE.set(previousMode);

@@ -146,11 +146,8 @@ public final class MarketEngine {
         MarketFreshness.Verdict fresh = MarketFreshness.judgeForListing(stack, nowMinute);
         if (com.miningdim.freshness.FreshnessConfig.replacementEnabled() && !fresh.listable()) {
             throw new WebUiBusinessException(
-                    fresh.rotten() ? WebUiErrorCodes.FRESHNESS_ROTTEN : WebUiErrorCodes.FRESHNESS_TOO_SHORT,
-                    fresh.rotten()
-                            ? "这一单里有已经腐烂的东西 (可能是装在里面的), 不能上架"
-                            : "这一单里有剩不到 6 小时就坏的东西, 挂上去也来不及卖, 不能上架", false,
-                    Map.of("itemId", itemId,
+                    fresh.reasonCode(), fresh.rejectionMessage(), false,
+                    Map.of("itemId", itemId, "minimumHours", Integer.toString(fresh.minimumHours()),
                             "remainingMinutes", Long.toString(fresh.untimed() ? 0L : fresh.minMinutes())));
         }
 

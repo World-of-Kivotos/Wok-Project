@@ -517,7 +517,7 @@ public final class MarketActions {
          * 于是"前端灰掉的按钮"与"服务端硬拒"永远同一条规则 —— 与上面白名单同一条纪律。
          *
          * 这里也**不盖章**: 预判只是看一眼, 盖章是上架那一刻的事 (盖章会改物品, 一个只读的预览动作不该写数据)。
-         * 代价是"预览显示的剩余"与"真上架时的剩余"可能差一小时以内 (整点章), 这个误差对 6 小时门槛无影响。
+         * 代价是"预览显示的剩余"与"真上架时的剩余"可能差一小时以内 (整点章)，最终以上架时的判定为准。
          */
         MarketFreshness.Verdict fresh = MarketFreshness.judgeForListing(stack, MarketServices.marketEngine().nowMinute());
         boolean tradable = verdict.tradable()
@@ -537,9 +537,7 @@ public final class MarketActions {
             result.addProperty("reason", verdict.reason());
         } else {
             result.addProperty("reasonCode", fresh.reasonCode());
-            result.addProperty("reason", fresh.rotten()
-                    ? "这一单里有已经腐烂的东西 (可能是装在里面的), 不能上架"
-                    : "这一单里有剩不到 6 小时就坏的东西, 挂上去也来不及卖, 不能上架");
+            result.addProperty("reason", fresh.rejectionMessage());
         }
         // 能挂但可能来不及卖出: 前端用这句提示, 不拦。
         result.addProperty("freshWarning", tradable && fresh.warn());

@@ -66,11 +66,11 @@ public final class GranaryAccessGameTests {
     public static void theListHoldsAtMostSixteenPlayers(GameTestHelper helper) {
         UUID owner = UUID.randomUUID();
         List<GranaryAccess.Trustee> list = new ArrayList<>();
-        for (int i = 0; i < GranaryAccess.MAX_TRUSTEES; i++) {
+        for (int i = 0; i < 16; i++) {
             helper.assertTrue(GranaryAccess.add(list, owner, UUID.randomUUID(),
                     GranaryAccess.Permission.STORE_ONLY) == GranaryAccess.Status.ADDED, "第 " + (i + 1) + " 个加得进");
         }
-        helper.assertTrue(list.size() == GranaryAccess.MAX_TRUSTEES, "满员 16 人, 实际 " + list.size());
+        helper.assertTrue(list.size() == 16, "满员 16 人, 实际 " + list.size());
         helper.assertTrue(GranaryAccess.add(list, owner, UUID.randomUUID(),
                 GranaryAccess.Permission.STORE_ONLY) == GranaryAccess.Status.FULL, "第 17 个加不进");
         // 满员时改已有成员的权限仍然可以 (那不是「再加一个」)。

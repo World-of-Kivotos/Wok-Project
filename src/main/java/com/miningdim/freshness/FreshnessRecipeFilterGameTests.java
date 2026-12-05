@@ -144,6 +144,8 @@ public final class FreshnessRecipeFilterGameTests {
                     shapeless("test:pack_hay", Items.WHEAT, new ItemStack(Items.HAY_BLOCK, 9)),
                     shapeless("test:allowed_unpack", Items.OAK_LOG, new ItemStack(Items.BREAD, 6)));
             var whitelist = FreshnessRecipeFilter.parseWhitelist(List.of("test:allowed_unpack", "not a valid id"));
+            helper.assertTrue(whitelist.equals(Set.of(new ResourceLocation("test:allowed_unpack"))),
+                    "无效条目不得干扰有效的白名单配方");
             var removed = FreshnessRecipeFilter.collectRemovals(recipes, whitelist, helper.getLevel().registryAccess());
             helper.assertTrue(removed.equals(Set.of(new ResourceLocation("test:unpack_hay"),
                             new ResourceLocation("test:unpack_crate"))),

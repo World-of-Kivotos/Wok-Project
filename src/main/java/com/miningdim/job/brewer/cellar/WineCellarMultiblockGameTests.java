@@ -20,6 +20,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -157,8 +158,20 @@ public final class WineCellarMultiblockGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void normalSideBreakReturnsInventoryAndReserveExactlyOnce(GameTestHelper helper) {
+        checkSideBreak(helper, true);
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void sideBreakKeepsInventoryWhenBlockDropsAreDisabled(GameTestHelper helper) {
+        checkSideBreak(helper, false);
+    }
+
+    private static void checkSideBreak(GameTestHelper helper, boolean blockDrops) {
         ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        GameRules.BooleanValue rule = helper.getLevel().getGameRules().getRule(GameRules.RULE_DOBLOCKDROPS);
+        boolean previous = rule.get();
         try {
+            rule.set(blockDrops, helper.getLevel().getServer());
             player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DIAMOND_AXE));
             PlacedCellar placed = placeCellar(helper, player);
             ItemStack wine = new ItemStack(BrewerItems.itemFor(WineType.VODKA), 2);
@@ -184,9 +197,10 @@ public final class WineCellarMultiblockGameTests {
                     .filter(drop -> !prior.contains(drop.getUUID())).toList();
             helper.assertTrue(count(drops, wine) == 2
                             && count(drops, new ItemStack(BrewerItems.DRIED_WHEAT.get())) == 199
-                            && count(drops, new ItemStack(WineCellarRegistry.WINE_CELLAR_ITEM.get())) == 1,
-                    "SIDE break must return wine, all 192 reserve plus 7 slot fuel, and one cellar exactly once");
+                            && count(drops, new ItemStack(WineCellarRegistry.WINE_CELLAR_ITEM.get())) == (blockDrops ? 1 : 0),
+                    "拆侧格应完整返还两瓶酒和 199 份干小麦，只有台体掉落受规则控制，doTileDrops=" + blockDrops);
         } finally {
+            rule.set(previous, helper.getLevel().getServer());
             MockGameTestPlayers.logout(player);
         }
         helper.succeed();

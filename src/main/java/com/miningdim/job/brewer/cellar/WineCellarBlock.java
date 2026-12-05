@@ -5,6 +5,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Containers;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import com.miningdim.job.brewer.BrewerItems;
@@ -131,7 +132,8 @@ public final class WineCellarBlock extends HorizontalDirectionalBlock implements
                 for (int slot = 0; slot < be.inventory().getSlots(); slot++) {
                     ItemStack contents = be.inventory().getStackInSlot(slot);
                     if (!contents.isEmpty()) {
-                        Block.popResource(level, pos, contents.copy());
+                        // doTileDrops 只控制台体掉落。玩家库存与储备在关闭方块掉落时仍须返还。
+                        Containers.dropItemStack(level, pos.getX(), pos.getY(), pos.getZ(), contents.copy());
                         be.inventory().setStackInSlot(slot, ItemStack.EMPTY);
                     }
                 }

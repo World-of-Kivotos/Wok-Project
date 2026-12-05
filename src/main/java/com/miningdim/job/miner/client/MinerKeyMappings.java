@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.settings.KeyConflictContext;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -93,6 +94,13 @@ public final class MinerKeyMappings {
         if (event.phase != net.minecraftforge.event.TickEvent.Phase.END) {
             return;
         }
+        // 断线/被踢/停服时 player 与 connection 已置空，Forge SimpleChannel#sendToServer 会对 null 连接 NPE；
+        // 同步复位按住态与预览，避免松开沿或残留按键点击发包崩客户端 (client-runtime-crash-01)。
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.getConnection() == null || mc.player == null) {
+            resetChainHoldState();
+            return;
+        }
         // consumeClick 在 while 内排空一次按下队列 (避免漏键), 每个键对应一个 MinerSkill。
         sendIfClicked(ORE_SCAN, MinerSkill.ORE_SCAN);
         sendIfClicked(TRAP_SCAN, MinerSkill.TRAP_SCAN);
@@ -103,6 +111,20 @@ public final class MinerKeyMappings {
         handleChainHold();
         sendIfClicked(AUTO_COLLECT, MinerSkill.AUTO_COLLECT);
         sendIfClicked(AUTO_SMELT, MinerSkill.AUTO_SMELT);
+    }
+
+    /** 登出或断线时立即清空连锁按住态与本地预览槽，避免重连后沿检测错乱。 */
+    @SubscribeEvent
+    public static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        resetChainHoldState();
+    }
+
+    private static void resetChainHoldState() {
+        chainWasDown = false;
+        chainHeartbeatTicks = 0;
+        previewIntervalTicks = 0;
+        lastPreviewTarget = null;
+        MinerHighlightRenderer.clearPreview();
     }
 
     private static void sendIfClicked(KeyMapping key, MinerSkill skill) {

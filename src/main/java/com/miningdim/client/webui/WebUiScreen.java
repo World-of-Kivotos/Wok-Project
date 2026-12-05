@@ -1,5 +1,8 @@
 package com.miningdim.client.webui;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import javax.annotation.Nullable;
 
 import org.lwjgl.glfw.GLFW;
@@ -37,6 +40,10 @@ public final class WebUiScreen extends Screen {
     private static final int BACKDROP_COLOR = 0xB0101014;
 
     private final WebUiInput input = new WebUiInput();
+    /** 在面板内按下、尚未收到松开事件的 CEF 鼠标按钮，拖出面板外松手或关屏时补发松开防粘滞 (webui-host-08)。 */
+    private final Set<Integer> pressedButtons = new HashSet<>();
+    private int lastPixelX;
+    private int lastPixelY;
     private boolean cleanedUp;
 
     // 帧缓冲实际像素尺寸 (考虑系统 DPI / GUI scale 的真实渲染分辨率); CEF 离屏渲染按此尺寸, 避免模糊。
@@ -218,10 +225,23 @@ public final class WebUiScreen extends Screen {
 
     // ---- 鼠标事件 (button 一律经 toCefMouseButton 映射) ----
 
+    private static int boundPixel(int value, int size) {
+        if (size <= 0) {
+            return 0;
+        }
+        return Math.max(0, Math.min(value, size - 1));
+    }
+
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (browser != null && insidePanel(mouseX, mouseY)) {
-            browser.sendMousePress(toPixelX(mouseX), toPixelY(mouseY), input.toCefMouseButton(button));
+            int px = toPixelX(mouseX);
+            int py = toPixelY(mouseY);
+            int cefButton = input.toCefMouseButton(button);
+            lastPixelX = px;
+            lastPixelY = py;
+            pressedButtons.add(cefButton);
+            browser.sendMousePress(px, py, cefButton);
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
@@ -229,9 +249,17 @@ public final class WebUiScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (browser != null && insidePanel(mouseX, mouseY)) {
-            browser.sendMouseRelease(toPixelX(mouseX), toPixelY(mouseY), input.toCefMouseButton(button));
-            return true;
+        if (browser != null) {
+            int cefButton = input.toCefMouseButton(button);
+            boolean wasPressed = pressedButtons.remove(cefButton);
+            if (wasPressed || insidePanel(mouseX, mouseY)) {
+                int px = boundPixel(toPixelX(mouseX), pixelWidth);
+                int py = boundPixel(toPixelY(mouseY), pixelHeight);
+                lastPixelX = px;
+                lastPixelY = py;
+                browser.sendMouseRelease(px, py, cefButton);
+                return true;
+            }
         }
         return super.mouseReleased(mouseX, mouseY, button);
     }
@@ -239,7 +267,11 @@ public final class WebUiScreen extends Screen {
     @Override
     public void mouseMoved(double mouseX, double mouseY) {
         if (browser != null && insidePanel(mouseX, mouseY)) {
-            browser.sendMouseMove(toPixelX(mouseX), toPixelY(mouseY));
+            int px = toPixelX(mouseX);
+            int py = toPixelY(mouseY);
+            lastPixelX = px;
+            lastPixelY = py;
+            browser.sendMouseMove(px, py);
         }
         super.mouseMoved(mouseX, mouseY);
     }
@@ -247,7 +279,11 @@ public final class WebUiScreen extends Screen {
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (browser != null) {
-            browser.sendMouseMove(toPixelX(mouseX), toPixelY(mouseY));
+            int px = boundPixel(toPixelX(mouseX), pixelWidth);
+            int py = boundPixel(toPixelY(mouseY), pixelHeight);
+            lastPixelX = px;
+            lastPixelY = py;
+            browser.sendMouseMove(px, py);
             return true;
         }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
@@ -328,9 +364,19 @@ public final class WebUiScreen extends Screen {
         }
         cleanedUp = true;
         if (browser != null) {
+            if (!pressedButtons.isEmpty()) {
+                int px = boundPixel(lastPixelX, pixelWidth);
+                int py = boundPixel(lastPixelY, pixelHeight);
+                for (int cefButton : pressedButtons) {
+                    browser.sendMouseRelease(px, py, cefButton);
+                }
+                pressedButtons.clear();
+            }
             // 失焦并清修饰键, 防卡键; 不在此 close 浏览器 (浏览器由 WebUiClient 持有复用, 仅隐藏界面)。
             browser.setFocus(false);
             input.reset();
+        } else {
+            pressedButtons.clear();
         }
         WebUiClient.onScreenClosed();
     }

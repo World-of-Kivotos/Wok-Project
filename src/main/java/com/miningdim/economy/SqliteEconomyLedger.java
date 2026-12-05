@@ -34,6 +34,10 @@ public final class SqliteEconomyLedger implements EconomyLedger {
     private static final String KIND_CHARGE = "CHARGE";
     /** 每日计数的种类: faucet 侧 (带小数余量 carry)。 */
     private static final String KIND_FAUCET = "FAUCET";
+    /** 未显式标注来源时的通用入账 reason。 */
+    static final String REASON_CREDIT = "credit";
+    /** 未显式标注来源时的通用扣款 reason。 */
+    static final String REASON_DEBIT = "debit";
 
     private final Connection conn;
 
@@ -85,32 +89,59 @@ public final class SqliteEconomyLedger implements EconomyLedger {
 
     @Override
     public boolean tryDebit(UUID playerId, Currency currency, long amount) {
-        return StoreTx.call(conn, () -> {
-            PlayerWallet wallet = loadWallet(playerId);
-            if (!wallet.tryDebit(currency, amount)) {
-                return false;
-            }
-            saveWallet(playerId, wallet);
-            return true;
-        });
+        return tryDebit(playerId, currency, amount, REASON_DEBIT);
+    }
+
+    boolean tryDebit(UUID playerId, Currency currency, long amount, String reason) {
+        return StoreTx.call(conn, () -> tryDebitInternal(playerId, currency, amount, reason));
     }
 
     @Override
     public void credit(UUID playerId, Currency currency, long amount) {
-        StoreTx.run(conn, () -> {
-            PlayerWallet wallet = loadWallet(playerId);
-            wallet.credit(currency, amount);
-            saveWallet(playerId, wallet);
-        });
+        credit(playerId, currency, amount, REASON_CREDIT);
+    }
+
+    void credit(UUID playerId, Currency currency, long amount, String reason) {
+        StoreTx.run(conn, () -> creditInternal(playerId, currency, amount, reason));
     }
 
     @Override
     public void creditBundle(UUID playerId, long creditAmount, long azureAmount) {
+        creditBundle(playerId, creditAmount, azureAmount, REASON_CREDIT);
+    }
+
+    void creditBundle(UUID playerId, long creditAmount, long azureAmount, String reason) {
         StoreTx.run(conn, () -> {
             PlayerWallet wallet = loadWallet(playerId);
             wallet.creditBundle(creditAmount, azureAmount);
             saveWallet(playerId, wallet);
+            long now = System.currentTimeMillis();
+            if (creditAmount > 0L) {
+                insertJournal(playerId, Currency.CREDIT, creditAmount,
+                        wallet.balance(Currency.CREDIT), reason, now);
+            }
+            if (azureAmount > 0L) {
+                insertJournal(playerId, Currency.AZURE, azureAmount,
+                        wallet.balance(Currency.AZURE), reason, now);
+            }
         });
+    }
+
+    private boolean tryDebitInternal(UUID playerId, Currency currency, long amount, String reason) {
+        PlayerWallet wallet = loadWallet(playerId);
+        if (!wallet.tryDebit(currency, amount)) {
+            return false;
+        }
+        saveWallet(playerId, wallet);
+        insertJournal(playerId, currency, -amount, wallet.balance(currency), reason, System.currentTimeMillis());
+        return true;
+    }
+
+    private void creditInternal(UUID playerId, Currency currency, long amount, String reason) {
+        PlayerWallet wallet = loadWallet(playerId);
+        wallet.credit(currency, amount);
+        saveWallet(playerId, wallet);
+        insertJournal(playerId, currency, amount, wallet.balance(currency), reason, System.currentTimeMillis());
     }
 
     // ---- 双币幂等操作 ----
@@ -138,6 +169,16 @@ public final class SqliteEconomyLedger implements EconomyLedger {
             saveWallet(playerId, wallet);
             insertOperation(new BundleOperation(operationId, domain, playerId, creditAmount, azureAmount,
                     EconomyOperationStatus.CHARGED), System.currentTimeMillis());
+            long journalAt = System.currentTimeMillis();
+            String reason = "bundle_charge:" + domain.id();
+            if (creditAmount > 0L) {
+                insertJournal(playerId, Currency.CREDIT, -creditAmount,
+                        wallet.balance(Currency.CREDIT), reason, journalAt);
+            }
+            if (azureAmount > 0L) {
+                insertJournal(playerId, Currency.AZURE, -azureAmount,
+                        wallet.balance(Currency.AZURE), reason, journalAt);
+            }
             return EconomyOperationStatus.CHARGED;
         });
     }
@@ -189,6 +230,16 @@ public final class SqliteEconomyLedger implements EconomyLedger {
             wallet.creditBundle(operation.creditAmount(), operation.azureAmount());
             saveWallet(playerId, wallet);
             updateOperationStatus(operationId, EconomyOperationStatus.REFUNDED);
+            long journalAt = System.currentTimeMillis();
+            String reason = "bundle_refund:" + domain.id();
+            if (operation.creditAmount() > 0L) {
+                insertJournal(playerId, Currency.CREDIT, operation.creditAmount(),
+                        wallet.balance(Currency.CREDIT), reason, journalAt);
+            }
+            if (operation.azureAmount() > 0L) {
+                insertJournal(playerId, Currency.AZURE, operation.azureAmount(),
+                        wallet.balance(Currency.AZURE), reason, journalAt);
+            }
             return EconomyOperationStatus.REFUNDED;
         });
     }
@@ -226,6 +277,8 @@ public final class SqliteEconomyLedger implements EconomyLedger {
             }
             saveWallet(playerId, wallet);
             putCounter(playerId, dailyKey, KIND_CHARGE, spentToday + amount, todayStamp, 0.0D);
+            insertJournal(playerId, currency, -amount, wallet.balance(currency),
+                    "daily_charge:" + dailyKey, System.currentTimeMillis());
             return true;
         });
     }
@@ -287,7 +340,8 @@ public final class SqliteEconomyLedger implements EconomyLedger {
             }
             long credited = Math.min(amount, room);
             putCounter(playerId, faucetKey, KIND_FAUCET, grantedToday + credited, todayStamp, 0.0D);
-            credit(playerId, Currency.AZURE, credited);
+            // 直接走 creditInternal 避免经 credit(...) 双记流水。
+            creditInternal(playerId, Currency.AZURE, credited, "faucet:" + faucetKey);
             return credited;
         });
     }
@@ -366,6 +420,27 @@ public final class SqliteEconomyLedger implements EconomyLedger {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new MiningStoreException("写入钱包失败: " + playerId, e);
+        }
+    }
+
+    private void insertJournal(UUID playerId, Currency currency, long delta,
+                               long balanceAfter, String reason, long createdAt) {
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("economy journal reason must not be blank");
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO economy_journal "
+                        + "(player_id, currency, delta, balance_after, reason, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, playerId.toString());
+            ps.setString(2, currency.name());
+            ps.setLong(3, delta);
+            ps.setLong(4, balanceAfter);
+            ps.setString(5, reason);
+            ps.setLong(6, createdAt);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new MiningStoreException("写入货币流水失败: " + playerId + "|" + reason, e);
         }
     }
 

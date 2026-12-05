@@ -84,6 +84,11 @@ public final class MiningCommands {
             ctx.getSource().sendFailure(Component.translatable("message.miningdim.enter.bad_difficulty", raw));
             return 0;
         }
+        Component rejected = MiningWebUiActions.precheckEnterFailure(player, difficulty, entrySystem.gateway());
+        if (rejected != null) {
+            ctx.getSource().sendFailure(rejected);
+            return 0;
+        }
         entrySystem.gateway().requestEnter(player, difficulty, reseed);
         ctx.getSource().sendSuccess(
                 () -> Component.translatable("message.miningdim.enter.requested", difficulty.configName()), false);

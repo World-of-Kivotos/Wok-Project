@@ -152,6 +152,69 @@ public final class ChunkTicketLifecycleGameTests {
     }
 
     // ============================================================
+    // 用例三 (mine-instance-04): releaseChunks 仅撤指定区块且保留同实例其余票 (含 ticking/loadOnly 双表)
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "chunk_ticket_partial_release")
+    public static void releaseChunksRevokesOnlySpecifiedChunksFromCorrectTable(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        if (miningLevel == null) {
+            helper.fail("矿山维度 miningdim:mining 缺失, 无法读取 ForcedChunksSavedData 账本");
+            throw new IllegalStateException("unreachable: helper.fail already threw");
+        }
+
+        int originX = SYNTHETIC_ORIGIN_X + 128;
+        int originZ = SYNTHETIC_ORIGIN_Z;
+        RegionBox syntheticBox = new RegionBox(originX, MiningConstants.REGION_MIN_Y, originZ,
+                SYNTHETIC_SIZE, MiningConstants.REGION_HEIGHT, SYNTHETIC_SIZE);
+        long instanceId = SYNTHETIC_INSTANCE_ID - 1L;
+        InstanceState syntheticInstance = new InstanceState(instanceId, 2L, Difficulty.EASY,
+                syntheticBox, null, true, 0L, GenState.READY);
+
+        int baseChunkX = originX >> 4;
+        int baseChunkZ = originZ >> 4;
+        long chunkA = ChunkPos.asLong(baseChunkX, baseChunkZ);
+        long chunkB = ChunkPos.asLong(baseChunkX + 1, baseChunkZ);
+        Set<Long> both = Set.of(chunkA, chunkB);
+
+        ChunkTicketManager mgr = new ChunkTicketManager(miningLevel);
+        try {
+            long[] baseline = readTicketCounts(miningLevel);
+            long baselineTicking = baseline[0];
+            long baselineLoadOnly = baseline[1];
+
+            mgr.ensureTicking(syntheticInstance, both);
+            mgr.releaseChunks(instanceId, Set.of(chunkA));
+            long[] afterPartial = readTicketCounts(miningLevel);
+            helper.assertTrue(mgr.hasTickets(instanceId),
+                    "仅释放 chunkA 后实例仍应持有 chunkB 的强加载票");
+            helper.assertTrue(afterPartial[0] == baselineTicking + 1 && afterPartial[1] == baselineLoadOnly,
+                    "releaseChunks 必须按 ticking=true 仅撤 chunkA 保留 chunkB; 基线="
+                            + baselineTicking + "/" + baselineLoadOnly
+                            + " 实测=" + afterPartial[0] + "/" + afterPartial[1]);
+
+            mgr.demoteToLoadOnly(instanceId);
+            mgr.releaseChunks(instanceId, Set.of(chunkB));
+            long[] afterLast = readTicketCounts(miningLevel);
+            helper.assertFalse(mgr.hasTickets(instanceId),
+                    "释放最后一张票 chunkB 后 hasTickets 必须为 false");
+            helper.assertTrue(afterLast[0] == baselineTicking && afterLast[1] == baselineLoadOnly,
+                    "releaseChunks 对降级后的非 ticking 票也必须从正确表撤清; 基线="
+                            + baselineTicking + "/" + baselineLoadOnly
+                            + " 实测=" + afterLast[0] + "/" + afterLast[1]);
+            helper.succeed();
+        } finally {
+            BlockPos owner = new BlockPos(originX, MiningConstants.REGION_MIN_Y, originZ);
+            for (long key : both) {
+                int cx = ChunkPos.getX(key);
+                int cz = ChunkPos.getZ(key);
+                ForgeChunkManager.forceChunk(miningLevel, MiningConstants.MODID, owner, cx, cz, false, true);
+                ForgeChunkManager.forceChunk(miningLevel, MiningConstants.MODID, owner, cx, cz, false, false);
+            }
+        }
+    }
+
+    // ============================================================
     // 共用取值助手
     // ============================================================
 

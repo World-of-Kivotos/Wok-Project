@@ -26,12 +26,14 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -256,8 +258,8 @@ public final class ChampionPhaseWalkHandler {
         level.playSound(null, pos.x, pos.y, pos.z, SoundEvents.ENDERMAN_TELEPORT, SoundSource.HOSTILE, 0.9F, 0.6F);
         emitPhaseTrail(level, mob, pos);
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("skill-phasewalk enter {} tier{} target={} lastValid=[{},{},{}] dur={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("skill-phasewalk enter {} tier{} target={} lastValid=[{},{},{}] dur={}t",
                     mob.getType().getDescriptionId(), quality, target.getGameProfile().getName(),
                     state.lastValidPos.getX(), state.lastValidPos.getY(), state.lastValidPos.getZ(),
                     duration);
@@ -336,9 +338,9 @@ public final class ChampionPhaseWalkHandler {
             }
         }
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
             Vec3 pos = mob.position();
-            LOGGER.info("skill-phasewalk exit {} outcome={} at=[{},{},{}] (current={} ring={} lastValid={})",
+            LOGGER.debug("skill-phasewalk exit {} outcome={} at=[{},{},{}] (current={} ring={} lastValid={})",
                     mob.getType().getDescriptionId(), outcome,
                     String.format("%.1f", pos.x), String.format("%.1f", pos.y), String.format("%.1f", pos.z),
                     currentContainable, ringHasSolution, lastValidContainable);
@@ -387,6 +389,45 @@ public final class ChampionPhaseWalkHandler {
         return target;
     }
 
+    /** 停服前强制实体化所有仍在穿墙的冠军并清表，防止以嵌墙坐标存盘重启后窒息卡死。 */
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        materializeAll(event.getServer());
+    }
+
+    /** 遍历在册 PHASING 冠军按回退链实体化复位 noPhysics，随后清空状态表。 */
+    void materializeAll(MinecraftServer server) {
+        if (stateByChampion.isEmpty()) {
+            return;
+        }
+        ServerLevel overworld = server.overworld();
+        long nowTick = overworld != null ? overworld.getGameTime() : 0L;
+        for (UUID championId : List.copyOf(stateByChampion.keySet())) {
+            PhaseState state = stateByChampion.get(championId);
+            if (state == null || state.phase != Phase.PHASING) {
+                continue;
+            }
+            LivingEntity entity = resolve(server, state.dimension, championId);
+            if (entity instanceof Mob mob && mob.isAlive() && mob.level() instanceof ServerLevel level) {
+                materialize(mob, level, state, null, nowTick);
+            }
+        }
+        stateByChampion.clear();
+    }
+
+    void seedPhasingForTest(Mob mob, ServerLevel level, BlockPos lastValidPos, long phaseEndTick) {
+        PhaseState state = new PhaseState(level.dimension());
+        state.phase = Phase.PHASING;
+        state.lastValidPos = lastValidPos;
+        state.phaseEndTick = phaseEndTick;
+        state.lastTouchedTick = level.getGameTime();
+        stateByChampion.put(mob.getUUID(), state);
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return stateByChampion.containsKey(championId);
+    }
+
     /** 冠军死亡: 摘 per-冠军状态防泄漏, 并防御性复位 noPhysics (死亡结算 tick 内实体仍存, 免极端时序残留穿墙态)。 */
     @SubscribeEvent
     public void onChampionDeath(LivingDeathEvent event) {
@@ -412,18 +453,18 @@ public final class ChampionPhaseWalkHandler {
     }
 
     /**
-     * 冠军实体 AABB 摆到某方块中心脚位是否无碰撞 (禁塞墙判定)。按冠军当前体宽/体高在候选脚位构造 AABB, 过
-     * {@code level.noCollision(mob, box)} (排除自身); true = 容得下。手工构 AABB (而非 makeBoundingBox) 避免体型代理
-     * 词条改 pose 时的 API 分歧, 只依赖 getBbWidth/getBbHeight 两个稳定读。
+     * 冠军实体 AABB 摆到某方块中心脚位是否无碰撞 (禁塞墙判定，供灵体移动/闪光/战术传送/利刃华尔兹复用)。
+     * 按实体当前体宽/体高在候选脚位构造 AABB, 过 {@code level.noCollision(entity, box)} (排除自身); true = 容得下。
+     * 手工构 AABB (而非 makeBoundingBox) 避免体型代理词条改 pose 时的 API 分歧, 只依赖 getBbWidth/getBbHeight 两个稳定读。
      */
-    private static boolean noCollisionAt(ServerLevel level, Mob mob, BlockPos pos) {
+    static boolean noCollisionAt(ServerLevel level, LivingEntity entity, BlockPos pos) {
         double cx = pos.getX() + 0.5D;
         double cy = pos.getY();
         double cz = pos.getZ() + 0.5D;
-        double halfW = mob.getBbWidth() / 2.0D;
-        double height = mob.getBbHeight();
+        double halfW = entity.getBbWidth() / 2.0D;
+        double height = entity.getBbHeight();
         AABB box = new AABB(cx - halfW, cy, cz - halfW, cx + halfW, cy + height, cz + halfW);
-        return level.noCollision(mob, box);
+        return level.noCollision(entity, box);
     }
 
     /** 灵体拖尾鬼影粒子 (spec 9A.6 原版可见原语): SOUL + PORTAL 双层, 在冠军身体中段喷, 让纯原版客户端看得见穿墙的鬼影。 */

@@ -11,9 +11,9 @@ public final class PowerGeneratorConfig {
 
     public static final ForgeConfigSpec SPEC;
 
-    private static final ForgeConfigSpec.IntValue INDUSTRIAL_PEAK_FE_PER_TICK;
+    public static final ForgeConfigSpec.IntValue INDUSTRIAL_PEAK_FE_PER_TICK;
     private static final ForgeConfigSpec.DoubleValue INDUSTRIAL_OUTPUT_MARGIN_MULTIPLIER;
-    private static final ForgeConfigSpec.IntValue INDUSTRIAL_FUEL_CORE_DURABILITY;
+    public static final ForgeConfigSpec.IntValue INDUSTRIAL_FUEL_CORE_DURABILITY;
     private static final ForgeConfigSpec.DoubleValue INDUSTRIAL_MELTDOWN_TEMPERATURE_C;
     private static final ForgeConfigSpec.DoubleValue INDUSTRIAL_MAX_REJECTED_TEMPERATURE_RISE_PER_TICK;
     private static final ForgeConfigSpec.DoubleValue INDUSTRIAL_LOW_LOAD_COOLING_PER_TICK;

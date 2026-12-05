@@ -32,8 +32,8 @@ public final class CellarSettle {
     /**
      * 结算结果: 各瓶新状态 (与入参同序同长) + 本次扣的整数干小麦 + 结余的小数燃料债 (调用方回存, 下次传入)。
      *
-     * @param fuelDebt 结余的小数燃料债, 恒落在 [0,1) (F027: 燃料债按当步可支付预算截断增龄比例, 不再无界累加;
-     *                 见类 javadoc 的不变式说明)
+     * @param fuelDebt 回存的小数燃料债，范围为 [0,1)。每段只累计预算可支付的耗粮，
+     *                 耗尽时债额恰好等于预算。结算扣除整数部分后只保留小数，未推进时沿用原余债。
      */
     public record Result(List<BottleState> bottles, int fuelConsumed, double fuelDebt) {
     }

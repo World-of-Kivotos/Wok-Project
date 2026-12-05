@@ -188,7 +188,9 @@ final class ResetJob {
         int cleared = 0;
         for (int cx = minChunkX; cx <= maxChunkX; cx++) {
             for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-                cleared += registry.clearChunk(new ChunkPos(cx, cz));
+                ChunkPos chunkPos = new ChunkPos(cx, cz);
+                cleared += registry.clearChunk(chunkPos);
+                registry.clearRevealedInChunk(chunkPos);
             }
         }
         if (cleared > 0) {
@@ -212,6 +214,7 @@ final class ResetJob {
         Throwable cause = (err instanceof java.util.concurrent.CompletionException && err.getCause() != null)
                 ? err.getCause() : err;
         instance.setGenState(GenState.FAILED);
+        MiningServices.instanceManager().markFailed(instance.instanceId());
         completion.completeExceptionally(cause);
         LOGGER.warn("[miningdim] instance {} reset FAILED: {}", instance.instanceId(), cause.toString());
     }

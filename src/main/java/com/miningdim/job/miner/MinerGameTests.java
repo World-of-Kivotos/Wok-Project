@@ -2,6 +2,7 @@ package com.miningdim.job.miner;
 
 import com.miningdim.core.Difficulty;
 import com.miningdim.core.MiningConstants;
+import com.miningdim.core.RegionBox;
 import com.miningdim.economy.AbuseGuard;
 import com.miningdim.economy.Currency;
 import com.miningdim.economy.EconomyConstants;
@@ -13,6 +14,7 @@ import com.miningdim.economy.IEconomyService;
 import com.miningdim.economy.PlayerAbuseState;
 import com.miningdim.economy.ShopPriceTable;
 import com.miningdim.economy.EconomyConstants.HighValueOre;
+import com.miningdim.job.ClientJobState;
 import com.miningdim.job.IJobService;
 import com.miningdim.job.JobId;
 import com.miningdim.job.JobProgress;
@@ -973,6 +975,129 @@ public final class MinerGameTests {
     }
 
     // ============================================================
+    // 连锁预览目标局部性 (C-23): 客户端上报的裸坐标必须先过 距离 / 同 region / 已加载 三道判据才允许读世界。
+    // 三条用例分别钉死一道判据 + 一条"越界坐标一格区块都不许加载"的整体断言。
+    //
+    // 为何用例直接调 resolveChainPreview 而不走 handleChainPreview: 后者第一道门是"玩家本人在矿洞维度的 region 内",
+    // 而 GameTest 跑在主世界, 走整条路径会在读世界之前就被维度门拦掉 —— 那样写出来的用例无论守卫在不在都恒绿 (假绿)。
+    // resolveChainPreview 是"校验 + 读世界"这一段的完整生产实现, 用例喂真 ServerLevel / 真玩家 / 真 RegionBox。
+    // ============================================================
+
+    /**
+     * 判据一 距离上限: 8 格内 (dist^2 <= 64) 照常出预览, 9 格 (81) 拒。region 给一个覆盖全图的大盒, 使距离是唯一
+     * 可能拒绝的判据 —— 删掉距离判据则 9 格目标也会出预览, 本用例必挂。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewRejectsTargetBeyondDistanceCap(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NETHERITE_PICKAXE));
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        player.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+
+        // 正上方相邻两块 coal: up8 距玩家 8 格 (64, 恰在上限上), up9 距 9 格 (81, 越界)。用竖直方向摆是为了不去踩
+        // 同批次相邻 GameTest 竞技场的水平地盘。
+        BlockPos up8 = origin.above(8);
+        BlockPos up9 = origin.above(9);
+        level.setBlock(up8, Blocks.COAL_ORE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(up9, Blocks.COAL_ORE.defaultBlockState(), Block.UPDATE_ALL);
+        RegionBox wholeMap = new RegionBox(origin.getX() - 512, -64, origin.getZ() - 512, 1024, 384, 1024);
+
+        java.util.Optional<List<BlockPos>> atCap =
+                MinerActions.resolveChainPreview(level, player, wholeMap, up8, 16);
+        helper.assertTrue(atCap.isPresent(), "target at exactly the 8-block cap (dist^2 = 64) is accepted");
+        helper.assertTrue(atCap.get().equals(List.of(up9)),
+                "accepted preview still returns the normal plan (the adjacent coal at up9), got " + atCap.get());
+
+        java.util.Optional<List<BlockPos>> beyondCap =
+                MinerActions.resolveChainPreview(level, player, wholeMap, up9, 16);
+        helper.assertFalse(beyondCap.isPresent(),
+                "target one block past the cap (dist^2 = 81) is rejected before any world read");
+
+        level.setBlock(up8, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(up9, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        helper.succeed();
+    }
+
+    /**
+     * 判据二 目标必须落在玩家所在 region: 同一个近距目标, 换一个不含它的 regionBox 即拒。
+     * 玩家自己站在矿区里不代表他上报的坐标也在矿区里 —— 删掉 region 判据则两个盒子都会出预览, 本用例必挂。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewRejectsTargetOutsidePlayerRegion(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NETHERITE_PICKAXE));
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        player.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+
+        BlockPos target = origin.above(4); // 4 格, 距离判据必过。
+        level.setBlock(target, Blocks.COAL_ORE.defaultBlockState(), Block.UPDATE_ALL);
+
+        // 含目标的盒: 受理。
+        RegionBox covering = new RegionBox(origin.getX() - 8, origin.getY() - 8, origin.getZ() - 8, 16, 32, 16);
+        helper.assertTrue(MinerActions.resolveChainPreview(level, player, covering, target, 16).isPresent(),
+                "target inside the player's own region box is accepted");
+
+        // 同一目标, 但 region 的 Y 段只到玩家脚下 +2 (目标在 +4): containsWorld 连 Y 都比, 故拒。
+        RegionBox tooShort = new RegionBox(origin.getX() - 8, origin.getY() - 8, origin.getZ() - 8, 16, 10, 16);
+        helper.assertFalse(MinerActions.resolveChainPreview(level, player, tooShort, target, 16).isPresent(),
+                "same target outside the player's region box is rejected (region membership is judged on the target, "
+                        + "not on the player)");
+
+        level.setBlock(target, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        helper.succeed();
+    }
+
+    /**
+     * 整体不变量: 越界坐标不得引发任何区块加载/生成 (C-23 的实害就在这里 —— getBlockState 会同步生成区块并永久落盘)。
+     * 目标取 200 万格外的未加载坐标, region 盒特意造得把它也包进去, 使 region 判据不参与, 断言调用前后该处区块始终未加载。
+     * 把守卫挪到 getBlockState 之后 (或删掉距离判据) 则该区块会被现场生成, 调用后 hasChunkAt 转 true, 本用例必挂。
+     *
+     * 说明: 第三道判据 hasChunkAt 本身没有独立用例 —— 它要求"目标既在 8 格内又落在未加载区块", 而 mock 玩家是真登记进
+     * PlayerList 的活玩家, 其周围 8 格恒被自己的区块票按住, GameTest 里造不出这个组合。它在此作为距离判据的兜底被整体覆盖。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewNeverLoadsChunkForOutOfBoundsTarget(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NETHERITE_PICKAXE));
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 1, 0));
+        player.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+
+        BlockPos farAway = origin.offset(2_000_000, 0, 0);
+        helper.assertFalse(level.hasChunkAt(farAway), "the far-away chunk is not loaded before the request");
+
+        RegionBox absurdlyWide = new RegionBox(origin.getX() - 512, -64, origin.getZ() - 512, 3_000_000, 384, 1024);
+        helper.assertTrue(absurdlyWide.containsWorld(farAway.getX(), farAway.getY(), farAway.getZ()),
+                "the fixture region box does contain the far target (so the region judgement cannot be what rejects it)");
+
+        helper.assertFalse(MinerActions.resolveChainPreview(level, player, absurdlyWide, farAway, 16).isPresent(),
+                "a far-away forged target yields no preview");
+        helper.assertFalse(level.hasChunkAt(farAway),
+                "rejecting the target must not have loaded or generated its chunk (the whole point of C-23)");
+        helper.succeed();
+    }
+
+    /**
+     * 服务端每玩家预览受理闸: 每 tick 至多一次, 且"从未受理过"的首个请求必须放行
+     * (lastChainPreviewTick 初值是 Long.MIN_VALUE, 写成 now - last >= interval 会溢出成负数把首请求吞掉)。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void chainPreviewThrottleOnePerTick(GameTestHelper helper) {
+        MinerChargeState state = new MinerChargeState();
+        helper.assertTrue(state.chainPreviewReady(100L), "the first request after state creation is always accepted");
+
+        state.markChainPreviewHandled(100L);
+        helper.assertFalse(state.chainPreviewReady(100L), "a second request in the same tick is throttled");
+        helper.assertTrue(state.chainPreviewReady(101L), "the next tick opens a fresh slot");
+
+        state.markChainPreviewHandled(101L);
+        helper.assertFalse(state.chainPreviewReady(101L), "the fresh slot is consumed by the request that took it");
+        helper.succeed();
+    }
+
+    // ============================================================
     // plan/execute 单一真源一致性: execute 消费 plan 的候选做破坏与陷阱交互; 实际产出集合 == plan 候选 减去(触发的)陷阱位。
     // 删 execute 的陷阱交互 -> 陷阱被当普通矿产出必挂; 删 plan 把未揭示陷阱计入候选 -> plan.size 不含 trap 必挂。
     // ============================================================
@@ -1076,6 +1201,312 @@ public final class MinerGameTests {
             reg.remove(mid);
         }
         helper.succeed();
+    }
+
+    /** job-core-miner-01: BreakSpeed 在客户端读 ClientJobState 镜像，在服务端仍读权威 capability。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void breakSpeedLevelUsesClientMirrorOnClientSideAndCapabilityOnServerSide(GameTestHelper helper) {
+        Map<JobId, long[]> savedMirror = new java.util.EnumMap<>(JobId.class);
+        for (JobId job : JobId.values()) {
+            savedMirror.put(job, new long[]{ClientJobState.level(job), ClientJobState.xp(job)});
+        }
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Map<JobId, long[]> mirrored = new java.util.EnumMap<>(JobId.class);
+            mirrored.put(JobId.MINER, new long[]{10L, 61_900L});
+            ClientJobState.accept(mirrored);
+
+            MinerSystem sys = MinerSystem.get();
+            helper.assertTrue(sys.resolveBreakSpeedLevel(true, player) == 10,
+                    "客户端侧 BreakSpeed 必须读取 ClientJobState 镜像等级 10, 实得 "
+                            + sys.resolveBreakSpeedLevel(true, player));
+            helper.assertTrue(sys.resolveBreakSpeedLevel(false, player) == 1,
+                    "服务端侧 BreakSpeed 必须继续读取权威 capability 等级 1, 实得 "
+                            + sys.resolveBreakSpeedLevel(false, player));
+            helper.assertTrue(MinerSkills.digSpeedMultiplier(10) > MinerSkills.digSpeedMultiplier(1)
+                            && MinerSkills.immuneToMiningFatigue(10)
+                            && !MinerSkills.immuneToMiningFatigue(1),
+                    "L10 挖速倍率与抗疲劳判定必须严格高于 L1");
+
+            mirrored.put(JobId.MINER, new long[]{4L, 11_000L});
+            ClientJobState.accept(mirrored);
+            helper.assertTrue(sys.resolveBreakSpeedLevel(true, player) == 4,
+                    "在线升级刷新 ClientJobState 后客户端侧等级必须立即更新为 4");
+        } finally {
+            ClientJobState.accept(savedMirror);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** job-core-miner-04: L9 矿工在矿区触发 tryDecoy 必须同时经 PressureSpawnFreeze 通知压力系统并保留 capability 展示值 (取 max)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void decoyWritesPressureSpawnFreezeAndCapabilityWithMaxSemantics(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        helper.assertTrue(miningLevel != null, "前提校验: 矿山维度必须已加载");
+        helper.assertTrue(com.miningdim.pressure.PressureSpawnFreeze.isBound(),
+                "运行服启动期 MobPressureSystem#onServerStarting 必须已绑定 PressureSpawnFreeze");
+
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        com.miningdim.pressure.PressureSpawnFreeze.Handler prevFreeze =
+                com.miningdim.pressure.PressureSpawnFreeze.current();
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                900_405L, 1L, Difficulty.HARD, new RegionBox(-64, 0, -64, 128, 128, 128),
+                null, true, 0L, com.miningdim.core.GenState.READY);
+        fakeInst.setActive(true);
+        com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+
+        UUID[] recordedUuid = new UUID[1];
+        long[] recordedUntil = new long[1];
+        com.miningdim.pressure.PressureSpawnFreeze.bind((id, until) -> {
+            recordedUuid[0] = id;
+            recordedUntil[0] = until;
+        });
+
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            player.teleportTo(miningLevel, 0.5, 64.0, 0.5, 0.0f, 0.0f);
+            long now = miningLevel.getGameTime();
+            long expectedUntil = now + MinerConstants.DECOY_SPAWN_FREEZE_TICKS;
+            MinerChargeState charge = new MinerChargeState();
+
+            MinerActions.tryDecoy(player, charge, 9, now);
+            helper.assertTrue(player.getUUID().equals(recordedUuid[0]) && recordedUntil[0] == expectedUntil,
+                    "tryDecoy 必须调用 PressureSpawnFreeze.request(player, now + DECOY_SPAWN_FREEZE_TICKS), 实得 "
+                            + recordedUuid[0] + " / " + recordedUntil[0] + " (期望 " + expectedUntil + ")");
+            long capUntil = com.miningdim.entry.MiningCapabilities.get(player)
+                    .map(com.miningdim.entry.IMiningPlayerData::spawnFreezeUntil).orElse(-1L);
+            helper.assertTrue(capUntil == expectedUntil,
+                    "entry capability spawnFreezeUntil 必须保留写入供面板展示, 实得 " + capUntil);
+
+            // 若 capability 已有更长冻结窗口，再次触发不得将其缩短。
+            long longer = expectedUntil + 1_000L;
+            com.miningdim.entry.MiningCapabilities.get(player).orElseThrow().setSpawnFreezeUntil(longer);
+            MinerChargeState freshCharge = new MinerChargeState();
+            MinerActions.tryDecoy(player, freshCharge, 9, now);
+            long capAfter = com.miningdim.entry.MiningCapabilities.get(player).orElseThrow().spawnFreezeUntil();
+            helper.assertTrue(capAfter == longer,
+                    "entry capability 已有更长冻结窗口时 tryDecoy 不得缩短, 实得 " + capAfter);
+        } finally {
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            if (prevFreeze != null) {
+                com.miningdim.pressure.PressureSpawnFreeze.bind(prevFreeze);
+            } else {
+                com.miningdim.pressure.PressureSpawnFreeze.unbind();
+            }
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * job-core-miner-06: L6 矿工在矿洞 region 内手挖铁矿：
+     * (a) 双开自动入包与自动熔炼 -> 背包 +1 铁锭且破坏点零 ItemEntity 入世；
+     * (b) 仅开自动熔炼 -> 背包不变且破坏点落地 1 个铁锭；
+     * (c) 关闭开关 -> 粗铁照常落地且背包不增。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void minerConvenienceGlmCollectsAndSmeltsHandMinedIronInRegion(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        helper.assertTrue(miningLevel != null, "前提校验: 矿山维度必须已加载");
+        BlockPos pos = new BlockPos(12, 64, 12);
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(pos).inflate(4.0);
+
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                900_406L, 1L, Difficulty.MEDIUM, new RegionBox(-64, 0, -64, 128, 128, 128),
+                null, true, 0L, com.miningdim.core.GenState.READY);
+        fakeInst.setActive(true);
+        com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+
+        net.minecraft.world.level.GameRules.BooleanValue doBlockDrops =
+                miningLevel.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_DOBLOCKDROPS);
+        boolean prevDoBlockDrops = doBlockDrops.get();
+        doBlockDrops.set(true, miningLevel.getServer());
+
+        // miningdim:mining 为 3D 噪声维度，GameTest 同刻区块邻域尚未完成异步 FULL 晋升，EntitySection 仍处 HIDDEN；
+        // 直接在 LOWEST (receiveCanceled=false) 观测 Block.dropResources -> popResource -> addFreshEntity 的真实入世事件，
+        // 既覆盖完整掉落管线又不依赖异步世界生成耗时，finally 统一 discard 防残留。
+        List<net.minecraft.world.entity.item.ItemEntity> allSpawned = new ArrayList<>();
+        List<net.minecraft.world.entity.item.ItemEntity> stepSpawned = new ArrayList<>();
+        java.util.function.Consumer<net.minecraftforge.event.entity.EntityJoinLevelEvent> observer = e -> {
+            if (e.getLevel() == miningLevel
+                    && e.getEntity() instanceof net.minecraft.world.entity.item.ItemEntity item
+                    && box.contains(item.position())) {
+                allSpawned.add(item);
+                stepSpawned.add(item);
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                false,
+                net.minecraftforge.event.entity.EntityJoinLevelEvent.class,
+                observer);
+
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            player.teleportTo(miningLevel, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0.0f, 0.0f);
+            player.getInventory().clearContent();
+            JobProgress progress = com.miningdim.entry.MiningCapabilities.get(player).orElseThrow()
+                    .jobProgress(JobId.MINER);
+            for (long day = 1L; progress.level() < 6; day++) {
+                progress.grantXp(2_000L, day);
+            }
+            helper.assertTrue(MinerSystem.get().minerLevel(player) >= 6, "矿工等级应达到 >= L6");
+
+            MinerChargeState state = MinerSystem.get().stateOf(player);
+            if (!state.toggled(MinerSkill.AUTO_COLLECT)) {
+                state.flipToggle(MinerSkill.AUTO_COLLECT);
+            }
+            if (!state.toggled(MinerSkill.AUTO_SMELT)) {
+                state.flipToggle(MinerSkill.AUTO_SMELT);
+            }
+            ItemStack pick = new ItemStack(Items.IRON_PICKAXE);
+            stepSpawned.clear();
+            Block.dropResources(Blocks.IRON_ORE.defaultBlockState(), miningLevel, pos, null, player, pick);
+
+            int ingots = countItemInInv(player, Items.IRON_INGOT);
+            int rawIron = countItemInInv(player, Items.RAW_IRON);
+            helper.assertTrue(ingots == 1 && rawIron == 0,
+                    "L6 双开手挖 1 块铁矿应自动熔炼并入包 1 个铁锭, 实得 ingots=" + ingots + ", raw=" + rawIron);
+            helper.assertTrue(stepSpawned.isEmpty(),
+                    "开启自动入包后破坏点不得掉落 ItemEntity, 实得 "
+                            + stepSpawned.stream().map(net.minecraft.world.entity.item.ItemEntity::getItem).toList());
+
+            // 仅开自动熔炼、关闭自动入包: 1:1 掉 1 个铁锭在地上，不入包。
+            state.flipToggle(MinerSkill.AUTO_COLLECT);
+            stepSpawned.clear();
+            Block.dropResources(Blocks.IRON_ORE.defaultBlockState(), miningLevel, pos, null, player, pick);
+            helper.assertTrue(countItemInInv(player, Items.IRON_INGOT) == 1,
+                    "关闭自动入包后背包铁锭数不得增加");
+            int groundIngots = stepSpawned.stream()
+                    .filter(e -> e.getItem().is(Items.IRON_INGOT))
+                    .mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(stepSpawned.size() == 1 && groundIngots == 1,
+                    "仅开自动熔炼时破坏点应掉落 1 个铁锭, 实得 "
+                            + stepSpawned.stream().map(net.minecraft.world.entity.item.ItemEntity::getItem).toList());
+
+            // 双关: 粗铁照常落地，背包不变。
+            state.flipToggle(MinerSkill.AUTO_SMELT);
+            stepSpawned.clear();
+            Block.dropResources(Blocks.IRON_ORE.defaultBlockState(), miningLevel, pos, null, player, pick);
+            helper.assertTrue(countItemInInv(player, Items.IRON_INGOT) == 1
+                            && countItemInInv(player, Items.RAW_IRON) == 0,
+                    "双关后背包不得新增铁锭或粗铁");
+            int groundRaw = stepSpawned.stream()
+                    .filter(e -> e.getItem().is(Items.RAW_IRON))
+                    .mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(stepSpawned.size() == 1 && groundRaw == 1,
+                    "双关后破坏点应掉落 1 个粗铁, 实得 "
+                            + stepSpawned.stream().map(net.minecraft.world.entity.item.ItemEntity::getItem).toList());
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(observer);
+            for (net.minecraft.world.entity.item.ItemEntity item : allSpawned) {
+                item.discard();
+            }
+            doBlockDrops.set(prevDoBlockDrops, miningLevel.getServer());
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * job-core-miner-06: 连锁回放 (inChainBreak() == true) 期间 GLM 必须透传，
+     * 否则连带块掉落会被提前清空，导致 MinerFortune 失效且 replayEconomyOreCount 归零。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void minerConvenienceGlmPassesThroughDuringChainBreak(GameTestHelper helper) {
+        ServerLevel miningLevel = helper.getLevel().getServer().getLevel(MiningConstants.MINING_LEVEL);
+        helper.assertTrue(miningLevel != null, "前提校验: 矿山维度必须已加载");
+        BlockPos origin = new BlockPos(20, 64, 20);
+        BlockPos neighbor = origin.east();
+        net.minecraft.world.level.block.state.BlockState prevOrigin = miningLevel.getBlockState(origin);
+        net.minecraft.world.level.block.state.BlockState prevNeighbor = miningLevel.getBlockState(neighbor);
+
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                900_407L, 1L, Difficulty.MEDIUM, new RegionBox(-64, 0, -64, 128, 128, 128),
+                null, true, 0L, com.miningdim.core.GenState.READY);
+        fakeInst.setActive(true);
+        com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            player.teleportTo(miningLevel, origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5, 0.0f, 0.0f);
+            player.getInventory().clearContent();
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_PICKAXE));
+            JobProgress progress = com.miningdim.entry.MiningCapabilities.get(player).orElseThrow()
+                    .jobProgress(JobId.MINER);
+            for (long day = 1L; progress.level() < 6; day++) {
+                progress.grantXp(2_000L, day);
+            }
+            MinerChargeState state = MinerSystem.get().stateOf(player);
+            if (!state.toggled(MinerSkill.AUTO_COLLECT)) {
+                state.flipToggle(MinerSkill.AUTO_COLLECT);
+            }
+            if (!state.toggled(MinerSkill.AUTO_SMELT)) {
+                state.flipToggle(MinerSkill.AUTO_SMELT);
+            }
+            miningLevel.setBlock(origin, Blocks.IRON_ORE.defaultBlockState(), Block.UPDATE_ALL);
+            miningLevel.setBlock(neighbor, Blocks.IRON_ORE.defaultBlockState(), Block.UPDATE_ALL);
+
+            List<ItemStack> callbackDrops = new ArrayList<>();
+            int broken = MinerSystem.get().chainEngine().chainBreak(
+                    player, origin, miningLevel, 4, (p, b, d) -> {
+                        for (ItemStack s : d) {
+                            callbackDrops.add(s.copy());
+                        }
+                    });
+            helper.assertTrue(broken == 1, "应连锁破坏 1 块相邻铁矿, 实得 " + broken);
+            int rawInCallback = callbackDrops.stream()
+                    .filter(s -> s.is(Items.RAW_IRON)).mapToInt(ItemStack::getCount).sum();
+            helper.assertTrue(rawInCallback == 1,
+                    "inChainBreak() 期间 GLM 必须透传原始粗铁给连锁回调 (否则时运与经济计数归零), 实得 " + callbackDrops);
+            helper.assertTrue(countItemInInv(player, Items.IRON_INGOT) == 0
+                            && countItemInInv(player, Items.RAW_IRON) == 0,
+                    "inChainBreak() 期间 GLM 不得提前入包");
+        } finally {
+            miningLevel.setBlock(origin, prevOrigin, Block.UPDATE_ALL);
+            miningLevel.setBlock(neighbor, prevNeighbor, Block.UPDATE_ALL);
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static int countItemInInv(ServerPlayer player, net.minecraft.world.item.Item item) {
+        int total = 0;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            ItemStack s = player.getInventory().getItem(i);
+            if (s.is(item)) {
+                total += s.getCount();
+            }
+        }
+        return total;
+    }
+
+    private static com.miningdim.core.IInstanceManager singleRegionManager(com.miningdim.core.InstanceState inst) {
+        return new com.miningdim.core.IInstanceManager() {
+            @Override public com.miningdim.core.InstanceState regionAt(int x, int z) {
+                return inst.regionBox().contains(x, z) ? inst : null;
+            }
+            @Override public java.util.Optional<com.miningdim.core.InstanceState> byId(long id) {
+                return id == inst.instanceId() ? java.util.Optional.of(inst) : java.util.Optional.empty();
+            }
+            @Override public java.util.concurrent.CompletableFuture<com.miningdim.core.InstanceState> allocate(
+                    ServerPlayer r, Difficulty d) { throw new UnsupportedOperationException(); }
+            @Override public void onPlayerEnter(long id, ServerPlayer p) { throw new UnsupportedOperationException(); }
+            @Override public void onPlayerLeave(long id, ServerPlayer p) { throw new UnsupportedOperationException(); }
+            @Override public void release(long id) { throw new UnsupportedOperationException(); }
+            @Override public int activeInstanceCount() { return 1; }
+            @Override public java.util.Collection<com.miningdim.core.InstanceState> snapshot() { return List.of(inst); }
+            @Override public void forEach(java.util.function.Consumer<com.miningdim.core.InstanceState> a) { a.accept(inst); }
+            @Override public long nextSeedFor(long id) { throw new UnsupportedOperationException(); }
+            @Override public RegionBox slideRegion(long id, long s) { throw new UnsupportedOperationException(); }
+            @Override public long deriveNextResetSeed(long id) { throw new UnsupportedOperationException(); }
+            @Override public void markFailed(long id) { throw new UnsupportedOperationException(); }
+        };
     }
 
     private static boolean approx(double a, double b) {
@@ -1224,6 +1655,132 @@ public final class MinerGameTests {
         public JobProgress progress(Player player, JobId job) {
             throw new UnsupportedOperationException("not exercised by miner wiring tests");
         }
+    }
+
+    // ============================================================
+    // job-core-miner-14: 陷阱探测维度门 + 探矿/探陷阱矿外拒绝不起冷却
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = "empty", batch = "miner_scan_guard")
+    public static void trapScanOutsideMiningDimensionReturnsEmptyAndDoesNotCreateTrapRegistry(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        var server = overworld.getServer();
+        ServerLevel nether = server.getLevel(net.minecraft.world.level.Level.NETHER);
+        BlockPos probe = helper.absolutePos(new BlockPos(2, 2, 2));
+        RegionBox sameXzBox = new RegionBox(
+                (probe.getX() >> 4) << 4, MiningConstants.REGION_MIN_Y, (probe.getZ() >> 4) << 4,
+                64, MiningConstants.REGION_HEIGHT, 64);
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                980_014L, 1L, Difficulty.EASY, sameXzBox, null, true, 0L, com.miningdim.core.GenState.READY);
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        TrapRegistry overworldReg = null;
+        BlockPos overworldTrap = probe.above();
+        try {
+            com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+            // 1) 在尚无 TrapRegistry 的非矿洞维度 (下界) 同 XZ 处扫描: 返回空且绝不创建空 SavedData。
+            if (nether != null) {
+                TrapRegistry before = nether.getDataStorage().get(TrapRegistry::load, TrapRegistry.DATA_NAME);
+                helper.assertTrue(before == null,
+                        "前置条件: 下界不应预先存在 TrapRegistry 存档");
+                player.teleportTo(nether, probe.getX() + 0.5, 64.0, probe.getZ() + 0.5, 0.0f, 0.0f);
+                List<BlockPos> netherHits = TrapScanService.scan(player, MinerConstants.TRAP_SCAN_UNLOCK_LEVEL);
+                helper.assertTrue(netherHits.isEmpty(),
+                        "非矿洞维度同 XZ 调用 TrapScanService.scan 必须返回空, 实得 " + netherHits);
+                TrapRegistry after = nether.getDataStorage().get(TrapRegistry::load, TrapRegistry.DATA_NAME);
+                helper.assertTrue(after == null,
+                        "job-core-miner-14: 非矿洞维度调用 TrapScanService.scan 不得创建空 TrapRegistry");
+            }
+            // 2) 在主世界同 XZ 且确有非致死陷阱条目时扫描: 仍必须返回空 (防止维度门缺失)。
+            player.teleportTo(overworld, probe.getX() + 0.5, probe.getY(), probe.getZ() + 0.5, 0.0f, 0.0f);
+            overworldReg = TrapRegistry.get(overworld);
+            overworldReg.put(overworldTrap, StaticTrapKind.FAKE_ORE);
+            List<BlockPos> overworldHits = TrapScanService.scan(player, MinerConstants.TRAP_SCAN_UNLOCK_LEVEL);
+            helper.assertTrue(overworldHits.isEmpty(),
+                    "job-core-miner-14: 主世界同 XZ 即使存在陷阱条目也必须返回空, 实得 " + overworldHits);
+        } finally {
+            if (overworldReg != null) {
+                overworldReg.remove(overworldTrap);
+            }
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = "empty", batch = "miner_scan_guard")
+    public static void oreAndTrapScanOutsideMineSendNotInMineBeforeCooldownAndDoNotStartCooldown(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel();
+        var server = overworld.getServer();
+        BlockPos probe = helper.absolutePos(new BlockPos(2, 2, 2));
+        RegionBox sameXzBox = new RegionBox(
+                (probe.getX() >> 4) << 4, MiningConstants.REGION_MIN_Y, (probe.getZ() >> 4) << 4,
+                64, MiningConstants.REGION_HEIGHT, 64);
+        com.miningdim.core.InstanceState fakeInst = new com.miningdim.core.InstanceState(
+                980_015L, 1L, Difficulty.EASY, sameXzBox, null, true, 0L, com.miningdim.core.GenState.READY);
+        com.miningdim.core.IInstanceManager prevMgr = com.miningdim.core.MiningServices.instanceManager();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        io.netty.channel.embedded.EmbeddedChannel channel =
+                (io.netty.channel.embedded.EmbeddedChannel) player.connection.connection.channel();
+        try {
+            com.miningdim.core.MiningServices.registerInstanceManager(singleRegionManager(fakeInst));
+            player.teleportTo(overworld, probe.getX() + 0.5, probe.getY(), probe.getZ() + 0.5, 0.0f, 0.0f);
+            drainChatKeys(channel);
+
+            MinerChargeState state = new MinerChargeState();
+            int level = MinerConstants.TRAP_SCAN_UNLOCK_LEVEL;
+            long now = 1000L;
+
+            MinerActions.tryOreScan(player, state, level, now);
+            List<String> oreKeys = drainChatKeys(channel);
+            helper.assertTrue(state.cooldownReady(MinerSkill.ORE_SCAN, now),
+                    "job-core-miner-14: 矿外触发探矿不得启动冷却");
+            helper.assertTrue(oreKeys.contains("message.miningdim.miner.not_in_mine"),
+                    "矿外触发探矿应提示 message.miningdim.miner.not_in_mine, 实得 " + oreKeys);
+
+            MinerActions.tryTrapScan(player, state, level, now);
+            List<String> trapKeys = drainChatKeys(channel);
+            helper.assertTrue(state.cooldownReady(MinerSkill.TRAP_SCAN, now),
+                    "job-core-miner-14: 矿外触发陷阱探测不得启动冷却");
+            helper.assertTrue(trapKeys.contains("message.miningdim.miner.not_in_mine"),
+                    "矿外触发陷阱探测应提示 message.miningdim.miner.not_in_mine, 实得 " + trapKeys);
+
+            // 已在冷却中但身处矿外: 必须先命中 inMiningRegion 返回 not_in_mine 而非 on_cooldown。
+            state.startCooldown(MinerSkill.ORE_SCAN, now, 200);
+            state.startCooldown(MinerSkill.TRAP_SCAN, now, 200);
+            MinerActions.tryOreScan(player, state, level, now);
+            List<String> oreCdKeys = drainChatKeys(channel);
+            helper.assertTrue(oreCdKeys.contains("message.miningdim.miner.not_in_mine")
+                            && !oreCdKeys.contains("message.miningdim.miner.on_cooldown"),
+                    "探矿矿外判定必须排在冷却判据之前, 实得 " + oreCdKeys);
+
+            MinerActions.tryTrapScan(player, state, level, now);
+            List<String> trapCdKeys = drainChatKeys(channel);
+            helper.assertTrue(trapCdKeys.contains("message.miningdim.miner.not_in_mine")
+                            && !trapCdKeys.contains("message.miningdim.miner.on_cooldown"),
+                    "陷阱探测矿外判定必须排在冷却判据之前, 实得 " + trapCdKeys);
+        } finally {
+            drainChatKeys(channel);
+            com.miningdim.core.MiningServices.registerInstanceManager(prevMgr);
+            server.getPlayerList().remove(player);
+        }
+        helper.succeed();
+    }
+
+    private static List<String> drainChatKeys(io.netty.channel.embedded.EmbeddedChannel channel) {
+        List<String> keys = new java.util.ArrayList<>();
+        Object outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            try {
+                if (outbound instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket pkt
+                        && pkt.content().getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc) {
+                    keys.add(tc.getKey());
+                }
+            } finally {
+                io.netty.util.ReferenceCountUtil.release(outbound);
+            }
+        }
+        return keys;
     }
 
     /**

@@ -2,6 +2,7 @@ package com.miningdim.job.agent;
 
 import com.miningdim.economy.EconomyConstants;
 import com.miningdim.economy.EconomyServices;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -142,12 +143,29 @@ public final class AgentBountyService {
         return board.wouldAdvance(facts);
     }
 
-    /** 补发日上限截掉的悬赏青辉石 (登录时调用; 完成悬赏时 {@link #pay} 也会顺带补)。 */
+    /** 补发日上限截掉的悬赏青辉石 (登录时调用; 完成悬赏时 {@link #pay} 走内部方法并合入完成提示)。 */
     public static void flushPendingAzure(ServerPlayer player) {
         AgentBountySavedData data = data(player);
         BountyBoard board = data.existingBoard(player.getUUID());
-        if (board == null || board.pendingAzure() <= 0L || !EconomyServices.isRegistered()) {
+        if (board == null) {
             return;
+        }
+        long paid = flushPendingAzureInternal(player, board, data);
+        if (paid > 0L) {
+            long remaining = board.pendingAzure();
+            if (remaining > 0L) {
+                player.sendSystemMessage(Component.translatable(
+                        "message.miningdim.agent.azure_flushed_partial", paid, remaining));
+            } else {
+                player.sendSystemMessage(Component.translatable(
+                        "message.miningdim.agent.azure_flushed", paid));
+            }
+        }
+    }
+
+    private static long flushPendingAzureInternal(ServerPlayer player, BountyBoard board, AgentBountySavedData data) {
+        if (board.pendingAzure() <= 0L || !EconomyServices.isRegistered()) {
+            return 0L;
         }
         long paid = EconomyServices.economyService().grantAzureDaily(player, board.pendingAzure(),
                 EconomyConstants.AZURE_DAILY_FAUCET_CAP);
@@ -155,6 +173,7 @@ public final class AgentBountyService {
             board.settlePendingAzure(paid);
             data.setDirty();
         }
+        return paid;
     }
 
     private static void pay(ServerPlayer player, BountyDefinition def, BountyBoard board, AgentBountySavedData data) {
@@ -180,10 +199,25 @@ public final class AgentBountyService {
                     AgentClock.currentUtcWeekStamp());
             board.addPendingAzure(azureQueued);
         }
-        flushPendingAzure(player);
+        long azurePaid = flushPendingAzureInternal(player, board, data);
+        long pendingAfter = board.pendingAzure();
+        Component azureSummary = pendingAfter > 0L
+                ? Component.translatable("message.miningdim.agent.azure_summary_pending", azurePaid, pendingAfter)
+                : Component.literal(Long.toString(azurePaid));
+        if (def.period() == BountyDefinition.Period.EVENT) {
+            player.sendSystemMessage(Component.translatable(
+                    "message.miningdim.agent.world_boss_complete", credit, xp, azureSummary));
+        } else {
+            String descKey = def.period() == BountyDefinition.Period.WEEKLY
+                    ? "message.miningdim.agent.bounty_desc.weekly"
+                    : "message.miningdim.agent.bounty_desc.daily";
+            Component desc = Component.translatable(descKey, def.minStar());
+            player.sendSystemMessage(Component.translatable(
+                    "message.miningdim.agent.bounty_complete", desc, credit, xp, azureSummary));
+        }
         LOGGER.info("bounty-complete player={} bounty={} {} star>={} credit={} xp={} azureQueued={} pendingAzure={}",
                 player.getGameProfile().getName(), def.id(), def.targetType(), def.minStar(), credit, xp,
-                azureQueued, board.pendingAzure());
+                azureQueued, pendingAfter);
     }
 
     private static int progressSum(BountyBoard board) {

@@ -105,6 +105,17 @@ public final class RingItem extends Item {
     }
 
     @Override
+    public boolean isFoil(ItemStack stack) {
+        if (!engagement) {
+            UUID spouse = spouseUUID(stack);
+            if (spouse != null && RingResonanceState.isResonatingFor(spouse)) {
+                return true;
+            }
+        }
+        return super.isFoil(stack);
+    }
+
+    @Override
     public void appendHoverText(ItemStack stack, Level level, List<Component> tooltip, TooltipFlag flag) {
         if (engagement) {
             tooltip.add(Component.translatable("tooltip.miningdim.marriage.engagement_ring")

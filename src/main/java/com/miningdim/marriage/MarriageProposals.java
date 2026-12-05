@@ -39,9 +39,17 @@ public final class MarriageProposals {
      */
     private final Map<UUID, Proposal> byProposer = new LinkedHashMap<>();
 
-    /** 登记一条新意向 (proposer 向 target 求婚); 覆盖 proposer 旧的 outgoing 意向。 */
-    public void propose(UUID proposer, UUID target) {
+    /**
+     * 登记一条新意向 (proposer 向 target 求婚); 覆盖 proposer 指向其它目标的旧 outgoing 意向。
+     * 若同一 proposer -> target 的意向已存在则保持幂等并返回 false，供上层避免重复刷屏提示 (net-trust-06)。
+     */
+    public boolean propose(UUID proposer, UUID target) {
+        Proposal existing = byProposer.get(proposer);
+        if (existing != null && existing.target.equals(target)) {
+            return false;
+        }
         byProposer.put(proposer, new Proposal(target));
+        return true;
     }
 
     /**

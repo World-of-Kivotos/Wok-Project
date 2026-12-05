@@ -81,7 +81,7 @@
 
 当前环境无 Context7，第三方接口依据锁定 Minecraft 1.20.1 / Forge 47.3.0、Tide 1.6.5 和 Farmer's Delight 1.3.2 的本地映射 JAR、源码及字节码核验。不得将其它 Tide 版本视为已验证兼容。
 
-`TideOreFishMixin` 按 Tide 1.6.5 的 `retrieve` 签名与私有字段写死，故不放主 mixin 配置，单独进 `miningdim.compat.mixins.json`（`required=false`）。Mixin 0.8.5 的 `MixinProcessor.handleMixinError` 按配置的 `isRequired()` 决定抛 `MixinApplyError` 还是只记 WARN —— 玩家装上别的 Tide 版本时，非必需配置只会停用这一个 mixin（Tide 自己的钓鱼流程照常工作，只是 Tide 钓竿的渔获既不替换出矿石鱼、也不做体型结算，因为 Tide 不发 `ItemFishedEvent`；原版钓竿路径不受影响），不会让整个服务端启动崩掉。
+`TideOreFishMixin` 按 Tide 1.6.5 的 `retrieve` 签名与私有字段 `hookedItems` 写死，且注入点显式声明 `require = 1`，单独放在 `miningdim.compat.mixins.json`（`required=false`）。**必须锁定 Tide 1.6.5**：在 Mixin 0.8.5 中，`require = 1` 触发的 `InjectionError` 不受配置 `required=false` 豁免，若未门控直接织入异版本 Tide 会导致服务端启动/加载 `TideFishingHook` 时崩溃（不可误认为随意更换 Tide 版本“不会崩”）。为此 `miningdim.compat.mixins.json` 挂接了 `com.miningdim.mixin.compat.CompatMixinPlugin`，仅在检测到已安装 Tide 且版本精确为 `1.6.5` 时才应用 `TideOreFishMixin`；未安装或版本不匹配时记录 WARN 并跳过该 mixin（原版钓竿路径不受影响，Tide 钓竿则退回 Tide 原生渔获，不替换矿石鱼也不做体型结算）。正式开服整合包仍须严格锁定 Tide `1.6.5`。
 
 测试使用根工程 Wrapper 与 JDK 17，分别验证未安装 Tide 和已安装 Tide/Cloth Config 两种服务端组合。只有日志明确出现 `All N required tests passed` 才可宣布通过。客户端物品显示、图鉴操作和完整钓鱼小游戏另需实机验收。
 

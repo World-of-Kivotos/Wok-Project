@@ -169,6 +169,11 @@ function refreshFeedback(result: QuestRefreshResult): ActionFeedback {
         tone: 'warning',
         message: `信用点不足，本次重摇需要 ${String(result.cost)} 信用点`,
       }
+    case 'ALREADY_CLAIMED':
+      return {
+        tone: 'warning',
+        message: '该槽位奖励已经领取，本周期不能再重摇',
+      }
     default: {
       const unhandled: never = result.outcome
       throw new Error(`未处理的任务重摇结果：${String(unhandled)}`)
@@ -235,14 +240,16 @@ function QuestCard({
         {refresh === undefined ? null : (
           <Button
             aria-label={`重摇任务「${row.title}」`}
-            disabled={anyPending || refresh.creditBalance < refresh.cost}
+            disabled={anyPending || row.claimed || refresh.creditBalance < refresh.cost}
             loading={refreshPending}
             onClick={refresh.onRefresh}
             size="icon-sm"
             title={
-              refresh.creditBalance < refresh.cost
-                ? `信用点不足，需要 ${String(refresh.cost)}`
-                : `花费 ${String(refresh.cost)} 信用点重摇`
+              row.claimed
+                ? '已领奖的槽位本周期不能再重摇'
+                : refresh.creditBalance < refresh.cost
+                  ? `信用点不足，需要 ${String(refresh.cost)}`
+                  : `花费 ${String(refresh.cost)} 信用点重摇`
             }
             variant="outline"
           >

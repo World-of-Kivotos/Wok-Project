@@ -1,5 +1,7 @@
 package com.miningdim.champion;
 
+import com.miningdim.champion.integration.ChampionParticleHandler;
+import com.miningdim.champion.integration.ChampionPromoter;
 import com.miningdim.champion.integration.ChampionProximityScanner;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.testutil.MockGameTestPlayers;
@@ -52,6 +54,7 @@ public final class ChampionProximityScannerGameTests {
                 return;
             }
             champ.promote(6, Map.of(), 5_000.0D); // star=6, 盖章为冠军 (isChampion()=true)。
+            ChampionProximityScanner.track(champion); // 绕过 ChampionPromoter 直接盖章时手动补登记。
 
             plain = helper.spawn(EntityType.ZOMBIE, new BlockPos(3, 1, 0)); // 未盖章: 默认 star=0, 非冠军。
 
@@ -73,7 +76,7 @@ public final class ChampionProximityScannerGameTests {
             ownPlayers.add(bystander);
             bystander.setPos(championX, championY + 100.0D, championZ);
 
-            ChampionProximityScanner.reset(); // 逼一次真扫描, 不吃跨 test 的 tick 级 memo。
+            ChampionProximityScanner.invalidateCache(); // 逼一次真扫描, 保留已追踪冠军集合。
             List<ChampionProximityScanner.Sighting> sightings = ChampionProximityScanner.sightings(server);
 
             ChampionProximityScanner.Sighting championSighting = null;
@@ -113,6 +116,58 @@ public final class ChampionProximityScannerGameTests {
             ownPlayers.forEach(MockGameTestPlayers::logout);
         }
 
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void sightingsSkipsScanWithoutChampionsAndTracksPromoteLeave(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        MinecraftServer server = level.getServer();
+        ChampionProximityScanner.reset();
+
+        Zombie mob = helper.spawn(EntityType.ZOMBIE, new BlockPos(0, 1, 0));
+        ServerPlayer viewer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            viewer.setPos(mob.getX() + 1.0D, mob.getY(), mob.getZ());
+            long scanBefore = ChampionProximityScanner.debugEntityScanCount();
+
+            List<ChampionProximityScanner.Sighting> empty = ChampionProximityScanner.sightings(server);
+            helper.assertTrue(empty.isEmpty(), "无冠军时 sightings 必须返回空表");
+            helper.assertTrue(ChampionProximityScanner.trackedCount() == 0, "普通怪入世不得进入已加载冠军追踪表");
+            helper.assertTrue(ChampionProximityScanner.debugEntityScanCount() == scanBefore,
+                    "无冠军时 sightings 不得扫描任何实体");
+
+            ChampionPromoter.applyChampion(mob, 3, Map.of(
+                    AffixDef.BURNING, AffixQuality.COMMON,
+                    AffixDef.SPRINT, AffixQuality.COMMON));
+            helper.assertTrue(ChampionProximityScanner.trackedCount() == 1,
+                    "经 ChampionPromoter.applyChampion 升格后必须自动登记追踪");
+
+            List<ChampionProximityScanner.Sighting> found = ChampionProximityScanner.sightings(server);
+            helper.assertTrue(found.size() == 1
+                            && found.get(0).entity().getUUID().equals(mob.getUUID())
+                            && found.get(0).viewers().contains(viewer),
+                    "已升格冠军必须命中 sightings 并包含近场玩家");
+            helper.assertTrue(ChampionProximityScanner.debugEntityScanCount() == scanBefore + 1,
+                    "有 1 只冠军时 sightings 应仅检查该 1 只已追踪实体");
+
+            MiningChampionData data = MiningChampions.get(mob).orElseThrow();
+            int batches = ChampionParticleHandler.emitAffixParticles(level, mob, data);
+            helper.assertTrue(batches == 2,
+                    "2 个词条的粒子应合并为 2 次批量 sendParticles 调用, got " + batches);
+
+            mob.discard();
+            helper.assertTrue(ChampionProximityScanner.trackedCount() == 0,
+                    "冠军 discard 触发 EntityLeaveLevelEvent 后必须从追踪表摘除");
+            helper.assertTrue(ChampionProximityScanner.sightings(server).isEmpty(),
+                    "冠军离场后 sightings 应立即恢复为空");
+        } finally {
+            ChampionProximityScanner.reset();
+            if (!mob.isRemoved()) {
+                mob.discard();
+            }
+            MockGameTestPlayers.logout(viewer);
+        }
         helper.succeed();
     }
 }

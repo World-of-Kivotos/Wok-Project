@@ -174,8 +174,8 @@ public final class ChampionSelfEffectHandler {
         }
 
         // 诊断 (真服首验, 仅 10 格内有玩家的怪): 每秒对每只自效果冠军打一行, 看扫描命中/词条/脱战门槛/回血/超速相位。
-        if (ChampionDiagnostics.shouldTrace(entity)) {
-            LOGGER.info("selfbuff {} tier{} affix={} hp={}/{} sinceHurt={} ooc={} flammableReady={} heal/s={} od={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, entity)) {
+            LOGGER.debug("selfbuff {} tier{} affix={} hp={}/{} sinceHurt={} ooc={} flammableReady={} heal/s={} od={}",
                     entity.getType().getDescriptionId(), star, equipped.keySet(),
                     String.format("%.1f", entity.getHealth()), String.format("%.1f", entity.getMaxHealth()),
                     (lastHurt == Long.MIN_VALUE ? "never" : String.valueOf(nowTick - lastHurt)),

@@ -24,6 +24,7 @@ import com.miningdim.job.farmer.block.FarmerFarmlandBlock;
 import com.miningdim.job.farmer.item.FarmerItems;
 import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
+import com.miningdim.testutil.OptionalModGate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -224,8 +225,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightTomatoRightClickUsesSupremeYield(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightTomatoRightClickUsesSupremeYield", "optional dependency absent")) {
             return;
         }
 
@@ -262,8 +263,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightHangingTomatoRightClickUsesSupremeYield(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightHangingTomatoRightClickUsesSupremeYield", "optional dependency absent")) {
             return;
         }
 
@@ -296,8 +297,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightAllCropsCanUseFarmerFarmland(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightAllCropsCanUseFarmerFarmland", "optional dependency absent")) {
             return;
         }
 
@@ -316,8 +317,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightAllMatureCropsUseSupremeYield(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightAllMatureCropsUseSupremeYield", "optional dependency absent")) {
             return;
         }
 

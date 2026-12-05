@@ -40,7 +40,7 @@ import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
 import net.minecraftforge.event.entity.living.LivingEvent;
 import net.minecraftforge.event.entity.living.LivingKnockBackEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.fml.ModList;
+import com.miningdim.testutil.OptionalModGate;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -1247,7 +1247,8 @@ public final class ChefGameTests {
         // 硬断言它们已加载, 会让干净克隆上的整批 chef 挂在 "beef stew is loaded" 这种与调味逻辑无关的行上,
         // 更糟的是让 "All N required tests passed" 这条合 main 的唯一判据在不同机器上给出不同结论。
         // 与农夫模块既有范式一致 (FarmerGameTests): 缺依赖时跳过该段, 不缺时照常跑真注册表。
-        if (ModList.get().isLoaded("farmersdelight")) {
+        if (OptionalModGate.isLoadedOrLogSkip("farmersdelight",
+                "farmersDelightAndFidCompatibilityUsesActualRegistries", "optional dependency absent")) {
             ResourceLocation stewId = new ResourceLocation("farmersdelight", "beef_stew");
             ResourceLocation feastId = new ResourceLocation("farmersdelight", "roast_chicken_block");
             helper.assertTrue(ForgeRegistries.ITEMS.containsKey(stewId),
@@ -1262,7 +1263,8 @@ public final class ChefGameTests {
                     "whole Farmers Delight feasts are rejected by the optional feast tag");
         }
 
-        if (ModList.get().isLoaded("flavor_immersed_daily")) {
+        if (OptionalModGate.isLoadedOrLogSkip("flavor_immersed_daily",
+                "farmersDelightAndFidCompatibilityUsesActualRegistries", "optional dependency absent")) {
             ResourceLocation groundPowderId = new ResourceLocation("flavor_immersed_daily", "groundpowder");
             helper.assertTrue(ForgeRegistries.ITEMS.containsKey(groundPowderId),
                     "FID is loaded but its groundpowder is missing from the item registry");

@@ -39,6 +39,7 @@
  *   achievement.*       AchievementWebUiActions
  *   title.*             TitleWebUiActions
  *   district.* / plot.* / admin.district.* / admin.plot.*   DistrictWebUiActions
+ *   social.*            SocialActions
  */
 export const SERVER_ACTIONS = [
   'achievement.claimRewards',
@@ -139,6 +140,20 @@ export const SERVER_ACTIONS = [
   'quest.claim',
   'quest.refresh',
   'quest.turnIn',
+  'social.bootstrap',
+  'social.chat.history',
+  'social.chat.send',
+  'social.contacts.page',
+  'social.friend.accept',
+  'social.friend.decline',
+  'social.friend.remove',
+  'social.friend.request',
+  'social.moment.comment',
+  'social.moment.like',
+  'social.moment.post',
+  'social.moments.page',
+  'social.profile.update',
+  'social.theme.select',
   'system.batch',
   'system.echo',
   'system.handshake',
@@ -166,8 +181,26 @@ export const CLIENT_LOCAL_ACTIONS = [
 /** 参与 system.handshake 自检的服务端 action 名字面量类型。 */
 export type WebUiServerActionName = (typeof SERVER_ACTIONS)[number]
 
+/** 独立 social.html 使用的服务端 action，不由 React 终端调用。 */
+export const SOCIAL_PAGE_ACTIONS = [
+  'social.bootstrap',
+  'social.chat.history',
+  'social.chat.send',
+  'social.contacts.page',
+  'social.friend.accept',
+  'social.friend.decline',
+  'social.friend.remove',
+  'social.friend.request',
+  'social.moment.comment',
+  'social.moment.like',
+  'social.moment.post',
+  'social.moments.page',
+  'social.profile.update',
+  'social.theme.select',
+] as const satisfies readonly WebUiServerActionName[]
+
 /** 客户端本地 action 名字面量类型 (不参与握手自检)。 */
 export type WebUiClientLocalActionName = (typeof CLIENT_LOCAL_ACTIONS)[number]
 
 /** 服务端 + 客户端本地 action 名的并集, 供需要接受"任意合法 action 名"的调用点做字面量约束。 */
-export type WebUiActionName = WebUiServerActionName | WebUiClientLocalActionName
+export type WebUiActionName = Exclude<WebUiServerActionName, (typeof SOCIAL_PAGE_ACTIONS)[number]> | WebUiClientLocalActionName

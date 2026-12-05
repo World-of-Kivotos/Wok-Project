@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -43,6 +44,16 @@ public final class WineCellarMultiblockGameTests {
     private static final String EMPTY = "empty";
     private static final String BATCH = "brewer";
     private static final BlockPos REL = new BlockPos(2, 2, 2);
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void allCellarPartsBlockPistons(GameTestHelper helper) {
+        BlockState base = WineCellarRegistry.WINE_CELLAR.get().defaultBlockState();
+        for (WineCellarBlock.Part part : WineCellarBlock.Part.values()) {
+            helper.assertTrue(base.setValue(WineCellarBlock.PART, part).getPistonPushReaction() == PushReaction.BLOCK,
+                    "pistons must not move cellar part " + part);
+        }
+        helper.succeed();
+    }
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void blockItemPlacesMainAndSideWithOneInventory(GameTestHelper helper) {

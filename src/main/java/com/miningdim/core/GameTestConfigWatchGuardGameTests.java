@@ -2,13 +2,21 @@ package com.miningdim.core;
 
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestRegistry;
+import net.minecraft.gametest.framework.TestFunction;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.forgespi.language.ModFileScanData;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import com.electronwill.nightconfig.core.file.FileWatcher;
+import org.objectweb.asm.Type;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.annotation.ElementType;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -90,6 +98,51 @@ public final class GameTestConfigWatchGuardGameTests {
                 }
             }
         });
+    }
+
+    /** gametest-health-04: 核对本 mod 扫描到的 @GameTest 注解总数与 GameTestRegistry 登记数一致, 防止漏写 @GameTestHolder。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void allAnnotatedGameTestsAreRegistered(GameTestHelper helper) {
+        ModFileScanData scanData = ModList.get()
+                .getModFileById(MiningConstants.MODID)
+                .getFile()
+                .getScanResult();
+        Type gameTestType = Type.getType(GameTest.class);
+        Type holderType = Type.getType(GameTestHolder.class);
+
+        Set<String> holderClasses = new LinkedHashSet<>();
+        for (ModFileScanData.AnnotationData ann : scanData.getAnnotations()) {
+            if (ann.targetType() == ElementType.TYPE && holderType.equals(ann.annotationType())) {
+                Object value = ann.annotationData().get("value");
+                if (MiningConstants.MODID.equals(value)) {
+                    holderClasses.add(ann.clazz().getClassName());
+                }
+            }
+        }
+
+        int annotatedCount = 0;
+        Set<String> missingHolderClasses = new LinkedHashSet<>();
+        for (ModFileScanData.AnnotationData ann : scanData.getAnnotations()) {
+            if (ann.targetType() == ElementType.METHOD && gameTestType.equals(ann.annotationType())) {
+                annotatedCount++;
+                String className = ann.clazz().getClassName();
+                if (!holderClasses.contains(className)) {
+                    missingHolderClasses.add(className);
+                }
+            }
+        }
+
+        Collection<TestFunction> registered = GameTestRegistry.getAllTestFunctions();
+        int registeredCount = registered.size();
+        helper.assertTrue(annotatedCount > 0, "ModFileScanData 未扫描到任何 @GameTest 注解");
+        helper.assertTrue(missingHolderClasses.isEmpty(),
+                "存在带 @GameTest 却缺少 @GameTestHolder(\"" + MiningConstants.MODID + "\") 的类: "
+                        + missingHolderClasses + " (annotated=" + annotatedCount
+                        + ", registered=" + registeredCount + ", diff=" + (annotatedCount - registeredCount) + ")");
+        helper.assertTrue(annotatedCount == registeredCount,
+                "@GameTest 注解数与 GameTestRegistry 登记数不一致: annotated=" + annotatedCount
+                        + ", registered=" + registeredCount + ", diff=" + (annotatedCount - registeredCount));
+        helper.succeed();
     }
 
     private static List<Path> ownConfigFiles(Path serverConfigDir) {

@@ -412,7 +412,9 @@
       "currentPaths": [
         "job/miner"
       ],
-      "resourcePaths": [],
+      "resourcePaths": [
+        "data/miningdim/loot_modifiers/miner_convenience.json"
+      ],
       "resourceNamePrefixes": [],
       "dependencies": [
         "wok-core",
@@ -645,7 +647,8 @@
         "data/miningdim/recipes/munitions",
         "assets/miningdim/textures/gui/gunsmith",
         "data/miningdim/gunsmith/components",
-        "data/tacz/recipe_filters"
+        "data/tacz/recipe_filters",
+        "data/create/tags/blocks"
       ],
       "resourceNamePrefixes": [
         "gunsmith_",

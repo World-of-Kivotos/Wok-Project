@@ -45,6 +45,8 @@ import {
 import { isMockActive } from '../../lib/bridge'
 import { useItemDisplayNames, useItemNames } from '../../lib/i18n'
 import type {
+  CategoryBranchNode,
+  CategoryLeafNode,
   CategoryNode,
   MarketBaseValueResult,
   MarketListPayload,
@@ -100,7 +102,11 @@ import { ListingFreshness } from './ListingFreshness'
 /** planned/空入参 action 共用。提到模块级只是让"本页一共发几种请求"一眼可数。 */
 const EMPTY_PAYLOAD: Record<string, never> = {}
 
-const PAGE_SIZE = 5
+/** 每页条数 (与服务端 MarketActions DEFAULT_PAGE_SIZE=20 对齐, webui-frontend-01)。 */
+const PAGE_SIZE = 20
+
+/** 分类叶子懒加载单页条数 (market.categoryItems)。 */
+const CATEGORY_PAGE_SIZE = 20
 
 /**
  * MarketDaoSqlite 的排序白名单全集。白名单外的任何字符串 (含服务端自己的缺省值 "created_at")
@@ -161,12 +167,29 @@ function indentClass(depth: number): string {
   return 'pl-10'
 }
 
-/** 收集全部叶子的 label (翻译键), 交给 useItemNames 一次性批量解析。 */
-function collectLeafLabels(nodes: readonly CategoryNode[]): string[] {
+interface LazyBranchState {
+  readonly items: readonly CategoryLeafNode[]
+  readonly total: number
+  readonly nextPage: number
+  readonly loading: boolean
+  readonly error: string | null
+}
+
+/** 收集树内既有叶子与已懒加载叶子的 label (翻译键), 交给 useItemNames 一次性批量解析。 */
+function collectLeafLabels(
+  nodes: readonly CategoryNode[],
+  lazyBranches: Readonly<Record<string, LazyBranchState>>,
+): string[] {
   const keys: string[] = []
   for (const node of nodes) {
     if ('children' in node) {
-      keys.push(...collectLeafLabels(node.children))
+      keys.push(...collectLeafLabels(node.children, lazyBranches))
+      const lazy = lazyBranches[node.id]
+      if (lazy !== undefined) {
+        for (const leaf of lazy.items) {
+          keys.push(leaf.label)
+        }
+      }
       continue
     }
     keys.push(node.label)
@@ -188,9 +211,11 @@ interface CategoryRowProps {
   readonly node: CategoryNode
   readonly depth: number
   readonly expandedIds: ReadonlySet<string>
+  readonly lazyBranches: Readonly<Record<string, LazyBranchState>>
   readonly names: Record<string, string>
   readonly selectedItemId: string | null
-  readonly onToggle: (id: string) => void
+  readonly onToggle: (branch: CategoryBranchNode) => void
+  readonly onLoadMore: (categoryId: string) => void
   /** 第二参是该叶子的中文名 —— 树里已经解好了, 传上去省掉页面层再发一轮 i18n 请求。 */
   readonly onSelect: (itemId: string | null, displayName: string | null) => void
 }
@@ -204,26 +229,32 @@ interface CategoryRowProps {
  * focus-visible 换底色)。用了 tree 角色却不给方向键, 反而是对读屏用户的误报。
  */
 function CategoryRow(props: CategoryRowProps): ReactElement {
-  const { node, depth, expandedIds, names, selectedItemId, onToggle, onSelect } = props
+  const { node, depth, expandedIds, lazyBranches, names, selectedItemId, onToggle, onLoadMore, onSelect } = props
 
   if ('children' in node) {
     const open = expandedIds.has(node.id)
+    const isLazyLeafBranch = node.children.length === 0 && node.leafCount > 0
+    const lazy = isLazyLeafBranch ? lazyBranches[node.id] : undefined
+    const hasMore = lazy !== undefined && lazy.items.length < lazy.total
     return (
       <li>
         <button
           type="button"
           aria-expanded={open}
           onClick={() => {
-            onToggle(node.id)
+            onToggle(node)
           }}
-          className={`flex w-full items-center gap-2 rounded-md py-1 text-foreground text-sm outline-none hover:bg-accent focus-visible:bg-accent ${indentClass(depth)}`}
+          className={`flex w-full items-center gap-2 rounded-md py-1 pr-2 text-foreground text-sm outline-none hover:bg-accent focus-visible:bg-accent ${indentClass(depth)}`}
         >
           {open ? (
             <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           ) : (
             <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <span className="min-w-0 truncate">{node.label}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{node.label}</span>
+          <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+            {String(node.leafCount)}
+          </span>
         </button>
         {open ? (
           <ul className="flex flex-col">
@@ -233,12 +264,62 @@ function CategoryRow(props: CategoryRowProps): ReactElement {
                 node={child}
                 depth={depth + 1}
                 expandedIds={expandedIds}
+                lazyBranches={lazyBranches}
                 names={names}
                 selectedItemId={selectedItemId}
                 onToggle={onToggle}
+                onLoadMore={onLoadMore}
                 onSelect={onSelect}
               />
             ))}
+            {lazy === undefined
+              ? null
+              : lazy.items.map((leaf) => (
+                  <CategoryRow
+                    key={leaf.id}
+                    node={leaf}
+                    depth={depth + 1}
+                    expandedIds={expandedIds}
+                    lazyBranches={lazyBranches}
+                    names={names}
+                    selectedItemId={selectedItemId}
+                    onToggle={onToggle}
+                    onLoadMore={onLoadMore}
+                    onSelect={onSelect}
+                  />
+                ))}
+            {isLazyLeafBranch && lazy?.loading === true ? (
+              <li className={`py-1 text-muted-foreground text-xs ${indentClass(depth + 1)}`}>
+                加载中...
+              </li>
+            ) : null}
+            {isLazyLeafBranch && lazy !== undefined && lazy.error !== null ? (
+              <li className={`flex items-center gap-2 py-1 text-destructive text-xs ${indentClass(depth + 1)}`}>
+                <span className="min-w-0 truncate">加载失败</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLoadMore(node.id)
+                  }}
+                  className="shrink-0 underline outline-none hover:text-foreground"
+                >
+                  重试
+                </button>
+              </li>
+            ) : null}
+            {isLazyLeafBranch && hasMore && lazy.loading === false && lazy.error === null ? (
+              <li className={`py-1 ${indentClass(depth + 1)}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLoadMore(node.id)
+                  }}
+                  className="text-brand text-xs outline-none hover:underline focus-visible:underline"
+                >
+                  加载更多 ({String(lazy.items.length)}/{String(lazy.total)})
+                </button>
+              </li>
+            ) : null}
           </ul>
         ) : null}
       </li>
@@ -275,23 +356,105 @@ interface CategoryTreeProps {
 }
 
 function CategoryTree({ nodes, selectedItemId, onSelect }: CategoryTreeProps): ReactElement {
-  const names = useItemNames(collectLeafLabels(nodes))
+  const [lazyBranches, setLazyBranches] = useState<Readonly<Record<string, LazyBranchState>>>({})
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const names = useItemNames(collectLeafLabels(nodes, lazyBranches))
   /*
-   * null = 玩家还没碰过折叠状态, 此时默认展开顶层。写成"覆盖值"而不是在 effect 里往 state 里塞默认值:
-   * 树是异步到达的, 用 effect 播种会有一帧空树, 且玩家收起顶层后数据一刷新又会被播种回来。
+   * null = 玩家还没碰过折叠状态, 仅默认展开含子分支的顶层骨架 (如 ores), 避免首屏同时触发全量叶子请求。
    */
   const [expandedOverride, setExpandedOverride] = useState<ReadonlySet<string> | null>(null)
   const expandedIds =
-    expandedOverride === null ? new Set(nodes.map((node) => node.id)) : expandedOverride
+    expandedOverride === null
+      ? new Set(nodes.filter((node) => 'children' in node && node.children.length > 0).map((node) => node.id))
+      : expandedOverride
 
-  const handleToggle = (id: string): void => {
+  const fetchBranchPage = (categoryId: string, pageToLoad: number): void => {
+    setLazyBranches((current) => {
+      const prev = current[categoryId]
+      return {
+        ...current,
+        [categoryId]: {
+          items: prev === undefined ? [] : prev.items,
+          total: prev === undefined ? 0 : prev.total,
+          nextPage: pageToLoad,
+          loading: true,
+          error: null,
+        },
+      }
+    })
+    callMock('market.categoryItems', { categoryId, page: pageToLoad, pageSize: CATEGORY_PAGE_SIZE }).then(
+      (result) => {
+        if (!mountedRef.current) {
+          return
+        }
+        setLazyBranches((current) => {
+          const prevItems = pageToLoad === 0 ? [] : (current[categoryId]?.items ?? [])
+          const seen = new Set(prevItems.map((item) => item.id))
+          const merged = [...prevItems, ...result.items.filter((item) => !seen.has(item.id))]
+          return {
+            ...current,
+            [categoryId]: {
+              items: merged,
+              total: result.total,
+              nextPage: result.page + 1,
+              loading: false,
+              error: null,
+            },
+          }
+        })
+      },
+      (error: unknown) => {
+        if (!mountedRef.current) {
+          return
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        setLazyBranches((current) => {
+          const prev = current[categoryId]
+          return {
+            ...current,
+            [categoryId]: {
+              items: prev === undefined ? [] : prev.items,
+              total: prev === undefined ? 0 : prev.total,
+              nextPage: pageToLoad,
+              loading: false,
+              error: message,
+            },
+          }
+        })
+      },
+    )
+  }
+
+  const handleToggle = (branch: CategoryBranchNode): void => {
     const next = new Set(expandedIds)
-    if (next.has(id)) {
-      next.delete(id)
+    const opening = !next.has(branch.id)
+    if (opening) {
+      next.add(branch.id)
+      if (branch.children.length === 0 && branch.leafCount > 0) {
+        const existing = lazyBranches[branch.id]
+        if (existing === undefined || (existing.error !== null && !existing.loading)) {
+          fetchBranchPage(branch.id, existing?.nextPage ?? 0)
+        }
+      }
     } else {
-      next.add(id)
+      next.delete(branch.id)
     }
     setExpandedOverride(next)
+  }
+
+  const handleLoadMore = (categoryId: string): void => {
+    const existing = lazyBranches[categoryId]
+    if (existing?.loading === true) {
+      return
+    }
+    fetchBranchPage(categoryId, existing?.nextPage ?? 0)
   }
 
   return (
@@ -302,9 +465,11 @@ function CategoryTree({ nodes, selectedItemId, onSelect }: CategoryTreeProps): R
           node={node}
           depth={0}
           expandedIds={expandedIds}
+          lazyBranches={lazyBranches}
           names={names}
           selectedItemId={selectedItemId}
           onToggle={handleToggle}
+          onLoadMore={handleLoadMore}
           onSelect={onSelect}
         />
       ))}
@@ -586,7 +751,7 @@ export function BrowsePage(): ReactElement {
   const [categoryItemName, setCategoryItemName] = useState<string | null>(null)
   const navigate = useNavigate()
   const match = useRouteMatch()
-  const [localFilter, setLocalFilter] = useState('')
+  const [searchText, setSearchText] = useState('')
   const [selected, setSelected] = useState<MarketListing | null>(null)
   const [toasts, setToasts] = useState<readonly ToastEntry[]>([])
   const toastIdRef = useRef(0)
@@ -594,12 +759,15 @@ export function BrowsePage(): ReactElement {
   const categories = useMockAction('market.categories', EMPTY_PAYLOAD)
   const p2pCap = useMockAction('market.p2pCap', EMPTY_PAYLOAD)
 
+  const trimmedSearch = searchText.trim()
+  const activeQuery = trimmedSearch !== '' ? trimmedSearch : categoryItemId
+
   /*
    * sort 为 newest 时**不传 sort 字段**: 服务端缺省值 "created_at" 不在 DAO 白名单, 会被静默落回 newest,
    * 结果与显式传 newest 一致。省略字段让"前端没有意见"这件事在报文里如实体现 (lib/types.ts 的 MarketSort 注释)。
    */
   const listPayload: MarketListPayload = {
-    ...(categoryItemId === null ? {} : { query: categoryItemId }),
+    ...(activeQuery === null ? {} : { query: activeQuery }),
     ...(sort === 'newest' ? {} : { sort }),
     page,
     offset: offsets.at(-1) ?? 0,
@@ -633,20 +801,9 @@ export function BrowsePage(): ReactElement {
     setToasts((current) => current.filter((entry) => entry.id !== id))
   }
 
-  const pageListings: readonly MarketListing[] =
+  const rows: readonly MarketListing[] =
     listQuery.status === 'ready' ? listQuery.data.listings : []
-  const nameOf = useItemDisplayNames(pageListings)
-
-  const keyword = localFilter.trim().toLowerCase()
-  const rows =
-    keyword === ''
-      ? pageListings
-      : pageListings.filter(
-          (listing) =>
-            listing.itemId.toLowerCase().includes(keyword) ||
-            nameOf(listing).toLowerCase().includes(keyword) ||
-            listing.sellerName.toLowerCase().includes(keyword),
-        )
+  const nameOf = useItemDisplayNames(rows)
 
   const nextOffset = listQuery.status === 'ready' ? listQuery.data.nextOffset : null
 
@@ -745,6 +902,9 @@ export function BrowsePage(): ReactElement {
   const handleSelectCategory = (itemId: string | null, displayName: string | null): void => {
     setCategoryItemId(itemId)
     setCategoryItemName(displayName)
+    if (itemId !== null) {
+      setSearchText('')
+    }
     // 换过滤条件必须回到第 0 页: 保留页码会让人停在一个新条件下根本不存在的页上, 表现为"点了分类就空了"。
     setOffsets([])
   }
@@ -776,32 +936,28 @@ export function BrowsePage(): ReactElement {
         <div className="flex flex-wrap items-center gap-2">
           <TextInput
             className="w-64"
-            onChange={setLocalFilter}
-            onRequestEdit={(current) => {
-              /*
-               * A14 (MC EditBox 叠加) 未实现: 接口位在这里接好了, 宿主日后把玩家输入经 onChange 回填即可,
-               * 本页一行不用改。现在只能如实喊一声, 不做浏览器端假输入 —— MCEF 里键盘根本到不了 CEF。
-               */
-              pushToast(
-                'warning',
-                current === ''
-                  ? '中文输入暂未开放, 可先用左侧的分类筛选'
-                  : `中文输入暂未开放, 暂时改不了当前的搜索词: ${current}`,
-              )
+            onChange={(next) => {
+              setSearchText(next)
+              if (next.trim() !== '') {
+                setCategoryItemId(null)
+                setCategoryItemName(null)
+              }
+              setOffsets([])
             }}
-            placeholder="搜索本页 (物品名/卖家)"
+            placeholder="搜索物品 ID (如 iron_ingot)"
             size="sm"
-            value={localFilter}
+            value={searchText}
           />
-          <Hint content="搜索只在当前这一页里查找物品名或卖家; 想换范围请用左侧分类。">
-            <Tag size="sm" tone="warning">
-              暂不支持中文输入
+          <Hint content="按服务端 item_id 关键词全量筛选 (支持英文/数字 ASCII 输入); 中文搜索暂未开放, 可用左侧分类树查找。">
+            <Tag size="sm" tone="info">
+              仅支持物品 ID
             </Tag>
           </Hint>
-          {keyword === '' ? null : (
+          {trimmedSearch === '' ? null : (
             <Button
               onClick={() => {
-                setLocalFilter('')
+                setSearchText('')
+                setOffsets([])
               }}
               size="sm"
               variant="outline"
@@ -899,11 +1055,11 @@ export function BrowsePage(): ReactElement {
           {listQuery.status === 'ready' && rows.length === 0 ? (
             <EmptyBlock
               hint={
-                keyword !== ''
-                  ? '本页没有匹配的挂单，试试其他关键词'
-                  : nextOffset !== null
-                    ? '本页挂单均已腐烂，请继续翻页'
-                    : '换个分类，或稍后再来看看'
+                page === 0
+                  ? trimmedSearch === ''
+                    ? '换个分类, 或等别人上架'
+                    : `没有匹配物品 ID "${trimmedSearch}" 的在售挂单`
+                  : '已经翻到最后了, 回上一页继续看'
               }
               icon={<SearchIcon aria-hidden="true" />}
               title="本页没有可显示的挂单"
@@ -933,11 +1089,10 @@ export function BrowsePage(): ReactElement {
               上一页
             </Button>
             <span className="text-muted-foreground text-sm">
-              第 {String(page + 1)} 页 · 本页 {String(pageListings.length)} 条
+              第 {String(page + 1)} 页 · 本页 {String(rows.length)} 条
               {listQuery.status === 'ready' && listQuery.data.hiddenRotten > 0
                 ? ` · 已隐藏 ${String(listQuery.data.hiddenRotten)} 条腐烂挂单`
                 : ''}
-              {keyword === '' ? '' : ` (过滤后 ${String(rows.length)} 条)`}
             </span>
             <Button
               disabled={nextOffset === null}

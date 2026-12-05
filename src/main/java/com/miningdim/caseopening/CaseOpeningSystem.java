@@ -9,7 +9,7 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -122,8 +122,8 @@ public final class CaseOpeningSystem implements Subsystem {
     }
 
     @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
-        // 连接是全服共享的, 由存储子系统在 ServerStopped 关闭; 此处只丢引用。
+    public void onServerStopped(ServerStoppedEvent event) {
+        // 挂 ServerStoppedEvent 确保崩服路径也清理，且关服期间 PlayerLoggedOutEvent 仍能访问门面 (server-lifecycle-statics-05)。
         CaseServices.reset();
         this.dao = null;
     }

@@ -62,7 +62,9 @@ public final class QuestService {
     public enum RefreshOutcome {
         REFRESHED,
         /** 信用点不足, 未扣费也未重摇。 */
-        NOT_ENOUGH_CREDIT
+        NOT_ENOUGH_CREDIT,
+        /** 目标槽位本周期已领过奖, 按槽位硬封口径禁止重摇且不扣费 (D4 方案 A)。 */
+        ALREADY_CLAIMED
     }
 
     public record RefreshResult(RefreshOutcome outcome, QuestProgress replacement, long cost) {
@@ -191,12 +193,21 @@ public final class QuestService {
     /**
      * 花信用点重摇一个周期任务槽。
      *
-     * 扣费在重摇之前: 扣费失败就什么都不动。已领过奖的槽同样可以重摇 —— 重摇给的是新任务, 与旧任务是否领过
-     * 无关, 拦下来只会让玩家把额度浪费在一个已完成的槽上。
+     * 顺序: 先按来源取权威费用 (非周期来源抛 UnsupportedOperationException), 再校验槽位下标与已领状态
+     * (按经济收支总表「槽位硬封」与 D4 方案 A, 已领奖槽位直接返回 {@link RefreshOutcome#ALREADY_CLAIMED}
+     * 且不扣费, 零余额也同样返回该码), 最后扣费并替换槽位。
      */
     public RefreshResult refresh(ServerPlayer player, QuestSource source, int index) {
         QuestBoard board = boardOf(player);
         long cost = QuestRewards.refreshCost(source);
+        List<QuestProgress> slots = source == QuestSource.DAILY ? board.daily() : board.weekly();
+        if (index < 0 || index >= slots.size()) {
+            throw new IllegalArgumentException(
+                    "slot index out of range for " + source + ": " + index + " (size " + slots.size() + ")");
+        }
+        if (slots.get(index).claimed()) {
+            return new RefreshResult(RefreshOutcome.ALREADY_CLAIMED, null, cost);
+        }
         if (!QuestRewards.chargeRefresh(player, source)) {
             return new RefreshResult(RefreshOutcome.NOT_ENOUGH_CREDIT, null, cost);
         }

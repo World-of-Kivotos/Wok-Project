@@ -3,10 +3,8 @@ package com.miningdim.champion.integration;
 import com.miningdim.champion.AffixDef;
 import com.miningdim.champion.ChampionAffixParticles;
 import com.miningdim.champion.MiningChampionData;
-import com.miningdim.champion.MiningChampions;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -41,27 +39,29 @@ public final class ChampionParticleHandler {
             if (!sighting.entity().isAlive()) {
                 continue; // 快照按 tick 复用, 同 tick 更早的 handler 可能已致死: 存活性逐条重查。
             }
-            emitAffixParticles(sighting.level(), sighting.entity());
+            emitAffixParticles(sighting.level(), sighting.entity(), sighting.data());
         }
     }
 
-    /** 实体若是精英怪则对其每个我方词条在身上随机偏移播签名粒子; 非冠军/无我方词条不播。 */
-    private static void emitAffixParticles(ServerLevel level, LivingEntity entity) {
-        MiningChampionData champ = MiningChampions.get(entity).orElse(null);
+    /** 实体若是精英怪则对其每个我方词条合并一次 sendParticles 播签名粒子; 返回实际调用次数 (供测试断言批量化)。 */
+    public static int emitAffixParticles(ServerLevel level, LivingEntity entity, MiningChampionData champ) {
         if (champ == null || !champ.isChampion()) {
-            return; // 非冠军。
+            return 0; // 非冠军。
         }
-        RandomSource rng = entity.getRandom();
         double width = entity.getBbWidth();
         double height = entity.getBbHeight();
+        double cx = entity.getX();
+        double cy = entity.getY() + height * 0.5D;
+        double cz = entity.getZ();
+        double dx = width * 0.5D;
+        double dy = height * 0.35D;
+        double dz = width * 0.5D;
+        int batches = 0;
         for (AffixDef def : champ.affixes().keySet()) {
             ParticleOptions particle = ChampionAffixParticles.ambientParticle(def);
-            for (int i = 0; i < PARTICLES_PER_AFFIX; i++) {
-                double px = entity.getX() + (rng.nextDouble() - 0.5D) * width * 1.4D;
-                double py = entity.getY() + rng.nextDouble() * height;
-                double pz = entity.getZ() + (rng.nextDouble() - 0.5D) * width * 1.4D;
-                level.sendParticles(particle, px, py, pz, 1, 0.0D, 0.02D, 0.0D, 0.01D);
-            }
+            level.sendParticles(particle, cx, cy, cz, PARTICLES_PER_AFFIX, dx, dy, dz, 0.01D);
+            batches++;
         }
+        return batches;
     }
 }

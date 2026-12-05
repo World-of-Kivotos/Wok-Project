@@ -2,6 +2,7 @@ package com.miningdim.champion;
 
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
 import net.minecraft.world.BossEvent;
 
 import java.util.List;
@@ -32,6 +33,29 @@ public final class ChampionBossBarText {
             for (int i = 0; i < affixNames.size(); i++) {
                 if (i > 0) {
                     out.append(Component.literal(" · "));
+                }
+                out.append(affixNames.get(i));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * BOSS 条标题 (带头部样式): {@code headerStyle} 仅作用于名字、星号与分隔符，根组件保持 {@link Style#EMPTY}，
+     * 以便 {@code affixNames} 各自保留按词条品质设置的颜色 (规格 9A.7)。
+     */
+    public static MutableComponent title(Component championName, int tier,
+                                         List<Component> affixNames, Style headerStyle) {
+        Style effective = headerStyle == null ? Style.EMPTY : headerStyle;
+        MutableComponent out = Component.empty()
+                .append(championName.copy().withStyle(effective))
+                .append(Component.literal(" ").withStyle(effective))
+                .append(stars(tier).copy().withStyle(effective));
+        if (affixNames != null && !affixNames.isEmpty()) {
+            out.append(Component.literal("  ").withStyle(effective));
+            for (int i = 0; i < affixNames.size(); i++) {
+                if (i > 0) {
+                    out.append(Component.literal(" · ").withStyle(effective));
                 }
                 out.append(affixNames.get(i));
             }

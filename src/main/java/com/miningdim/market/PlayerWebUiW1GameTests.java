@@ -40,6 +40,8 @@ import com.miningdim.job.munitions.gunsmith.GunsmithPressPart;
 import com.miningdim.job.tarot.TarotCardItem;
 import com.miningdim.job.tarot.TarotQuality;
 import com.miningdim.job.tarot.TarotRegistry;
+import com.miningdim.job.tarot.pack.PackKind;
+import com.miningdim.job.tarot.pack.TarotPackItem;
 import com.miningdim.testutil.MockGameTestPlayers;
 import com.miningdim.webui.server.WebUiBusinessException;
 import com.miningdim.webui.server.WebUiErrorCodes;
@@ -240,6 +242,37 @@ public final class PlayerWebUiW1GameTests {
                 "逆位牌必须发 tarot.reversed 且不得同时发 tarot.upright");
         helper.assertTrue(hasTag(detail, "tarot.bound"),
                 "带 ownerUUID 的牌必须发 tarot.bound (绑定与否决定这张牌打不打得出)");
+
+        helper.succeed();
+    }
+
+    /**
+     * C-03 披露侧: 绑定的卡包换手后永远开不了 (TarotPackItem.use 对已有 owner 的包只比对 UUID 不重绑)。
+     * 市场已从源头拒挂, 婚姻共享背包也早被 {@code SharedBackpackWhitelist.isBoundEquipment} 挡住, 但包还能
+     * 经掉落/管理员发放易手 —— 那些通道上玩家只有详情这一行能看出
+     * 手里的包是不是废纸, 故绑定包必须发 tarot.bound, 未绑定包必须<b>不</b>发 (两个方向都验, 只验一半的
+     * 实现可以无条件加标签照样绿)。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void itemDetailDisclosesTarotPackBinding(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.getInventory().clearContent();
+        player.getInventory().setItem(0, TarotPackItem.create(PackKind.ADVANCED, player.getUUID()));
+        player.getInventory().setItem(1, new ItemStack(TarotRegistry.PACK_COMMON.get()));
+
+        JsonObject bound = handle(PlayerWebUiActions.ITEM_DETAIL, player, slotPayload(0));
+        helper.assertTrue("tarot_pack".equals(bound.get("kind").getAsString()),
+                "卡包的大类是 tarot_pack, 实得 " + bound.get("kind").getAsString());
+        helper.assertTrue(hasTag(bound, "tarotPack.kind:" + PackKind.ADVANCED.id()),
+                "标签必须带卡包档次的稳定 id");
+        helper.assertTrue(hasTag(bound, "tarot.bound"),
+                "带 ownerUUID 的卡包必须发 tarot.bound (绑定与否决定这包你开不开得了)");
+
+        JsonObject unbound = handle(PlayerWebUiActions.ITEM_DETAIL, player, slotPayload(1));
+        helper.assertTrue("tarot_pack".equals(unbound.get("kind").getAsString()),
+                "未绑定的卡包同样是 tarot_pack 大类, 实得 " + unbound.get("kind").getAsString());
+        helper.assertTrue(!hasTag(unbound, "tarot.bound"),
+                "未绑定的卡包不得发 tarot.bound —— 它开包时才绑给使用者, 谁拿到都能开");
 
         helper.succeed();
     }

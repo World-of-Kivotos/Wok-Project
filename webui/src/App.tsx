@@ -7,6 +7,7 @@ import { closePanel, useTextFocusReporting } from '@/lib/host-panel'
 import { installPanelVisibility } from '@/lib/panel-visibility'
 import { invalidateAll } from '@/lib/refresh'
 import { installWheelNormalizer } from '@/lib/wheel'
+import { recordMirrorError, refreshInventoryMirror } from './mock'
 import { TooltipProvider } from './components/ui/tooltip'
 import { AchievementShopPage } from './pages/AchievementShopPage'
 import { AdminPage } from './pages/admin/AdminPage'
@@ -147,6 +148,8 @@ export function App(): ReactElement {
    */
   useEffect(() => subscribeWebUiEvent('panelOpened', () => {
     invalidateAll()
+    // 面板重开无条件刷新背包镜像 (webui-frontend-02), 防止关屏换格后挂单页持有陈旧槽位快照。
+    refreshInventoryMirror().catch(recordMirrorError)
     const frame = frameRef.current
     if (frame === null) {
       return

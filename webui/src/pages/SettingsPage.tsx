@@ -5,15 +5,12 @@ import {
   Currency,
   Dropdown,
   ErrorBlock,
-  FeedbackAlert,
-  type FeedbackTone,
   LoadingBlock,
   Meter,
   Panel,
   Surface,
   TabBar,
   Tag,
-  Toggle,
 } from '@/components/kit'
 import { BRAND_CHROMA_MAX, BRAND_PRESETS, DEFAULT_BRAND, useBrand } from '@/lib/brand'
 import { callErrorText } from '@/lib/errorText'
@@ -57,11 +54,6 @@ const THEME_TABS: readonly { id: Theme; label: string }[] = [
   { id: 'dark', label: '暗色' },
   { id: 'light', label: '亮色' },
 ]
-
-/** 通知预览的自动消失时长; 太短来不及看清, 太长又会挡住下面的控件。 */
-const PREVIEW_DISMISS_MS = 4_000
-
-type PreviewBanner = { tone: FeedbackTone; message: string } | null
 
 /**
  * 色相带的渐变停靠点。13 个停靠点 (每 30 度一个) 是肉眼看不出分段的下限 ——
@@ -123,22 +115,7 @@ function SettingsForm({ stored }: SettingsFormProps): ReactElement {
   const [muteToasts, setMuteToasts] = useState<boolean>(stored.muteToasts)
   const [language, setLanguage] = useState<string>(stored.language)
   const [saveState, setSaveState] = useState<SaveState>({ status: 'idle' })
-  const [preview, setPreviewValue] = useState<PreviewBanner>(null)
-  /*
-   * 回执的实例序号, 只用来当 React key。与 AdminPage / CasePage / MarriagePage 三处同一处理。
-   *
-   * autoDismissMs={0} 只关掉了组件自带的倒计时, **没有**关掉手动点关闭那条退场路径: 点了 X 之后
-   * 组件仍会进 leaving 态并排一个约 140ms 的退场定时器。若在那 140ms 内再点一次"预览"且免打扰开关
-   * 没变 (文案字节完全相同), 组件从 props 上看不出这是新的一条, 旧定时器照常把它关掉 ——
-   * 玩家点了预览却什么都没出现。序号一变 React 就重建实例, 旧定时器随卸载一起清掉。
-   */
-  const previewSeqRef = useRef(0)
-  const setPreview = (next: PreviewBanner): void => {
-    previewSeqRef.current += 1
-    setPreviewValue(next)
-  }
 
-  const previewTimeoutRef = useRef<number | null>(null)
   const saveTimeoutRef = useRef<number | null>(null)
   /** 防抖窗口里等着发的那一份完整偏好; 离场补发要靠它 (见下面的 cleanup)。发出后置空。 */
   const pendingPrefsRef = useRef<PlayerPrefs | null>(null)
@@ -175,10 +152,6 @@ function SettingsForm({ stored }: SettingsFormProps): ReactElement {
 
   useEffect(
     () => () => {
-      // 纯 UI 计时器, 没有要保住的副作用, 取消即可。
-      if (previewTimeoutRef.current !== null) {
-        window.clearTimeout(previewTimeoutRef.current)
-      }
       /*
        * 防抖窗口里离场要**补发**而不是丢弃。改完主题立刻点导航离开是极常见的操作序列, 而窗口有 400ms:
        * 单纯取消等于"本地已生效、账号没存上" —— 正是本页要根治的那个症状被原地复现, 且这台机器上一切正常,
@@ -275,35 +248,12 @@ function SettingsForm({ stored }: SettingsFormProps): ReactElement {
     setBrand({ ...brandRef.current, hue: next })
   }
 
-  function handlePreviewToast(): void {
-    if (previewTimeoutRef.current !== null) {
-      window.clearTimeout(previewTimeoutRef.current)
-    }
-    setPreview(
-      muteToasts
-        ? {
-            message: '已被免打扰设置拦截: 示例通知「你的挂单已成交, 到账 480 信用点」',
-            tone: 'neutral',
-          }
-        : { message: '示例通知: 你的挂单已成交, 到账 480 信用点', tone: 'info' },
-    )
-    previewTimeoutRef.current = window.setTimeout(() => {
-      setPreview(null)
-      previewTimeoutRef.current = null
-    }, PREVIEW_DISMISS_MS)
-  }
-
   function handleThemeChange(id: string): void {
     if ((id !== 'dark' && id !== 'light') || id === theme) {
       return
     }
     toggleTheme()
     scheduleSave({ ...currentPrefs(), theme: id })
-  }
-
-  function handleMuteChange(next: boolean): void {
-    setMuteToasts(next)
-    scheduleSave({ ...currentPrefs(), muteToasts: next })
   }
 
   function handleLanguageChange(next: string): void {
@@ -347,7 +297,7 @@ function SettingsForm({ stored }: SettingsFormProps): ReactElement {
     <div className="flex flex-col gap-4">
       <Surface>
         <p className="text-foreground text-sm">
-          主题、强调色的色相、语言、免打扰跟随你的账号 —— 换一台电脑登录同一个账号, 这四项还在。
+          主题、强调色的色相与语言跟随你的账号 —— 换一台电脑登录同一个账号, 这些偏好还在。
           <br />
           强调色的彩度 (颜色浓淡) 只保存在这台电脑上, 换机器会回到默认值。
         </p>
@@ -365,24 +315,6 @@ function SettingsForm({ stored }: SettingsFormProps): ReactElement {
           </p>
         </Surface>
       ) : null}
-
-      {/*
-        autoDismissMs={0} 关掉组件自带的倒计时, 由本页 previewTimeoutRef 那套接管。
-        差别在重复触发: 组件的计时只在文案变化时重起, 而连点两次"预览"多半得到同一句文案 ——
-        那样第二次点下去看着像没反应, 且横幅按第一次的时间线消失。本页的计时器每次点击都重置, 是对的。
-      */}
-      {preview === null ? null : (
-        <FeedbackAlert
-          autoDismissMs={0}
-          key={previewSeqRef.current}
-          message={preview.message}
-          onDismiss={() => {
-            setPreview(null)
-          }}
-          tone={preview.tone}
-        />
-      )}
-
 
       {/*
         面板尺寸与缩放。两项都只落这台电脑 (miningdim-client.toml), 不跟账号 —— 屏幕大小是机器属性,
@@ -578,25 +510,7 @@ function SettingsForm({ stored }: SettingsFormProps): ReactElement {
         </div>
       </Panel>
 
-      <Panel
-        actions={
-          <Button onClick={handlePreviewToast} size="sm" variant="outline">
-            预览一条示例通知
-          </Button>
-        }
-        title="免打扰"
-      >
-        <div className="flex flex-col gap-3">
-          <Toggle
-            checked={muteToasts}
-            label="关闭成交 / 求婚 / 击杀结算的浮层提示"
-            onChange={handleMuteChange}
-          />
-          <p className="text-muted-foreground text-xs">
-            该功能尚未开放, 开关暂时不影响真实提示; 可用右上角的按钮预览开启后的效果。
-          </p>
-        </div>
-      </Panel>
+      {/* 免打扰控件在 W12 推送落地前隐藏 (webui-frontend-08); 提交 player.prefs.set 时仍原样回传 stored.muteToasts。 */}
 
       <Panel title="语言">
         <div className="flex flex-col gap-3">

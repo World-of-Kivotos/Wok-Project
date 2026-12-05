@@ -76,9 +76,31 @@ public final class TarotCastManager {
     }
 
     /**
-     * Drops every pending cast without refunding. Only reachable from ServerStopping, where there is no
-     * player handle left to hand a refund to; by that point each online player's own logout event has
-     * already run {@link #cancel(ServerPlayer)}, so in practice this clears an already-empty map.
+     * Cancels every pending cast during shutdown ({@code ServerStoppingEvent}) and refunds each online
+     * owner via {@code onDiscard} before {@code stopServer()} removes and saves players
+     * (server-lifecycle-statics-03).
+     */
+    public void cancelAll(MinecraftServer server) {
+        if (pending.isEmpty()) {
+            return;
+        }
+        List<PendingCast> snapshot = new ArrayList<>(pending.values());
+        pending.clear();
+        if (server == null) {
+            return;
+        }
+        for (PendingCast cast : snapshot) {
+            ServerPlayer player = server.getPlayerList().getPlayer(cast.owner);
+            if (player != null) {
+                cast.onDiscard.accept(player);
+            }
+        }
+    }
+
+    /**
+     * Drops every pending cast without refunding. Forge fires {@code ServerStoppingEvent} <em>before</em>
+     * {@code stopServer()} triggers {@code PlayerLoggedOutEvent} for online players, so shutdown paths
+     * must call {@link #cancelAll(MinecraftServer)} first to refund in-flight presentations.
      */
     public void clear() {
         pending.clear();

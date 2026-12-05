@@ -1,6 +1,8 @@
 package com.miningdim.job.engineer.armor.integration;
 
+import com.miningdim.job.engineer.armor.PlateArmorConfig;
 import com.miningdim.job.engineer.armor.PlateArmorEquipmentHandler;
+import com.miningdim.job.engineer.armor.PlateArmorPowerCell;
 import com.miningdim.job.engineer.armor.item.PlateArmorItem;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
@@ -27,7 +29,8 @@ public final class PlateArmorTaczWearLedger {
         prune(now);
         ShotKey key = new ShotKey(bulletId, target.getUUID());
         ItemStack stack = target.getItemBySlot(EquipmentSlot.CHEST);
-        if (stack.getItem() instanceof PlateArmorItem armor && armor.isFunctional(stack)) {
+        if (stack.getItem() instanceof PlateArmorItem armor && armor.isFunctional(stack)
+                && (PlateArmorConfig.fePerAbsorbedDamage() <= 0 || PlateArmorPowerCell.storedEnergy(stack) > 0)) {
             pending.put(key, new PendingArmor(armor, stack, now + EXPIRE_TICKS));
         } else {
             pending.remove(key);

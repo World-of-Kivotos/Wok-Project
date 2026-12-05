@@ -156,7 +156,8 @@ public final class MiningStoreGameTests {
                     "achievement_daily_counter", "achievement_market_partner",
                     "district_academy", "district_member", "district", "district_permission", "district_plot",
                     "district_plot_permission", "district_plot_friend", "district_plot_tombstone",
-                    "district_log", "district_plot_log", "district_seen_player", "district_notice")) {
+                    "district_log", "district_plot_log", "district_seen_player", "district_notice",
+                    "economy_journal")) {
                 helper.assertTrue(SchemaMigrator.tableExists(conn, table), "统一库缺表: " + table);
             }
         } finally {
@@ -732,8 +733,9 @@ public final class MiningStoreGameTests {
 
             MiningSchema.apply(conn);
 
-            helper.assertTrue(SchemaMigrator.userVersion(conn) == 9,
-                    "升级后 user_version 必须是 9, 实为 " + SchemaMigrator.userVersion(conn));
+            helper.assertTrue(SchemaMigrator.userVersion(conn) == MiningSchema.MIGRATIONS.size(),
+                    "升级后 user_version 必须推进到迁移总数 " + MiningSchema.MIGRATIONS.size()
+                            + ", 实为 " + SchemaMigrator.userVersion(conn));
             for (String table : districtTables) {
                 helper.assertTrue(SchemaMigrator.tableExists(conn, table), "升级后必须建出 " + table);
             }
@@ -766,6 +768,68 @@ public final class MiningStoreGameTests {
                             + "('abydos-01', 'abydos', 1, '阿拜多斯-01', 2, 2, 10, 10, '" + LEGACY_BUYER_ID
                             + "', 'Pebble_Fox', 'synced', 1)"),
                     "新地块必须空置, 带户主的 INSERT 必须被触发器拒绝");
+        } finally {
+            MiningDb.close(conn);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * 停在 V9 的老库升级时补跑 V10，建出 {@code economy_journal} 表与三张查询索引，既有钱包行逐值保留且不回填流水。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void databaseStoppedAtV9GetsEconomyJournalOnUpgradeWithoutLosingWalletRows(GameTestHelper helper) {
+        Connection conn = MiningDb.openInMemory();
+        try {
+            SchemaMigrator.migrate(conn, MiningSchema.MIGRATIONS.subList(0, 9));
+            helper.assertTrue(SchemaMigrator.userVersion(conn) == 9,
+                    "停在 V9 的库 user_version 必须是 9, 实为 " + SchemaMigrator.userVersion(conn));
+            helper.assertTrue(!SchemaMigrator.tableExists(conn, "economy_journal"),
+                    "V9 库里不应已有 economy_journal 表");
+            exec(conn, "INSERT INTO wallets (player_id, credit, azure) VALUES ('"
+                    + LEGACY_PAYOUT_SELLER_ID + "', 9876, 42)");
+
+            MiningSchema.apply(conn);
+
+            helper.assertTrue(SchemaMigrator.userVersion(conn) == MiningSchema.latestVersion(),
+                    "升级后 user_version 必须等于 latestVersion()=" + MiningSchema.latestVersion()
+                            + ", 实为 " + SchemaMigrator.userVersion(conn));
+            helper.assertTrue(MiningSchema.latestVersion() == MiningSchema.MIGRATIONS.size()
+                            && MiningSchema.latestVersion() >= 10,
+                    "latestVersion() 必须与 MIGRATIONS 长度一致且 >= 10, 实为 " + MiningSchema.latestVersion());
+            helper.assertTrue(SchemaMigrator.tableExists(conn, "economy_journal"),
+                    "升级后必须建出 economy_journal 表");
+            helper.assertTrue(countRows(conn, "economy_journal") == 0,
+                    "V9->V10 升级不回填老余额流水, 新表应为空, 实为 " + countRows(conn, "economy_journal"));
+            helper.assertTrue(singleLong(conn, "SELECT credit FROM wallets WHERE player_id='"
+                            + LEGACY_PAYOUT_SELLER_ID + "'") == 9876L
+                            && singleLong(conn, "SELECT azure FROM wallets WHERE player_id='"
+                            + LEGACY_PAYOUT_SELLER_ID + "'") == 42L,
+                    "V9->V10 升级不得改动既有钱包行 (应保留 9876 CREDIT / 42 AZURE)");
+
+            long indexCount = singleLong(conn, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ("
+                    + "'idx_economy_journal_created_at', "
+                    + "'idx_economy_journal_reason_created_at', "
+                    + "'idx_economy_journal_player_created_at')");
+            helper.assertTrue(indexCount == 3L, "V10 必须建齐 3 张流水索引, 实为 " + indexCount);
+
+            String createdPlan = explainQueryPlanDetail(conn,
+                    "SELECT id FROM economy_journal WHERE created_at >= 100");
+            helper.assertTrue(createdPlan.contains("idx_economy_journal_created_at"),
+                    "按 created_at 范围查询应命中 idx_economy_journal_created_at, 实为 " + createdPlan);
+            String reasonPlan = explainQueryPlanDetail(conn,
+                    "SELECT id FROM economy_journal WHERE reason = 'credit' AND created_at >= 100");
+            helper.assertTrue(reasonPlan.contains("idx_economy_journal_reason_created_at"),
+                    "按 (reason, created_at) 查询应命中 idx_economy_journal_reason_created_at, 实为 " + reasonPlan);
+            String playerPlan = explainQueryPlanDetail(conn,
+                    "SELECT id FROM economy_journal WHERE player_id = 'p' AND created_at >= 100");
+            helper.assertTrue(playerPlan.contains("idx_economy_journal_player_created_at"),
+                    "按 (player_id, created_at) 查询应命中 idx_economy_journal_player_created_at, 实为 " + playerPlan);
+
+            helper.assertTrue(rejectsStatement(conn,
+                            "INSERT INTO economy_journal (player_id, currency, delta, balance_after, created_at) "
+                                    + "VALUES ('p', 'CREDIT', 1, 1, 100)"),
+                    "economy_journal.reason 必须 NOT NULL");
         } finally {
             MiningDb.close(conn);
         }

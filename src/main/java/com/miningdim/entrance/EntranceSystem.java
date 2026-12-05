@@ -3,7 +3,13 @@ package com.miningdim.entrance;
 import com.miningdim.core.Subsystem;
 import com.miningdim.registry.ModBlockEntities;
 import com.miningdim.registry.ModCreativeTabs;
+import net.minecraft.server.MinecraftServer;
+import net.minecraftforge.event.level.LevelEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.event.config.ModConfigEvent;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
 /**
  * 入口方块子系统入口 (R4)。装配本子系统自己的 DeferredRegister:
@@ -18,10 +24,27 @@ import net.minecraftforge.eventbus.api.IEventBus;
  */
 public final class EntranceSystem implements Subsystem {
 
+    private static final String SERVER_CONFIG_FILE = "miningdim-server.toml";
+
     @Override
     public void register(IEventBus modBus, IEventBus forgeBus) {
         ModBlockEntities.register(modBus);
         ModCreativeTabs.register(modBus);
+        // hot-reload-config-datapack-11: SERVER 配置热重载后切主线程刷新所有已加载入口的 TextDisplay 标签。
+        modBus.addListener(this::onConfigReloading);
+        forgeBus.addListener((LevelEvent.Unload event) -> EntranceBlockEntity.onLevelUnload(event.getLevel()));
+        forgeBus.addListener((ServerStoppingEvent event) -> EntranceBlockEntity.clearLoaded());
+    }
+
+    private void onConfigReloading(ModConfigEvent.Reloading event) {
+        ModConfig cfg = event.getConfig();
+        if (cfg.getType() != ModConfig.Type.SERVER || !SERVER_CONFIG_FILE.equals(cfg.getFileName())) {
+            return;
+        }
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            server.execute(EntranceBlockEntity::refreshAllLoaded);
+        }
     }
 
     @Override

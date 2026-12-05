@@ -1,12 +1,15 @@
 package com.miningdim.stacking;
 
 import com.miningdim.core.MiningConstants;
+import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Animal;
@@ -15,8 +18,15 @@ import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.entity.animal.Sheep;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.phys.AABB;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -327,8 +337,9 @@ public final class StackingInteractionGameTests {
     }
 
     // ============================================================
-    // findings 1/3/5 (三独立复核者共同指出的回归): 被拴住的堆叠死亡时仍必须走满 FR-2 倍增结算 —— isLeashed 只应
-    // 挡合并候选 (canMerge), 绝不能挡结算准入 (canStack), 否则整堆战利品被静默丢弃
+    // findings 1/3/5 (三独立复核者共同指出的回归) + C-05: 被拴住的堆叠死亡时仍必须走满 FR-2 倍增结算 —— isLeashed
+    // 只应挡合并候选 (canMerge), 绝不能挡结算准入; 且结算准入必须是不含存活闸的 canSettleOnDeath, 否则真实致死
+    // (生命已归零) 会把整堆战利品静默丢弃
     // ============================================================
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
@@ -336,42 +347,143 @@ public final class StackingInteractionGameTests {
         StackingConfig.ensureLoadedForTest();
         ServerLevel level = helper.getLevel();
         BlockPos origin = new BlockPos(1, 2, 1);
-        ServerPlayer leashHolder = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer killer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
 
         StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
         StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        // 死亡事件抵达时的现场快照 (探针里不能调 helper.assert*: GameTest 断言异常会从事件总线里冒出去, 现场
+        // 读数改由数组带回, 断言留到 hurt() 返回之后)。
+        boolean[] deathFired = {false};
+        boolean[] aliveAtDeath = {true};
+        boolean[] canStackAtDeath = {true};
+        boolean[] canSettleAtDeath = {false};
+        Object deathProbe = null;
         try {
             Cow cow = helper.spawn(EntityType.COW, origin);
             StackData.setStackSize(cow, 5);
+            StackMerge.applyLabel(cow);
 
             // 模拟 interaction.leashMode=WHOLE_STACK 下原版把整堆拴住 (StackSplit.handleLead 对该模式 return
             // false, 放行原版 Mob.mobInteract 执行的正是 setLeashedTo 这一步)。
-            cow.setLeashedTo(leashHolder, true);
+            cow.setLeashedTo(killer, true);
             helper.assertTrue(cow.isLeashed(), "cow is leashed, simulating a WHOLE_STACK lead interaction");
 
-            // 核心断言: canStack (结算侧判据) 对被拴住的堆叠仍为 true; 只有 canMerge (合并候选判据) 才因
-            // isLeashed 排除。若 isLeashed 仍混在 canStack 里, 下面的 onLivingDeath 会在准入判据处直接 return,
-            // 补掉落全部为 0。
+            // 活体侧判据: canStack (被动产出/拆分侧) 对被拴住的堆叠仍为 true; 只有 canMerge (合并候选判据) 才因
+            // isLeashed 排除。
             helper.assertTrue(StackMerge.canStack(cow),
-                    "leashed 5-strong stack remains a legitimate stack member for settlement (canStack)");
+                    "leashed 5-strong stack remains a legitimate stack member while alive (canStack)");
             helper.assertTrue(!StackMerge.canMerge(cow),
                     "leashed stack is excluded from merge candidacy (canMerge)");
 
+            deathProbe = new Object() {
+                @SubscribeEvent(priority = EventPriority.HIGHEST)
+                public void onDeathProbe(LivingDeathEvent event) {
+                    if (event.getEntity() != cow) {
+                        return;
+                    }
+                    deathFired[0] = true;
+                    aliveAtDeath[0] = cow.isAlive();
+                    canStackAtDeath[0] = StackMerge.canStack(cow);
+                    canSettleAtDeath[0] = StackMerge.canSettleOnDeath(cow);
+                }
+            };
+            MinecraftForge.EVENT_BUS.register(deathProbe);
+
             int beefBefore = countItemsOfType(helper, Items.BEEF, origin);
 
-            // 直接构造并驱动 onLivingDeath (与 StackDeath 类文档一致的 "纯核心/handler 分离" 测试方式)。
-            // source 用 generic (非玩家击杀): 只验证补掉落是否发生, 不涉及经验 (FR-2.6 环境致死不掉经验, 与本例
-            // 的断言目标无关)。
-            LivingDeathEvent event = new LivingDeathEvent(cow, level.damageSources().generic());
-            new StackDeath().onLivingDeath(event);
+            // 真实致死路径 (C-05 的判据): mock 玩家一击打空生命, 由原版 LivingEntity.hurt -> die() ->
+            // ForgeHooks.onLivingDeath 派发事件。旧用例在满血牛上手工 new LivingDeathEvent, 恰好绕过了 "事件
+            // 抵达时生命已归零" 这一唯一会触发缺陷的前置条件, 是与缺陷同源的假绿。
+            cow.invulnerableTime = 0;
+            cow.hurt(level.damageSources().playerAttack(killer), 1000.0F);
 
             int beefAfter = countItemsOfType(helper, Items.BEEF, origin);
-            helper.assertTrue(beefAfter > beefBefore,
-                    "leashed stack death still rolls extra drops for the other 4 virtual individuals (beef before="
-                            + beefBefore + ", after=" + beefAfter + "); a regression (isLeashed folded back into "
-                            + "canStack) would leave this count unchanged because onLivingDeath returns before "
-                            + "rollStackedLoot ever runs");
+
+            helper.assertTrue(deathFired[0], "the mock player's lethal hit fires a real vanilla LivingDeathEvent");
+            // C-05 的现场取证: 事件抵达时 isAlive 恒 false, 故含存活闸的 canStack 恒拒绝, 只有 canSettleOnDeath 放行。
+            helper.assertFalse(aliveAtDeath[0],
+                    "health is already zero when LivingDeathEvent arrives (vanilla drains HP before calling die)");
+            helper.assertFalse(canStackAtDeath[0],
+                    "canStack (alive-gated) rejects the stack at death time; wiring it into StackDeath is exactly C-05");
+            helper.assertTrue(canSettleAtDeath[0],
+                    "canSettleOnDeath still admits the stack at death time (same exclusions, no alive gate)");
+
+            // 5 只堆叠 = 原版那 1 份 + 本 handler 补的 4 份, 共 5 次独立 roll, 每次生牛肉 1~3 -> 总数必落 [5,15]。
+            // 退回 canStack 作准入则只剩原版 1 份 (<=3), 下界 5 立刻挂。
+            int beefDelta = beefAfter - beefBefore;
+            helper.assertTrue(beefDelta >= 5 && beefDelta <= 15,
+                    "leashed 5-strong stack settles all 5 individuals on a real kill: beef delta in [5,15], got "
+                            + beefDelta);
         } finally {
+            if (deathProbe != null) {
+                MinecraftForge.EVENT_BUS.unregister(deathProbe);
+            }
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // C-05 配套: ONE_PER_KILL 的 setCanceled(true) 修复后才真正执行 —— 必须只剥离 1 只并让堆叠存活, 且不得把
+    // 下游常规优先级监听器 (任务系统的击杀投递就在这一档) 的这一次击杀吞掉或重复投递
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void onePerKillPeelsOneAndKeepsDownstreamKillDelivery(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = new BlockPos(1, 2, 1);
+        ServerPlayer killer = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.ONE_PER_KILL);
+        int[] downstreamDeliveries = {0};
+        Object questLikeProbe = null;
+        try {
+            Cow cow = helper.spawn(EntityType.COW, origin);
+            StackData.setStackSize(cow, 3);
+            StackMerge.applyLabel(cow);
+
+            // 与 quest/QuestEventHooks.onLivingDeath 同一档的探针: 默认优先级 + 默认 receiveCanceled=false,
+            // 且注册时机比它更晚 (MiningDim 装配里 StackingSystem 排在 QuestSystem 之前, 同优先级按注册先后
+            // 派发), 故本探针收得到就意味着任务钩子也收得到。StackDeath 若留在默认优先级, 它会先取消事件,
+            // 本计数恒为 0。
+            questLikeProbe = new Object() {
+                @SubscribeEvent
+                public void onKillProbe(LivingDeathEvent event) {
+                    if (event.getEntity() == cow) {
+                        downstreamDeliveries[0]++;
+                    }
+                }
+            };
+            MinecraftForge.EVENT_BUS.register(questLikeProbe);
+
+            int beefBefore = countItemsOfType(helper, Items.BEEF, origin);
+            cow.invulnerableTime = 0;
+            cow.hurt(level.damageSources().playerAttack(killer), 1000.0F);
+            int beefAfter = countItemsOfType(helper, Items.BEEF, origin);
+
+            // (a) 剥离语义: 堆叠实体存活 (原版移除被 setCanceled 撤销), 堆叠数 3 -> 2, 标签同步刷新。
+            helper.assertTrue(cow.isAlive(), "ONE_PER_KILL keeps the surviving stack alive (vanilla removal undone)");
+            helper.assertTrue(StackData.getStackSize(cow) == 2,
+                    "one individual peeled off: stack size 3 -> 2, got " + StackData.getStackSize(cow));
+            helper.assertTrue(cow.getCustomName() != null && cow.getCustomName().getString().contains("x2"),
+                    "surviving stack label refreshed to x2, got "
+                            + (cow.getCustomName() == null ? "<null>" : cow.getCustomName().getString()));
+
+            // (b) 恰好结算 1 只的战利品 (取消事件后原版那份不再掉, 由本 handler 自行补上唯一一份)。
+            int beefDelta = beefAfter - beefBefore;
+            helper.assertTrue(beefDelta >= 1 && beefDelta <= 3,
+                    "exactly one individual's loot is rolled on a peel kill: beef delta in [1,3], got " + beefDelta);
+
+            // (c) 下游常规优先级监听器不丢不重: 恰一次。StackDeath 跑在 LOWEST 才能保证这一点。
+            helper.assertTrue(downstreamDeliveries[0] == 1,
+                    "a normal-priority, non-receiveCanceled listener (the quest kill hook tier) still gets this "
+                            + "kill exactly once, got " + downstreamDeliveries[0]);
+        } finally {
+            if (questLikeProbe != null) {
+                MinecraftForge.EVENT_BUS.unregister(questLikeProbe);
+            }
             StackingConfig.DROPS_DEATH_MODE.set(prevMode);
         }
         helper.succeed();
@@ -487,6 +599,293 @@ public final class StackingInteractionGameTests {
                         + "with), got discarded=" + discarded);
         helper.assertTrue(saddled.isAlive() && saddled.isSaddled(), "saddled pig survives with its saddle intact");
         helper.assertTrue(!StackData.hasStackData(saddled), "saddled pig never receives stack data");
+        helper.succeed();
+    }
+
+    // ============================================================
+    // job-farmer-stacking-04: 命名牌/猪鞍先拆出单体，结算准入不再被命名/上鞍锁死
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nameTagOnCowStackSplitsAndNamesSingleWithoutLockingSource(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        BlockPos abs = helper.absolutePos(rel);
+        AABB box = new AABB(abs).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            Cow source = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(source, 6);
+            StackMerge.applyLabel(source);
+            ItemStack tag = new ItemStack(Items.NAME_TAG, 2);
+            tag.setHoverName(Component.literal("MooOne"));
+            player.setItemInHand(InteractionHand.MAIN_HAND, tag);
+
+            PlayerInteractEvent.EntityInteract interact =
+                    new PlayerInteractEvent.EntityInteract(player, InteractionHand.MAIN_HAND, source);
+            new StackSplit().onEntityInteract(interact);
+
+            helper.assertTrue(interact.isCanceled(), "手持带自定义名命名牌右键堆叠牛必须取消原交互并拆出单体");
+            helper.assertTrue(player.getMainHandItem().getCount() == 1, "生存模式应消耗 1 个命名牌");
+            helper.assertTrue(StackData.getStackSize(source) == 5,
+                    "源牛堆叠数应减为 5, 实得 " + StackData.getStackSize(source));
+            helper.assertTrue(StackMerge.isSelfAppliedLabel(source),
+                    "源牛名字必须保持系统 x5 标签, 实得 " + source.getCustomName());
+
+            List<Cow> splitCows = cowsBefore.fresh(c -> c != source);
+            helper.assertTrue(splitCows.size() == 1, "必须恰拆出 1 只独立牛, 实得 " + splitCows.size());
+            Cow namedSingle = splitCows.get(0);
+            helper.assertTrue(StackData.getStackSize(namedSingle) == 1
+                            && namedSingle.getCustomName() != null
+                            && "MooOne".equals(namedSingle.getCustomName().getString())
+                            && namedSingle.isPersistenceRequired()
+                            && !StackMerge.canStack(namedSingle),
+                    "拆出个体必须 StackSize=1、持名 MooOne、持久化且不可再合并");
+
+            source.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int beef = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(beef >= 5,
+                    "击杀源堆 x5 (原版 1 + 额外 4 次独立 roll, 每只 1..3 生牛肉) 应至少掉 5 份, 实得 " + beef);
+        } finally {
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void saddleOnAdultPigStackSplitsAndSaddlesSingle(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        EntityBaseline<Pig> pigsBefore = EntityBaseline.capture(level, Pig.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            Pig source = helper.spawn(EntityType.PIG, rel);
+            StackData.setStackSize(source, 4);
+            StackMerge.applyLabel(source);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SADDLE, 1));
+
+            PlayerInteractEvent.EntityInteract interact =
+                    new PlayerInteractEvent.EntityInteract(player, InteractionHand.MAIN_HAND, source);
+            new StackSplit().onEntityInteract(interact);
+
+            helper.assertTrue(interact.isCanceled(), "手持鞍右键成年堆叠猪必须取消原交互并拆出单体");
+            helper.assertTrue(player.getMainHandItem().isEmpty(), "生存模式应消耗 1 个鞍");
+            helper.assertTrue(StackData.getStackSize(source) == 3 && !source.isSaddled(),
+                    "源猪堆应减为 3 且无鞍");
+            List<Pig> splitPigs = pigsBefore.fresh(p -> p != source);
+            helper.assertTrue(splitPigs.size() == 1 && splitPigs.get(0).isSaddled()
+                            && StackData.getStackSize(splitPigs.get(0)) == 1
+                            && !StackMerge.canStack(splitPigs.get(0)),
+                    "拆出猪必须带鞍、StackSize=1 且不可再合并");
+        } finally {
+            pigsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void legacyNamedStackStillSplitsPreservingNameAndSettlesOnDeath(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow legacy = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(legacy, 5);
+            legacy.setCustomName(Component.literal("OldBessie"));
+
+            helper.assertFalse(StackMerge.canStack(legacy), "命名堆叠仍不得参与合并 (canStack=false)");
+            helper.assertTrue(StackMerge.canSettle(legacy) && StackMerge.canSettleOnDeath(legacy),
+                    "老档已命名堆叠必须允许结算与拆分 (canSettle/canSettleOnDeath=true)");
+
+            Animal split = StackSplit.splitOne(level, legacy);
+            helper.assertTrue(StackData.getStackSize(legacy) == 4 && StackData.getStackSize(split) == 1,
+                    "拆分后源堆应为 4、新个体为 1");
+            helper.assertTrue(legacy.getCustomName() != null && "OldBessie".equals(legacy.getCustomName().getString()),
+                    "splitOne 不得覆盖源实体的玩家自定义名, 实得 " + legacy.getCustomName());
+
+            legacy.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int beef = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(beef >= 4,
+                    "击杀老档命名堆叠 x4 必须按 4 只倍增结算 (至少 4 生牛肉), 实得 " + beef);
+        } finally {
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void unnamedNameTagAndBabyPigSaddleDoNotSplitStack(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        EntityBaseline<Animal> animalsBefore = EntityBaseline.capture(level, Animal.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            Cow cow = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(cow, 4);
+            StackMerge.applyLabel(cow);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.NAME_TAG, 1));
+            PlayerInteractEvent.EntityInteract tagEvent =
+                    new PlayerInteractEvent.EntityInteract(player, InteractionHand.MAIN_HAND, cow);
+            new StackSplit().onEntityInteract(tagEvent);
+            helper.assertFalse(tagEvent.isCanceled(), "无自定义名的命名牌不得取消交互或误拆");
+            helper.assertTrue(StackData.getStackSize(cow) == 4, "无名命名牌不得减少堆叠数");
+
+            Pig babyPig = helper.spawn(EntityType.PIG, rel);
+            babyPig.setBaby(true);
+            StackData.setStackSize(babyPig, 4);
+            StackMerge.applyLabel(babyPig);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SADDLE, 1));
+            PlayerInteractEvent.EntityInteract saddleEvent =
+                    new PlayerInteractEvent.EntityInteract(player, InteractionHand.MAIN_HAND, babyPig);
+            new StackSplit().onEntityInteract(saddleEvent);
+            helper.assertFalse(saddleEvent.isCanceled(), "对幼猪使用鞍不得取消交互或误拆");
+            helper.assertTrue(StackData.getStackSize(babyPig) == 4 && !babyPig.isSaddled(),
+                    "幼猪堆叠不得被拆分或上鞍");
+            helper.assertTrue(animalsBefore.fresh().size() == 2,
+                    "两次无效交互均不得生成新实体, 实得 " + animalsBefore.fresh().size());
+        } finally {
+            animalsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // job-farmer-stacking-05: 幼崽堆叠不掉成年战利品且遵循 doMobLoot
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void babyCowStackDeathDropsNoLootWhileAdultStackDoes(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        GameRules.BooleanValue doMobLoot = level.getGameRules().getRule(GameRules.RULE_DOMOBLOOT);
+        boolean prevLoot = doMobLoot.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        doMobLoot.set(true, level.getServer());
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow baby = helper.spawn(EntityType.COW, rel);
+            baby.setBaby(true);
+            StackData.setStackSize(baby, 8);
+            baby.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int babyDrops = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF) || e.getItem().is(Items.LEATHER))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(babyDrops == 0,
+                    "幼牛堆叠 x8 击杀不得掉落任何生牛肉或皮革, 实得 " + babyDrops);
+
+            Cow adult = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(adult, 8);
+            adult.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int adultBeef = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(adultBeef >= 8,
+                    "同条件下成年牛堆叠 x8 击杀应至少掉落 8 份生牛肉, 实得 " + adultBeef);
+        } finally {
+            doMobLoot.set(prevLoot, level.getServer());
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void adultCowStackRespectsDoMobLootFalse(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        GameRules.BooleanValue doMobLoot = level.getGameRules().getRule(GameRules.RULE_DOMOBLOOT);
+        boolean prevLoot = doMobLoot.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.INSTANT_ALL);
+        doMobLoot.set(false, level.getServer());
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow adult = helper.spawn(EntityType.COW, rel);
+            StackData.setStackSize(adult, 8);
+            adult.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+            int lootCount = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF) || e.getItem().is(Items.LEATHER))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(lootCount == 0,
+                    "doMobLoot=false 时成年牛堆叠 x8 击杀不得掉落任何生牛肉或皮革, 实得 " + lootCount);
+        } finally {
+            doMobLoot.set(prevLoot, level.getServer());
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void babyCowStackOnePerKillPeelsWithoutDroppingLoot(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        ServerLevel level = helper.getLevel();
+        BlockPos rel = new BlockPos(1, 2, 1);
+        AABB box = new AABB(helper.absolutePos(rel)).inflate(4.0);
+        StackingConfig.DeathMode prevMode = StackingConfig.DROPS_DEATH_MODE.get();
+        GameRules.BooleanValue doMobLoot = level.getGameRules().getRule(GameRules.RULE_DOMOBLOOT);
+        boolean prevLoot = doMobLoot.get();
+        StackingConfig.DROPS_DEATH_MODE.set(StackingConfig.DeathMode.ONE_PER_KILL);
+        doMobLoot.set(true, level.getServer());
+        EntityBaseline<Cow> cowsBefore = EntityBaseline.capture(level, Cow.class, box);
+        EntityBaseline<ItemEntity> dropsBefore = EntityBaseline.capture(level, ItemEntity.class, box);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Cow baby = helper.spawn(EntityType.COW, rel);
+            baby.setBaby(true);
+            StackData.setStackSize(baby, 3);
+            StackMerge.applyLabel(baby);
+            baby.hurt(level.damageSources().playerAttack(player), 1_000.0F);
+
+            helper.assertTrue(baby.isAlive() && StackData.getStackSize(baby) == 2,
+                    "ONE_PER_KILL 击杀幼牛 x3 应剥离为存活的 x2, 实得 alive="
+                            + baby.isAlive() + ", size=" + StackData.getStackSize(baby));
+            int babyDrops = dropsBefore.fresh(e -> e.getItem().is(Items.BEEF) || e.getItem().is(Items.LEATHER))
+                    .stream().mapToInt(e -> e.getItem().getCount()).sum();
+            helper.assertTrue(babyDrops == 0,
+                    "ONE_PER_KILL 剥离幼牛不得掉落任何生牛肉或皮革, 实得 " + babyDrops);
+        } finally {
+            doMobLoot.set(prevLoot, level.getServer());
+            StackingConfig.DROPS_DEATH_MODE.set(prevMode);
+            dropsBefore.discardFresh();
+            cowsBefore.discardFresh();
+            MockGameTestPlayers.logout(player);
+        }
         helper.succeed();
     }
 }

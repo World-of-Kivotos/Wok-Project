@@ -75,4 +75,9 @@ public interface IInstanceManager {
      * 推进随存档落盘的重置代数并派生该实例的新 seed (F089: 代数只在进程内存里会导致重启后复用同一批种子)。仅主线程。
      */
     long deriveNextResetSeed(long instanceId);
+
+    /**
+     * 将指定实例标记为 {@link GenState#FAILED} 并以异常完成所有挂起的 {@link #allocate} future。仅主线程。
+     */
+    void markFailed(long instanceId);
 }

@@ -94,12 +94,14 @@ public final class MarriageCommands {
             ctx.getSource().sendFailure(Component.translatable("message.miningdim.marriage.self"));
             return 0;
         }
-        proposals.propose(proposer.getUUID(), target.getUUID());
+        boolean created = proposals.propose(proposer.getUUID(), target.getUUID());
         ctx.getSource().sendSuccess(() -> Component.translatable(
                 "message.miningdim.marriage.propose.sent", target.getGameProfile().getName()), false);
-        // 提示对方有人求婚 (actionbar=false, 普通聊天提示)。
-        target.sendSystemMessage(Component.translatable(
-                "message.miningdim.marriage.propose.received", proposer.getGameProfile().getName()));
+        if (created) {
+            // 仅首次建立同一 proposer->target 意向时提示对方，避免重复求婚刷屏 (net-trust-06)。
+            target.sendSystemMessage(Component.translatable(
+                    "message.miningdim.marriage.propose.received", proposer.getGameProfile().getName()));
+        }
         return 1;
     }
 

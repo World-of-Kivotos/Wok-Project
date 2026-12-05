@@ -25,6 +25,8 @@ import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemStackHandler;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** 3x2x2 发电机唯一的状态、库存、热学和内部 FE 权威。 */
 public final class GeneratorBlockEntity extends BlockEntity implements MenuProvider {
@@ -33,6 +35,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
     public static final int SLOT_NICHROME_FUSE = 1;
     public static final int SLOT_COUNT = 2;
     public static final int NBT_SCHEMA_VERSION = 1;
+    private static final Logger LOGGER = LoggerFactory.getLogger("miningdim/power");
 
     private static final String K_SCHEMA_VERSION = "schemaVersion";
     private static final String K_SPEC_ID = "specId";
@@ -64,6 +67,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
     private long extractionTick = Long.MIN_VALUE;
     private int extractedThisTick;
     private boolean loadingInventory;
+    private boolean loggedBufferOverCapacity;
 
     private final ItemStackHandler inventory = new ItemStackHandler(SLOT_COUNT) {
         @Override
@@ -268,7 +272,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
             return;
         }
         if (state == GeneratorState.RUNNING) {
-            tickRunning(serverLevel);
+            tickRunning();
             return;
         }
         int previousRejection = bufferRejectionFe;
@@ -286,11 +290,16 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         }
     }
 
-    private void tickRunning(ServerLevel serverLevel) {
+    private void tickRunning() {
         ItemStack fuel = inventory.getStackInSlot(SLOT_FUEL_CORE);
         if (!isFuelCoreForThisGenerator(fuel)) {
+            if (matchesFuelCoreItem(fuel)) {
+                LOGGER.warn("pausing generator after config lowered fuelCoreDurability pos={} spec={} "
+                                + "damage={} newMaxDamage={} reason=config_change",
+                        worldPosition, spec().id(), fuel.getDamageValue(), fuel.getMaxDamage());
+            }
             state = GeneratorState.IDLE;
-            reactionTickRemainder = 0;
+            // 取放或配置下调导致的暂停不重置 reactionTickRemainder (power-04), 仅满 20 tick 扣耐久或 NBT 重置时归零。
             bufferRejectionFe = 0;
             coolWithoutReaction();
             setChanged();
@@ -299,20 +308,33 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
 
         GeneratorSpec.Runtime runtime = runtime();
         int room = runtime.bufferCapacityFe() - storedFe;
+        int accepted;
         if (room < 0) {
-            throw new IllegalStateException("generator buffer exceeds capacity at " + worldPosition);
+            // 线上下调 peakFePerTick 后容忍存电暂超新容量 (hot-reload-config-datapack-01), 不删电等待电网自然抽走。
+            if (!loggedBufferOverCapacity) {
+                loggedBufferOverCapacity = true;
+                LOGGER.warn("generator buffer exceeds capacity after config change pos={} spec={} "
+                                + "storedFe={} newCapacity={} reason=config_change",
+                        worldPosition, spec().id(), storedFe, runtime.bufferCapacityFe());
+            }
+            accepted = 0;
+        } else {
+            loggedBufferOverCapacity = false;
+            accepted = Math.min(room, runtime.peakFePerTick());
         }
-        int accepted = Math.min(room, runtime.peakFePerTick());
         storedFe += accepted;
         bufferRejectionFe = runtime.peakFePerTick() - accepted;
 
         reactionTickRemainder++;
         if (reactionTickRemainder == 20) {
             reactionTickRemainder = 0;
-            if (fuel.hurt(1, serverLevel.random, null)) {
+            // 直接递增耐久损耗 (power-03), 不走 ItemStack#hurt 以彻底免疫耐久附魔减免。
+            int nextDamage = fuel.getDamageValue() + 1;
+            if (nextDamage >= fuel.getMaxDamage()) {
                 inventory.setStackInSlot(SLOT_FUEL_CORE, ItemStack.EMPTY);
                 state = GeneratorState.IDLE;
             } else {
+                fuel.setDamageValue(nextDamage);
                 setChanged();
             }
         }
@@ -367,7 +389,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
             if (state != GeneratorState.SCRAM) {
                 state = GeneratorState.IDLE;
             }
-            reactionTickRemainder = 0;
+            // 取出/替换燃料芯不重置 20 tick 反应余数 (power-04), 防止每 19 tick 手动取放规避耐久损耗。
             return;
         }
         if (fuseState == GeneratorFuseState.TRIPPED) {
@@ -383,9 +405,12 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         }
     }
 
+    private boolean matchesFuelCoreItem(ItemStack stack) {
+        return stack.getItem() instanceof GeneratorFuelCoreItem fuelCore && fuelCore.spec() == spec();
+    }
+
     private boolean isFuelCoreForThisGenerator(ItemStack stack) {
-        return stack.getItem() instanceof GeneratorFuelCoreItem fuelCore
-                && fuelCore.spec() == spec() && stack.getDamageValue() < stack.getMaxDamage();
+        return matchesFuelCoreItem(stack) && stack.getDamageValue() < stack.getMaxDamage();
     }
 
     private double thermalDelta() {
@@ -586,16 +611,29 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         bufferRejectionFe = tag.getInt(K_BUFFER_REJECTION);
         portRebuildRequired = tag.getBoolean(K_PORT_REBUILD_REQUIRED);
         portLinkVersion = tag.getLong(K_PORT_LINK_VERSION);
-        if (storedFe < 0 || storedFe > bufferCapacityFe() || !Double.isFinite(temperatureC)
+        if (storedFe < 0 || !Double.isFinite(temperatureC)
                 || temperatureC < CableThermics.AMBIENT_C
                 || reactionTickRemainder < 0 || reactionTickRemainder >= 20 || bufferRejectionFe < 0
-                || bufferRejectionFe > runtime().peakFePerTick()
                 || portLinkVersion <= 0L) {
             throw new IllegalStateException("generator NBT values violate runtime contract at " + worldPosition);
         }
+        // 由配置派生的上界在下调后改为 WARN + 迁移钳制 (power-08), 避免 loadStatic 丢弃控制器与槽内物品。
+        GeneratorSpec.Runtime runtime = runtime();
+        int maxBufferFe = runtime.bufferCapacityFe();
+        if (storedFe > maxBufferFe) {
+            LOGGER.warn("clamping generator storedFe pos={} spec={} oldValue={} newValue={} reason=config_change",
+                    worldPosition, spec().id(), storedFe, maxBufferFe);
+            storedFe = maxBufferFe;
+        }
+        int maxPeakFe = runtime.peakFePerTick();
+        if (bufferRejectionFe > maxPeakFe) {
+            LOGGER.warn("clamping generator bufferRejectionFe pos={} spec={} oldValue={} newValue={} reason=config_change",
+                    worldPosition, spec().id(), bufferRejectionFe, maxPeakFe);
+            bufferRejectionFe = maxPeakFe;
+        }
         ItemStack fuel = readOptionalStack(tag, K_FUEL_CORE);
         ItemStack fuse = readOptionalStack(tag, K_NICHROME_FUSE);
-        if (!fuel.isEmpty() && !isFuelCoreForThisGenerator(fuel)) {
+        if (!fuel.isEmpty() && !matchesFuelCoreItem(fuel)) {
             throw new IllegalStateException("generator NBT has wrong fuel core at " + worldPosition);
         }
         if (!fuse.isEmpty() && !fuse.is(PowerRegistry.NICHROME_FUSE.get())) {
@@ -610,9 +648,21 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         if (state == GeneratorState.RUNNING && fuel.isEmpty()) {
             throw new IllegalStateException("running generator has no fuel core at " + worldPosition);
         }
-        if (state == GeneratorState.IDLE && !fuel.isEmpty()) {
+        boolean fuelDepleted = !fuel.isEmpty() && fuel.getDamageValue() >= fuel.getMaxDamage();
+        if (fuelDepleted) {
+            LOGGER.warn("preserving depleted generator fuel core pos={} spec={} damage={} newMaxDamage={} "
+                            + "oldState={} reason=config_change",
+                    worldPosition, spec().id(), fuel.getDamageValue(), fuel.getMaxDamage(), state);
+            if (state == GeneratorState.RUNNING) {
+                state = GeneratorState.IDLE;
+                reactionTickRemainder = 0;
+                bufferRejectionFe = 0;
+            }
+        }
+        if (state == GeneratorState.IDLE && !fuel.isEmpty() && !fuelDepleted) {
             throw new IllegalStateException("idle generator has an active fuel core at " + worldPosition);
         }
+        loggedBufferOverCapacity = false;
         loadingInventory = true;
         try {
             inventory.setStackInSlot(SLOT_FUEL_CORE, fuel);
@@ -634,6 +684,7 @@ public final class GeneratorBlockEntity extends BlockEntity implements MenuProvi
         bufferRejectionFe = 0;
         portRebuildRequired = true;
         portLinkVersion = 1L;
+        loggedBufferOverCapacity = false;
         loadingInventory = true;
         try {
             inventory.setStackInSlot(SLOT_FUEL_CORE, ItemStack.EMPTY);

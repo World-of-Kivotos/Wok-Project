@@ -14,7 +14,7 @@ import net.minecraft.world.entity.Mob;
  * {@code ModList.isLoaded("champions")} 为真时由 ChampionSystem 装配。Champions 未加载 (dev / 未装) 时
  * provider 恒为空, {@link #promote} 直接短路返回, 刷怪照常进行 (无冠军升格), 不抛、不打断刷怪评估。
  *
- * 绑定/解绑只在主线程的启动/停止事件发生, 运行期只读 (volatile 防可见性), 故无需加锁。
+ * 绑定在 mod 注册期一次性完成 (升格器无状态), 运行期只读 (volatile 防可见性), 停服不解绑; {@link #unbind()} 仅保留给测试隔离。
  */
 public final class ChampionSpawnSeam {
 
@@ -42,7 +42,7 @@ public final class ChampionSpawnSeam {
         promoter = impl;
     }
 
-    /** 服务端停止时清空, 防跨存档/跨重启脏引用 (供 ServerStoppingEvent 调用)。 */
+    /** 清空绑定 (仅保留给测试隔离; ChampionSystem#onServerStopping 不解绑无状态进程级升格器)。 */
     public static void unbind() {
         promoter = null;
     }

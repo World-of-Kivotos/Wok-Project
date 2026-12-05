@@ -5,6 +5,8 @@ import com.miningdim.persistence.MiningSavedData;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -260,6 +262,84 @@ public final class RetiredRegionGcGameTests {
                 "坐标必须原样往返, 实得 (" + region.originX() + ", " + region.originZ() + ")");
         helper.assertTrue(region.clearedChunks() == 48,
                 "游标必须一起往返 (否则重启后从 0 重清), 实得 " + region.clearedChunks());
+        helper.succeed();
+    }
+
+    /** mine-instance-09: 8x8 区块 (128x128 格) 退役 region 仅清 64 个区块，且不得误删 X+160 处的邻居区块。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void customSizedRetiredRegionClearsOnlyRecordedChunksAndSparesNeighbor(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        int originX = 11_000_000;
+        int originZ = 0;
+        int sizeBlocks = 8 * 16; // 128 格 = 8 区块
+
+        MiningSavedData scratch = new MiningSavedData();
+        scratch.retireRegion(originX, originZ, sizeBlocks, sizeBlocks);
+        RetiredRegionGc gc = new RetiredRegionGc(level, scratch);
+
+        ChunkPos insideCorner = new ChunkPos((originX >> 4) + 7, (originZ >> 4) + 7);
+        ChunkPos neighborProbe = new ChunkPos((originX + 160) >> 4, originZ >> 4);
+        CompoundTag probe = new CompoundTag();
+        probe.putInt("miningdimGcSizeProbe", 1);
+
+        try {
+            level.getChunkSource().chunkMap.write(insideCorner, probe.copy());
+            level.getChunkSource().chunkMap.write(neighborProbe, probe.copy());
+            level.getChunkSource().chunkMap.flushWorker();
+            helper.assertTrue(level.getChunkSource().chunkMap.read(insideCorner).join().isPresent()
+                            && level.getChunkSource().chunkMap.read(neighborProbe).join().isPresent(),
+                    "前置条件: 区内角点与 X+160 邻居探针均须先落盘");
+
+            int totalCleared = 0;
+            int passes = 0;
+            while (!scratch.retiredRegions().isEmpty() && passes < 32) {
+                totalCleared += gc.runPass();
+                passes++;
+            }
+            level.getChunkSource().chunkMap.flushWorker();
+
+            helper.assertTrue(scratch.retiredRegions().isEmpty(),
+                    "8x8 退役 region 跑满后必须出队, 实跑 " + passes + " 轮");
+            helper.assertTrue(totalCleared == 64 && passes == 4,
+                    "8x8 退役 region 应恰好清 64 个区块 (4 轮), 实得 totalCleared=" + totalCleared
+                            + " passes=" + passes);
+            helper.assertTrue(level.getChunkSource().chunkMap.read(insideCorner).join().isEmpty(),
+                    "8x8 退役 region 最末角点区块 (7,7) 必须被实际清除 (按行宽 8 而非 16)");
+            helper.assertTrue(level.getChunkSource().chunkMap.read(neighborProbe).join().isPresent(),
+                    "mine-instance-09: X 偏移 +160 处的邻居区块不得被 128x128 退役 GC 误删");
+        } finally {
+            level.getChunkSource().chunkMap.write(insideCorner, null);
+            level.getChunkSource().chunkMap.write(neighborProbe, null);
+            level.getChunkSource().chunkMap.flushWorker();
+        }
+        helper.succeed();
+    }
+
+    /** mine-instance-09 (D3 兼容): sizeX/sizeZ 随 NBT 往返，且缺键旧存档回退至 256x256。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void retiredRegionSizeRoundTripsAndLegacyNbtWithoutSizeDefaultsTo256(GameTestHelper helper) {
+        MiningSavedData original = new MiningSavedData();
+        original.retireRegion(13_000_000, 0, 128, 192);
+        CompoundTag saved = original.save(new CompoundTag());
+
+        MiningSavedData reloaded = MiningSavedData.load(saved);
+        MiningSavedData.RetiredRegion custom = reloaded.retiredRegions().get(0);
+        helper.assertTrue(custom.sizeX() == 128 && custom.sizeZ() == 192,
+                "sizeX/sizeZ 必须原样往返 128x192, 实得 " + custom.sizeX() + "x" + custom.sizeZ());
+
+        // 模拟 mine-instance-09 之前仅含 originX/originZ/clearedChunks 的旧存档 NBT。
+        CompoundTag legacyTag = saved.copy();
+        ListTag retiredList = legacyTag.getList("retiredRegions", Tag.TAG_COMPOUND);
+        CompoundTag legacyEntry = retiredList.getCompound(0);
+        legacyEntry.remove("sizeX");
+        legacyEntry.remove("sizeZ");
+
+        MiningSavedData legacyReloaded = MiningSavedData.load(legacyTag);
+        MiningSavedData.RetiredRegion legacy = legacyReloaded.retiredRegions().get(0);
+        helper.assertTrue(legacy.sizeX() == MiningConstants.REGION_SIZE_X
+                        && legacy.sizeZ() == MiningConstants.REGION_SIZE_Z,
+                "缺 sizeX/sizeZ 键的旧存档退役条目必须回退至 256x256, 实得 "
+                        + legacy.sizeX() + "x" + legacy.sizeZ());
         helper.succeed();
     }
 }

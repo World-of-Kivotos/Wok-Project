@@ -44,6 +44,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -471,6 +472,9 @@ public final class MunitionsBenchBlock extends Block implements EntityBlock, Ene
             return InteractionResult.CONSUME;
         }
 
+        if (serverPlayer instanceof FakePlayer) {
+            return InteractionResult.PASS;
+        }
         NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(mainPos));
         return InteractionResult.CONSUME;
     }

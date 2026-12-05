@@ -29,6 +29,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -151,7 +152,7 @@ public final class SeasoningTableBlock extends Block implements EntityBlock {
         if (primaryState.is(this) && !primaryState.getValue(SECONDARY)) {
             ensureSecondary(level, primaryPos, primaryState);
         }
-        if (player instanceof ServerPlayer serverPlayer
+        if (player instanceof ServerPlayer serverPlayer && !(serverPlayer instanceof FakePlayer)
                 && level.getBlockEntity(primaryPos) instanceof SeasoningTableBlockEntity be) {
             NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(primaryPos));
         }

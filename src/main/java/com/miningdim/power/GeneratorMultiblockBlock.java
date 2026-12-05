@@ -36,6 +36,7 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraftforge.common.util.BlockSnapshot;
 import net.minecraftforge.event.ForgeEventFactory;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -242,6 +243,9 @@ public final class GeneratorMultiblockBlock extends Block implements EntityBlock
         }
         // 12 格都打开同一台机器的界面: 原先只认锚点格, 右键其余 11 格客户端照样挥手、服务端却静默不开,
         // 玩家看到的就是"有时打得开、有时打不开"。控制器已由任意一格反查得到, 这里不必再限定格位。
+        if (serverPlayer instanceof FakePlayer) {
+            return InteractionResult.PASS;
+        }
         NetworkHooks.openScreen(serverPlayer, controller, buf -> buf.writeBlockPos(controller.getBlockPos()));
         return InteractionResult.CONSUME;
     }

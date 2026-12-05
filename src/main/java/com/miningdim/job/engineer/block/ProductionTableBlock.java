@@ -26,6 +26,7 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -127,6 +128,9 @@ public final class ProductionTableBlock extends HorizontalDirectionalBlock imple
             return InteractionResult.CONSUME;
         }
 
+        if (serverPlayer instanceof FakePlayer) {
+            return InteractionResult.PASS;
+        }
         NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(pos));
         return InteractionResult.CONSUME;
     }

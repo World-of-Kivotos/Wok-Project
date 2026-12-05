@@ -20,6 +20,7 @@ import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -164,6 +165,9 @@ public final class MarriageSystem implements Subsystem {
         if (state.hasPendingDivorce()) {
             // 公示期冻结开窗 (spec 第六章闸 2): 已提交离婚的关系共享背包全程不可开。
             player.displayClientMessage(Component.translatable("message.miningdim.marriage.divorce.frozen"), true);
+            return;
+        }
+        if (player instanceof FakePlayer) {
             return;
         }
         MarriageBackpackMenu.Provider provider =

@@ -39,6 +39,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -344,7 +345,7 @@ public final class GunsmithAssemblyBenchBlock extends Block implements EntityBlo
         if (be.isAnimating()) {
             serverPlayer.displayClientMessage(
                     Component.translatable("message.miningdim.gunsmith_assembly_bench.busy"), true);
-        } else {
+        } else if (!(serverPlayer instanceof FakePlayer)) {
             NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(mainPos));
         }
         return InteractionResult.CONSUME;

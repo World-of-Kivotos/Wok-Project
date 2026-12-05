@@ -109,6 +109,19 @@ public final class GranaryAcceptanceGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void pendingBinsDoNotCountTowardsTheCellRequirement(GameTestHelper helper) {
+        var shortOfVents = scan(45, 5, 0, 1, 1, 0);
+        helper.assertTrue(GranaryAcceptance.pendingBins(GranaryTier.SHED, shortOfVents) == 1
+                        && !GranaryAcceptance.check(GranaryTier.SHED, shortOfVents).accepted(),
+                "第 5 个囤即使待启用，验收仍需要第 2 扇气窗");
+        for (int invalid : new int[]{-1, 6}) {
+            try {
+                GranaryAcceptance.check(GranaryTier.SHED, shortOfVents, invalid);
+                helper.fail("待启用数越界仍被接受: " + invalid);
+            } catch (IllegalArgumentException expected) {
+                helper.assertTrue(expected.getMessage().contains("pendingBins=" + invalid)
+                                && expected.getMessage().contains("bins=5"), "错误应包含待启用数和总囤数");
+            }
+        }
         // 6 个囤里 3 个待启用: 只有 3 个入册, 格数按 3 算 (27), 气窗仍按屋里的 6 个算 (2 扇)。
         helper.assertTrue(GranaryAcceptance.check(GranaryTier.SHED, scan(27, 6, 0, 1, 2, 0), 3).accepted(),
                 "待启用的囤不占格数要求");

@@ -207,11 +207,10 @@ public final class BrewingStationBlockEntity extends BlockEntity implements Menu
     /**
      * 当下分钟数 (全服统一保鲜时钟): 投料统计/扣料都以它为准 —— 烂料不算数, 扣料先扣最老的。
      *
-     * 只有服务端 tick 会走到这里 ({@link #serverTick} 首行已挡客户端), 客户端渲染不碰配方; level 为空的
-     * 极端时刻退回 0 (即 "看第 0 分钟"), 此时未盖章的新鲜物品既不算烂也不受影响, 不会误伤。
+     * 只有服务端 tick 会走到这里 ({@link #serverTick} 首行已挡客户端), 客户端渲染不碰配方。
      */
     private long nowMinute() {
-        return level instanceof ServerLevel serverLevel ? FreshnessClockData.nowMinute(serverLevel) : 0L;
+        return FreshnessClockData.nowMinute((ServerLevel) level);
     }
 
     /** 输出槽是否可放本轮产物 (空, 或已是同物同章且未满)。粗判 "空或未满堆"; 精确同章合并交给 mergeIntoOutput。 */

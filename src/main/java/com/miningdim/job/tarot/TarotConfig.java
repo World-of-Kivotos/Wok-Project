@@ -1,6 +1,8 @@
 package com.miningdim.job.tarot;
 
 import net.minecraftforge.common.ForgeConfigSpec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * 塔罗师全局旋钮 (TarotReader spec 第七/八/九/十/十三章 PENDING 推荐默认值)。独立 SERVER 级
@@ -16,6 +18,20 @@ import net.minecraftforge.common.ForgeConfigSpec;
 public final class TarotConfig {
 
     public static final ForgeConfigSpec SPEC;
+    private static final Logger LOGGER = LoggerFactory.getLogger("miningdim/tarot");
+    private static final double PROB_EPS = 1.0e-9D;
+
+    /** 已通过跨键不变量校验的高级卡包与合成概率快照 (hot-reload-config-datapack-08)。 */
+    public record ValidatedSnapshot(
+            int advancedDrawCount,
+            double advancedDerivedChance,
+            double craftRSuccess, double craftRReverse, double craftRShatter,
+            double craftSrSuccess, double craftSrReverse, double craftSrShatter,
+            double craftSsrSuccess, double craftSsrReverse, double craftSsrShatter,
+            double craftUrSuccess, double craftUrShatter) {
+    }
+
+    private static volatile ValidatedSnapshot validatedSnapshot = defaultSnapshot();
 
     // ---- 本地测试解锁 ----
     /**
@@ -167,5 +183,76 @@ public final class TarotConfig {
     }
 
     private TarotConfig() {
+    }
+
+    /** 取最近一次通过跨键校验的快照 (未加载或热重载被拒时保持上次合法值/默认值)。 */
+    public static ValidatedSnapshot snapshot() {
+        return validatedSnapshot;
+    }
+
+    /** 开服加载校验 (ModConfigEvent.Loading): 违背跨键不变量时抛异常拒绝加载, 通过则发布新快照。 */
+    public static void validate() {
+        ValidatedSnapshot candidate = readCandidateSnapshot();
+        checkInvariants(candidate);
+        validatedSnapshot = candidate;
+    }
+
+    /**
+     * 运行期热重载校验 (ModConfigEvent.Reloading / hot-reload-config-datapack-08):
+     * Forge 先将新值写入 spec 再派发 Reloading, 故违背不变量时记录 ERROR 并保留上次合法快照。
+     *
+     * @return true=校验通过并已切换新快照; false=校验失败并回退沿用旧快照
+     */
+    public static boolean reload() {
+        ValidatedSnapshot candidate = readCandidateSnapshot();
+        try {
+            checkInvariants(candidate);
+        } catch (IllegalArgumentException e) {
+            LOGGER.error("[miningdim] 塔罗配置热重载被拒绝, 保留上次已校验快照: {}", e.getMessage());
+            return false;
+        }
+        validatedSnapshot = candidate;
+        return true;
+    }
+
+    /** 校验跨键不变量: 高级卡包派生期望 < 1.0 且四档合成概率和 <= 1.0。 */
+    public static void checkInvariants(ValidatedSnapshot s) {
+        double expectation = s.advancedDrawCount() * s.advancedDerivedChance();
+        if (!Double.isFinite(expectation) || expectation >= 1.0D) {
+            throw new IllegalArgumentException(
+                    "advancedDrawCount * advancedDerivedChance must be < 1.0, got "
+                            + s.advancedDrawCount() + " * " + s.advancedDerivedChance() + " = " + expectation);
+        }
+        checkCraftSum("R->SR", s.craftRSuccess(), s.craftRReverse(), s.craftRShatter());
+        checkCraftSum("SR->SSR", s.craftSrSuccess(), s.craftSrReverse(), s.craftSrShatter());
+        checkCraftSum("SSR->UR", s.craftSsrSuccess(), s.craftSsrReverse(), s.craftSsrShatter());
+        checkCraftSum("UR->SHINY", s.craftUrSuccess(), 0.0D, s.craftUrShatter());
+    }
+
+    private static void checkCraftSum(String tier, double success, double reverse, double shatter) {
+        double sum = success + reverse + shatter;
+        if (!Double.isFinite(sum) || success < 0.0D || reverse < 0.0D || shatter < 0.0D || sum > 1.0D + PROB_EPS) {
+            throw new IllegalArgumentException(
+                    "tarot craft probability sum for " + tier + " must be in [0, 1], got " + sum);
+        }
+    }
+
+    private static ValidatedSnapshot readCandidateSnapshot() {
+        return new ValidatedSnapshot(
+                ADVANCED_DRAW_COUNT.get(),
+                ADVANCED_DERIVED_CHANCE.get(),
+                CRAFT_R_SUCCESS.get(), CRAFT_R_REVERSE.get(), CRAFT_R_SHATTER.get(),
+                CRAFT_SR_SUCCESS.get(), CRAFT_SR_REVERSE.get(), CRAFT_SR_SHATTER.get(),
+                CRAFT_SSR_SUCCESS.get(), CRAFT_SSR_REVERSE.get(), CRAFT_SSR_SHATTER.get(),
+                CRAFT_UR_SUCCESS.get(), CRAFT_UR_SHATTER.get());
+    }
+
+    private static ValidatedSnapshot defaultSnapshot() {
+        return new ValidatedSnapshot(
+                3, 0.10D,
+                0.50D, 0.12D, 0.28D,
+                0.40D, 0.12D, 0.36D,
+                0.28D, 0.12D, 0.45D,
+                0.15D, 0.55D);
     }
 }

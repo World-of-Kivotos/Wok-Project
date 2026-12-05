@@ -7,8 +7,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.AABB;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,34 +20,88 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 冠军近场扫描单次共享快照 (F020/F100 收口)。此前 16 个 integration handler 各自独写一份同形状的"按玩家
- * {@value #VIEW_RANGE} 格 AABB 扫全部 LivingEntity 检出冠军"逻辑, 其中 14 个 SCAN_INTERVAL_TICKS=20 的 handler
- * 同余同相位, 每逢 {@code tickCount % 20 == 0} 全部在同一 tick 起跳做重复的全实体扫描, 成本与场上是否真有冠军
- * 无关, 形成每秒一次的主线程尖峰。本类把该扫描收口成单次静态 memo, 消费方改为直接读快照。
+ * 冠军近场扫描单次共享快照 (F020/F100 收口, ops-perf-07 改为已加载冠军事件追踪)。
  *
- * memo 语义: 快照按 {@code server + server.getTickCount()} 复用, 只保证【同一 tick 内】跨 handler 一致; 不同 tick
- * 之间不共享 (下一 tick 的首个消费方即触发重扫)。全部消费方均挂 {@code TickEvent.Phase.END}, 与本类的 memo 判据
- * 同一时间基准, 故此保证在现有接线下是安全的。
- *
- * 已知取舍: 同一 tick 内更早跑的 handler 可能已致死/位移/新召出冠军, 快照不会反映这些变化 —— 消费方必须对
- * {@link Sighting#entity()} 逐条重查 {@code isAlive()}; 同 tick 新召唤出的冠军不在本次快照内, 顺延到下一扫描周期
- * 才会被收录 (与旧的各自独立扫描相比, 这只是把"扫描发生的时刻"从每个 handler 各自的 tick 内固定到该 tick 的
- * 第一次调用, 不改变冠军最终会被扫到的事实)。
+ * 维护已加载冠军实体集 ({@link #LOADED_CHAMPIONS}): 区块重载/换维度经 {@link EntityJoinLevelEvent} 登记,
+ * 升格经 {@link #track} 登记 ({@code MobPressureSystem} 先入世后升格), 离场经 {@link EntityLeaveLevelEvent} 摘除。
+ * 场上无冠军时 {@link #sightings} 直接返回空表, 零实体查询; 有冠军时仅遍历已追踪冠军并比对 {@code level.players()}
+ * 的 {@value #VIEW_RANGE} 格 AABB 交集, 与旧实现判定等价且不再重复扫描普通生物。
  */
 public final class ChampionProximityScanner {
 
     /** 冠军近场扫描半径 (格): 沿用被替换前 16 处独立扫描的统一半径 (公开, 供各 handler javadoc 引用)。 */
     public static final double VIEW_RANGE = 48.0D;
 
+    /** 当前已加载的冠军实体表 (仅服务端主线程读写)。 */
+    private static final Map<UUID, LivingEntity> LOADED_CHAMPIONS = new LinkedHashMap<>();
+
     private static MinecraftServer cachedServer;
     private static int cachedTick = -1;
     private static List<Sighting> cached = List.of();
+    private static long entityScanCount = 0L;
 
-    private ChampionProximityScanner() {
+    public ChampionProximityScanner() {
+    }
+
+    /** 区块重载/跨维度入世的已盖章冠军自动登记; 普通怪 (含先入世后升格的新刷怪) 直接跳过。 */
+    @SubscribeEvent
+    public void onEntityJoinLevel(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide()) {
+            return;
+        }
+        if (!(event.getEntity() instanceof LivingEntity living)) {
+            return;
+        }
+        MiningChampionData data = MiningChampions.get(living).orElse(null);
+        if (data != null && data.isChampion()) {
+            track(living);
+        }
+    }
+
+    /** 实体离场 (死亡/despawn/区块卸载/换维度) 时摘除追踪, 防强实体引用泄漏。 */
+    @SubscribeEvent
+    public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
+        if (event.getLevel().isClientSide()) {
+            return;
+        }
+        untrack(event.getEntity().getUUID());
+    }
+
+    /** 升格盖章后登记已加载冠军 (供 {@link ChampionPromoter#applyChampion} 与事件入口调用)。 */
+    public static void track(LivingEntity entity) {
+        if (entity == null || entity.level().isClientSide() || !entity.isAlive() || entity.isRemoved()) {
+            return;
+        }
+        LOADED_CHAMPIONS.put(entity.getUUID(), entity);
+        invalidateCache();
+    }
+
+    /** 按 UUID 摘除已追踪冠军。 */
+    public static void untrack(UUID entityId) {
+        if (entityId != null && LOADED_CHAMPIONS.remove(entityId) != null) {
+            invalidateCache();
+        }
+    }
+
+    /** 当前已追踪的已加载冠军数量 (诊断/测试用)。 */
+    public static int trackedCount() {
+        return LOADED_CHAMPIONS.size();
+    }
+
+    /** 累计扫描过的候选冠军实体次数; 无冠军时 {@link #sightings} 不递增 (诊断/测试用)。 */
+    public static long debugEntityScanCount() {
+        return entityScanCount;
+    }
+
+    /** 仅清 tick 级快照 memo, 保留已追踪的已加载冠军集合。 */
+    public static void invalidateCache() {
+        cachedServer = null;
+        cachedTick = -1;
+        cached = List.of();
     }
 
     /**
-     * 取当前 tick 的冠军近场快照 (server + tickCount 命中则直接复用, 否则重扫)。
+     * 取当前 tick 的冠军近场快照 (server + tickCount 命中则直接复用, 否则仅遍历已加载冠军集)。
      *
      * @param server 当前服务端
      * @return 本 tick 内可复用的冠军快照列表 (不可变)
@@ -52,47 +110,57 @@ public final class ChampionProximityScanner {
         if (cachedServer == server && cachedTick == server.getTickCount()) {
             return cached;
         }
+        if (LOADED_CHAMPIONS.isEmpty()) {
+            cached = List.of();
+            cachedServer = server;
+            cachedTick = server.getTickCount();
+            return cached;
+        }
         Map<UUID, Sighting> byId = new LinkedHashMap<>();
-        Set<UUID> notChampion = new HashSet<>();
-        for (ServerLevel level : server.getAllLevels()) {
+        Iterator<Map.Entry<UUID, LivingEntity>> it = LOADED_CHAMPIONS.entrySet().iterator();
+        while (it.hasNext()) {
+            LivingEntity entity = it.next().getValue();
+            if (entity == null || !entity.isAlive() || entity.isRemoved()
+                    || !(entity.level() instanceof ServerLevel level)
+                    || level.getServer() != server) {
+                it.remove();
+                continue;
+            }
+            entityScanCount++;
+            MiningChampionData data = MiningChampions.get(entity).orElse(null);
+            if (data == null || !data.isChampion()) {
+                it.remove();
+                continue;
+            }
             List<ServerPlayer> players = level.players();
             if (players.isEmpty()) {
                 continue;
             }
+            AABB entityBox = entity.getBoundingBox();
+            Set<ServerPlayer> viewers = null;
             for (ServerPlayer player : players) {
-                AABB box = player.getBoundingBox().inflate(VIEW_RANGE);
-                for (LivingEntity entity : level.getEntitiesOfClass(LivingEntity.class, box, LivingEntity::isAlive)) {
-                    UUID id = entity.getUUID();
-                    Sighting existing = byId.get(id);
-                    if (existing != null) {
-                        existing.viewers().add(player);
-                        continue;
+                if (player.getBoundingBox().inflate(VIEW_RANGE).intersects(entityBox)) {
+                    if (viewers == null) {
+                        viewers = new HashSet<>();
                     }
-                    if (notChampion.contains(id)) {
-                        continue; // 本 tick 已判过非冠军: 省掉同一实体被重复解析 capability。
-                    }
-                    MiningChampionData data = MiningChampions.get(entity).orElse(null);
-                    if (data == null || !data.isChampion()) {
-                        notChampion.add(id); // 负结果也 memo, 是省掉重复解析的关键。
-                        continue;
-                    }
-                    Sighting sighting = new Sighting(level, entity, data, new HashSet<>());
-                    sighting.viewers().add(player);
-                    byId.put(id, sighting);
+                    viewers.add(player);
                 }
             }
+            if (viewers != null) {
+                byId.put(entity.getUUID(), new Sighting(level, entity, data, viewers));
+            }
         }
-        cached = List.copyOf(byId.values());
+        cached = byId.isEmpty() ? List.of() : List.copyOf(byId.values());
         cachedServer = server;
         cachedTick = server.getTickCount();
         return cached;
     }
 
-    /** 清跨存档强实体引用 (供 {@code ChampionSystem#onServerStopping} 调用; 快照持 ServerLevel/LivingEntity 引用)。 */
+    /** 清跨存档强实体引用 (供 {@code ChampionSystem#onServerStopping} 调用; 快照与追踪表均持强引用)。 */
     public static void reset() {
-        cachedServer = null;
-        cachedTick = -1;
-        cached = List.of();
+        invalidateCache();
+        LOADED_CHAMPIONS.clear();
+        entityScanCount = 0L;
     }
 
     /** 一只冠军本 tick 的只读快照: 所在层 + 实体 + 冠军数据 + 本次扫描中看见它的玩家集。 */

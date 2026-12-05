@@ -48,8 +48,7 @@ public final class GranaryConfig {
             return DEFAULT_BIN_CAP_PER_LEVEL.get(0);
         }
         int index = Math.min(clamped, table.size()) - 1;
-        Integer value = table.get(index);
-        return value == null || value <= 0 ? DEFAULT_BIN_CAP_PER_LEVEL.get(0) : value;
+        return table.get(index);
     }
 
     /** 每个储粮囤几格。 */

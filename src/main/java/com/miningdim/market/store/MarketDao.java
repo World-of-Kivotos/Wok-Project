@@ -144,4 +144,23 @@ public interface MarketDao {
 
     /** 全部 admin 覆盖 (item_id -&gt; v0); 供 admin 面板列出当前覆盖与 resolver 批量取用。 */
     java.util.Map<String, Long> allBaseValues();
+
+    /**
+     * 按页查某卖家的挂单 (net-trust-04, 按 created_at DESC, id DESC 稳定排序)。
+     * 保留原 {@link #listingsBySeller(UUID, String)} 签名不动; 默认实现供仅测其它方法的测试替身复用。
+     */
+    default List<ListingRow> listingsBySellerPage(UUID seller, String statusOrNull, int offset, int limit) {
+        List<ListingRow> all = listingsBySeller(seller, statusOrNull);
+        if (offset >= all.size() || limit <= 0) {
+            return List.of();
+        }
+        int start = Math.max(0, offset);
+        int end = (int) Math.min(all.size(), (long) start + limit);
+        return List.copyOf(all.subList(start, end));
+    }
+
+    /** 统计某卖家的挂单总数 (net-trust-04, 与 {@link #listingsBySellerPage} 同 WHERE)。 */
+    default int countListingsBySeller(UUID seller, String statusOrNull) {
+        return listingsBySeller(seller, statusOrNull).size();
+    }
 }

@@ -25,6 +25,7 @@ import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.event.config.ModConfigEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +77,16 @@ public final class TarotSystem implements Subsystem {
         net.minecraftforge.fml.ModLoadingContext.get().registerConfig(
                 net.minecraftforge.fml.config.ModConfig.Type.SERVER,
                 TarotConfig.SPEC, "miningdim-tarot.toml");
+        modBus.addListener((ModConfigEvent.Loading event) -> {
+            if (event.getConfig().getSpec() == TarotConfig.SPEC) {
+                TarotConfig.validate();
+            }
+        });
+        modBus.addListener((ModConfigEvent.Reloading event) -> {
+            if (event.getConfig().getSpec() == TarotConfig.SPEC) {
+                TarotConfig.reload();
+            }
+        });
 
         // forge 运行期事件 (datapack 重载 / tick / 玩家生命周期清理)。
         forgeBus.register(this);
@@ -266,11 +277,14 @@ public final class TarotSystem implements Subsystem {
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
-        // 清运行期态防跨存档脏引用 (与 MiningServices.reset / JobServices.reset 同纪律)。
+        // Forge 先发 ServerStoppingEvent、后在 stopServer() 里触发 PlayerLoggedOutEvent；
+        // 必须先经 cancelAll 退还演出中卡牌给在线玩家，再清空残余条目与冷却 (server-lifecycle-statics-03)。
+        // 保留 TarotRuntime 进程级静态绑定 (server-lifecycle-statics-04):
+        // 单人/局域网同进程二次进档不会重跑 register(), 停服 reset 会导致用牌/开包/合成全部报错。
         // 经济门面引用由 economy 子系统经 EconomyServices.reset 自清 (本职业不再持悬空 seam)。
+        castManager.cancelAll(event.getServer());
         castManager.clear();
         cooldown.clearAll();
-        TarotRuntime.reset();
     }
 
     private void cleanup(ServerPlayer player) {

@@ -16,6 +16,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.items.ItemHandlerHelper;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 
 import java.util.ArrayDeque;
@@ -64,7 +65,7 @@ public final class TarotPackItem extends Item {
         if (level.isClientSide) {
             return InteractionResultHolder.success(stack);
         }
-        if (!(player instanceof ServerPlayer serverPlayer)) {
+        if (!(player instanceof ServerPlayer serverPlayer) || serverPlayer instanceof FakePlayer) {
             return InteractionResultHolder.pass(stack);
         }
         if (!bindOrValidate(stack, serverPlayer)) {

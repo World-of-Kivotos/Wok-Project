@@ -55,7 +55,7 @@
   消费点拦截（市场；卖麦、酿酒台与任务上交已接线）；机器输出合并取最老；放置食物记录的**取份继承**（第三方盛宴那一路，
   随兼容分片接）；
   FD / BnC / refurbished 兼容 mixin（走可选配置）；类别标签工程的第三方条目；
-  物品栏保鲜条与 WebUI 物品详情贡献者；粮仓在 `wok-job-farmer`。
+  物品悬停提示与 WebUI 物品详情贡献者。粮仓在 `wok-job-farmer`。
 
 本模块不负责：
 
@@ -160,9 +160,10 @@ freshness/
   FreshnessShelfLives.java  服务端同步载荷和客户端显示快照
   FreshnessSyncS2C.java     时钟与保质期的同步包（S2C）
   FreshnessSync.java        登录推一次 + 每 600 tick 校准
-  FreshnessDisplay.java     条长 / 标签 / 档位（两端共用的纯算术）
+  FreshnessDisplay.java     剩余比例 / 标签 / 档位（两端共用的纯算术）
   FreshnessReminder.java    快捷栏提醒的冷却与「快烂了」判据
-  client/                   客户端六个类（缓存、客户端配置、装饰器、tooltip、action bar、装配）
+  client/                   FreshnessClientConfig、FreshnessClientSetup、FreshnessClientState、
+                            FreshnessHudReminder、FreshnessTooltipHandler
   FreshnessContainers.java  「哪些容器参与合并」的唯一判据
   mixin/AbstractContainerMenuMixin.java  Shift 快移的同种合并（mixin #9）
   FreshnessProcessing.java  加工继承的纯策略（取最差、加热加成、封顶、下限、停表取大）
@@ -182,7 +183,6 @@ freshness/
   item/                     freshness_rot
   mixin/                    合成格 / 熔炉三件套 / 漏斗 / 背包入包 / 配方书 / Shift 快移 / 营火（原版目标）
   mixin/compat/             计划：FD、BnC、refurbished（可选配置）
-  client/                   计划：物品栏保鲜条、剩余数字、快捷栏提醒
 ```
 
 ## 7. 验证清单
@@ -231,8 +231,7 @@ freshness/
   - 线格式：编码再解码逐字还原；越界保质期钳到 1..8760、档位越界按试运行算、长度不符退回出厂默认值
     （网络来的东西一律当不可信）。
   - 同一进程内，服务端结算和发包读取本世界配置，客户端提示读取同步快照。多个物品临期时，快捷栏提示剩余时间最短的一件。
-  - 显示算术：条长 = 剩余 ÷ 保质期（上限 1、烂了是 0、没有保质期不画）、标签 `rot` / `<1h` / `5h` / `2d`、
-    档位阈值 24 / 6 小时、不腐烂的东西是 UNTIMED 且不画。
+  - 纯函数验证剩余比例、短标签和 24 / 6 小时档位。物品格不绘制比例条或数字，悬停显示类别、保质期和剩余时间。
   - 提醒频率：第一次提醒、同一小时内不再提醒、满一小时可以再提醒；只提醒"还没烂、但一小时内会烂"的东西；
     每 20 tick 扫一次。
 - `FreshnessRecipeFilterGameTests`（batch `freshness_recipes`，5 条）

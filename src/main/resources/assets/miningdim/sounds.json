@@ -321,5 +321,125 @@
         "stream": false
       }
     ]
+  },
+  "tablet.holster": {
+    "subtitle": "subtitles.miningdim.tablet.holster",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/holster",
+        "volume": 1.00,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.draw": {
+    "subtitle": "subtitles.miningdim.tablet.draw",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/draw",
+        "volume": 1.00,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.grip": {
+    "subtitle": "subtitles.miningdim.tablet.grip",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/grip",
+        "volume": 0.98,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.power": {
+    "subtitle": "subtitles.miningdim.tablet.power",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/power",
+        "volume": 1.00,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.boot": {
+    "subtitle": "subtitles.miningdim.tablet.boot",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/boot",
+        "volume": 0.39,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.ready": {
+    "subtitle": "subtitles.miningdim.tablet.ready",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/ready",
+        "volume": 0.33,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.search": {
+    "subtitle": "subtitles.miningdim.tablet.search",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/search",
+        "volume": 0.93,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.zoom": {
+    "subtitle": "subtitles.miningdim.tablet.zoom",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/zoom",
+        "volume": 0.91,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.sleep": {
+    "subtitle": "subtitles.miningdim.tablet.sleep",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/sleep",
+        "volume": 0.44,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.stow": {
+    "subtitle": "subtitles.miningdim.tablet.stow",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/stow",
+        "volume": 1.00,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.raise": {
+    "subtitle": "subtitles.miningdim.tablet.raise",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/raise",
+        "volume": 1.00,
+        "stream": false
+      }
+    ]
+  },
+  "tablet.rustle": {
+    "subtitle": "subtitles.miningdim.tablet.rustle",
+    "sounds": [
+      {
+        "name": "miningdim:tablet/rustle",
+        "volume": 0.83,
+        "stream": false
+      }
+    ]
   }
 }

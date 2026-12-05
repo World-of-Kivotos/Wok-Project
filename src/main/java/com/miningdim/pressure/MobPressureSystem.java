@@ -5,6 +5,7 @@ import com.miningdim.core.IInstanceManager;
 import com.miningdim.core.IMiningConfig;
 import com.miningdim.core.IMiningNetwork;
 import com.miningdim.core.InstanceState;
+import com.miningdim.core.MiningAbuseSeam;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.core.MiningServices;
 import com.miningdim.core.MobInstanceTag;
@@ -24,7 +25,10 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStartingEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
@@ -77,11 +81,36 @@ public final class MobPressureSystem {
     /** 怪物所属实例标记的反查表 (mob UUID -> instanceId), 供死亡回收计数 (10.5 step6)。 */
     private final Map<UUID, Long> mobInstanceIndex = new ConcurrentHashMap<>();
 
-    /** 各实例刷怪调度态 (instanceId -> 下次可刷怪 tick + 各玩家身后刷怪冷却)。 */
+    /** 各实例刷怪调度态 (instanceId -> 各玩家下次可刷怪 tick + 身后刷怪冷却)。 */
     private final Map<Long, InstanceSpawnState> spawnStates = new ConcurrentHashMap<>();
 
     /** danger 计算核心 + 每玩家压力态注册表。本子系统自持。 */
     private final Danger danger = new Danger();
+
+    /** 尚未首次 onEnter 的玩家暂存的声东击西冻结截止 tick (首次 onEnter 时取 max 消费并移除)。 */
+    private final Map<UUID, Long> pendingSpawnFreeze = new ConcurrentHashMap<>();
+
+    @SubscribeEvent
+    public void onServerStarting(ServerStartingEvent event) {
+        pendingSpawnFreeze.clear();
+        PressureSpawnFreeze.bind(this::requestSpawnFreeze);
+    }
+
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        PressureSpawnFreeze.unbind();
+        pendingSpawnFreeze.clear();
+    }
+
+    /** 推进玩家的压力刷怪冻结截止 tick (取较大值)；若尚未 onEnter 则暂存待首次入区合并。 */
+    void requestSpawnFreeze(UUID playerId, long untilTick) {
+        PlayerMiningData data = danger.get(playerId);
+        if (data != null) {
+            data.setSpawnFreezeUntil(Math.max(data.spawnFreezeUntil(), untilTick));
+        } else {
+            pendingSpawnFreeze.merge(playerId, untilTick, Math::max);
+        }
+    }
 
     // ---- 主循环: 每 tick 末驱动, 内部按评估周期节流 (DG-4) ----
 
@@ -132,19 +161,35 @@ public final class MobPressureSystem {
      * 对单个矿山内玩家推进压力评估 + 刷怪 (10.2/10.3/10.4 主路径)。
      * 不在任何实例 region (缓冲带/隔层) 或实例 active=false 的玩家跳过并清其压力态 (12.7)。
      */
-    private void tickPlayer(ServerPlayer player, ServerLevel mining, IInstanceManager instances,
-                            IMiningConfig config, IMiningNetwork network, long now, int evalInterval) {
+    void tickPlayer(ServerPlayer player, ServerLevel mining, IInstanceManager instances,
+                    IMiningConfig config, IMiningNetwork network, long now, int evalInterval) {
+        UUID playerId = player.getUUID();
         InstanceState instance = instances.regionAt(player.getBlockX(), player.getBlockZ());
         if (instance == null || !instance.active()) {
-            danger.onLeave(player.getUUID());
+            recordLiveLeaveAndClear(player, now);
             return;
         }
 
-        PlayerMiningData data = danger.get(player.getUUID());
+        PlayerMiningData data = danger.get(playerId);
         if (data == null || data.instanceId() != instance.instanceId()) {
-            // 首次观测或跨实例移动: 初始化压力态并起冻结窗口 (14.2 步骤 11 / 11.7)。
-            data = danger.onEnter(player.getUUID(), instance.instanceId(), now);
-            data.setSpawnFreezeUntil(now + SPAWN_FREEZE_TICKS);
+            if (data != null) {
+                recordLiveLeaveAndClear(player, now);
+            }
+            // 首次观测或跨实例移动: 初始化压力态; 18.5 冷却内同实例重入保留 danger 且不重赠 200t 出生冻结。
+            data = danger.onEnter(playerId, instance.instanceId(), now);
+            float retained = MiningAbuseSeam.computeReentryDanger(player, instance.instanceId(), 0.0f, now);
+            if (retained > 0.0f) {
+                Difficulty initialZone = Danger.zoneAt(player, instance.difficulty());
+                data.setTWin(Danger.invertTWinForDanger(initialZone, retained, 0.0f, config));
+                data.setDanger(retained);
+                data.setSpawnFreezeUntil(0L);
+            } else {
+                data.setSpawnFreezeUntil(now + SPAWN_FREEZE_TICKS);
+            }
+            Long pendingUntil = pendingSpawnFreeze.remove(playerId);
+            if (pendingUntil != null) {
+                data.setSpawnFreezeUntil(Math.max(data.spawnFreezeUntil(), pendingUntil));
+            }
         }
 
         // 按评估周期节流 (DG-4): 未到周期不重算 danger, 也不刷怪。
@@ -155,12 +200,11 @@ public final class MobPressureSystem {
         // zone 项按玩家实际所处难度子盒取 (10.2 zone 随实际 Y 变), 回退实例难度。
         Difficulty zone = Danger.zoneAt(player, instance.difficulty());
 
-        // 矿物富集度: 矿物子系统尚无 core 门面暴露富集度, 暂以 0 计入 oreTerm。
-        // 信息缺口: 需 core 增设读矿物富集度的门面 (如 IOreService.localOreRichness(level,pos)); 待其提供后接入。
+        // 矿物富集度: 暂无 IOreService 富集度门面, 配置键 danger.weightOreRichness 保留不动, 本项恒按 0 计。
         float oreRichness01 = 0.0f;
 
-        // 活跃判定: 玩家在 region 内即视为作业 (移动/挖掘细分待行为事件接入, 此处按在区作业累积)。
-        boolean activeInRegion = true;
+        // 18.4 反挂机: AFK 冻结态视为非活跃 (tWin 不再累积且跳过刷怪)。
+        boolean activeInRegion = !MiningAbuseSeam.isAfkFrozen(player);
 
         // 职业 danger 时间项系数 (Major 缺陷四): 经 pressure 自有 seam 取 (矿工耐压等职业子系统启动期 bind),
         // 缩放 tWin 累积/衰减。未接线 / 非耐压职业返回 1.0 (无缩放)。不硬 import 职业实现类 (模块化铁律 2)。
@@ -173,16 +217,16 @@ public final class MobPressureSystem {
         network.sendDanger(player, instance.instanceId(), dangerValue, (float) config.dangerMax(),
                 tier.hudTier(), tier.lightDimFactor());
 
-        // 冻结期不主动刷怪 (11.7); SAFE 档不刷怪 (10.4)。
-        if (data.inSpawnFreeze(now) || !tier.spawns()) {
+        // 冻结期 / AFK 冻结 (18.4) / SAFE 档 (10.4) 均不主动刷怪。
+        if (data.inSpawnFreeze(now) || !activeInRegion || !tier.spawns()) {
             return;
         }
 
         InstanceSpawnState ss = spawnStates.computeIfAbsent(instance.instanceId(), id -> new InstanceSpawnState());
-        if (now < ss.nextSpawnTick) {
-            return; // 刷怪间隔未到
+        if (!ss.spawnAllows(playerId, now)) {
+            return; // 该玩家刷怪间隔未到
         }
-        ss.nextSpawnTick = now + tier.spawnIntervalTicks();
+        ss.scheduleNextSpawn(playerId, now + tier.spawnIntervalTicks());
 
         spawnWave(player, mining, instance, tier, config, ss, now);
     }
@@ -232,12 +276,9 @@ public final class MobPressureSystem {
             // creeper 必须走身后约束 (9.7); 其余按 behindChance 决定是否身后刷。
             boolean behind = type == EntityType.CREEPER || (behindEnabled && rng.nextDouble() < behindChance);
 
-            if (behind) {
-                // 身后刷怪同玩家冷却 (9.7: >= 100 tick)。冷却内不刷身后怪, 本只跳过。
-                long last = ss.behindCooldown.getOrDefault(player.getUUID(), Long.MIN_VALUE);
-                if (now - last < BEHIND_COOLDOWN_TICKS) {
-                    continue;
-                }
+            // 身后刷怪同玩家冷却 (9.7: >= 100 tick)。冷却内不刷身后怪, 本只跳过。
+            if (behind && !ss.behindAllows(player.getUUID(), now)) {
+                continue;
             }
 
             BlockPos point = behind
@@ -253,7 +294,7 @@ public final class MobPressureSystem {
             }
 
             if (behind) {
-                ss.behindCooldown.put(player.getUUID(), now);
+                ss.recordBehind(player.getUUID(), now);
                 // 方位提示音 (9.7 必须有提示音 / TR-1): 从生成点播声给玩家听声辨位。
                 mining.playSound(null, point.getX() + 0.5, point.getY() + 0.5, point.getZ() + 0.5,
                         SoundEvents.CREEPER_PRIMED, SoundSource.HOSTILE, 1.0f, 1.0f);
@@ -445,15 +486,66 @@ public final class MobPressureSystem {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        danger.onLeave(event.getEntity().getUUID());
+        if (event.getEntity() instanceof ServerPlayer player) {
+            recordLiveLeaveAndClear(player, player.serverLevel().getGameTime());
+        } else {
+            clearPlayerPressureAndSchedule(event.getEntity().getUUID());
+        }
     }
 
     @SubscribeEvent
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
-        // 离开矿山维度即清压力态 (再进入时 onEnter 重置)。
+        // 活体离开矿山维度: 记录离区 danger (供 18.5 重入保留) 再清压力态与刷怪节拍。
         if (event.getFrom().equals(MiningConstants.MINING_LEVEL)) {
-            danger.onLeave(event.getEntity().getUUID());
+            if (event.getEntity() instanceof ServerPlayer player) {
+                recordLiveLeaveAndClear(player, player.serverLevel().getGameTime());
+            } else {
+                clearPlayerPressureAndSchedule(event.getEntity().getUUID());
+            }
         }
+    }
+
+    @SubscribeEvent
+    public void onPlayerDeath(LivingDeathEvent event) {
+        // 18.6 死亡清零由 EconomySystem#onDeath 写入 0.0f; 此处只清内存压力态与节拍, 绝不调 recordInstanceLeave 覆盖 0.0f。
+        if (event.getEntity() instanceof ServerPlayer player
+                && player.level().dimension().equals(MiningConstants.MINING_LEVEL)) {
+            clearPlayerPressureAndSchedule(player.getUUID());
+        }
+    }
+
+    /** 活体离区/换维/登出: 若仍有压力态, 先写入 18.5 离区记录, 再清压力态与刷怪节拍。 */
+    private void recordLiveLeaveAndClear(ServerPlayer player, long now) {
+        UUID playerId = player.getUUID();
+        PlayerMiningData prev = danger.get(playerId);
+        if (prev != null) {
+            MiningAbuseSeam.recordInstanceLeave(player, prev.instanceId(), now, prev.danger());
+            clearSpawnSchedule(prev.instanceId(), playerId);
+            danger.onLeave(playerId);
+        }
+        pendingSpawnFreeze.remove(playerId);
+    }
+
+    /** 清理玩家压力态及其在当前实例的刷怪节拍条目 (死亡路径专用, 不覆盖 EconomySystem 记录的 0.0f)。 */
+    private void clearPlayerPressureAndSchedule(UUID playerId) {
+        PlayerMiningData prev = danger.get(playerId);
+        if (prev != null) {
+            clearSpawnSchedule(prev.instanceId(), playerId);
+        }
+        danger.onLeave(playerId);
+        pendingSpawnFreeze.remove(playerId);
+    }
+
+    private void clearSpawnSchedule(long instanceId, UUID playerId) {
+        InstanceSpawnState ss = spawnStates.get(instanceId);
+        if (ss != null) {
+            ss.clearNextSpawn(playerId);
+        }
+    }
+
+    /** 仅供同包回归测试读取某实例的刷怪调度态。 */
+    InstanceSpawnState spawnStateForTest(long instanceId) {
+        return spawnStates.get(instanceId);
     }
 
     /**
@@ -472,10 +564,49 @@ public final class MobPressureSystem {
 
     // ---- 每实例刷怪调度态 ----
 
-    private static final class InstanceSpawnState {
-        /** 下次允许刷怪的 tick (按 tier 间隔推进)。 */
-        long nextSpawnTick = Long.MIN_VALUE;
-        /** 各玩家身后刷怪上次落地 tick (9.7 同玩家冷却)。 */
-        final Map<UUID, Long> behindCooldown = new HashMap<>();
+    static final class InstanceSpawnState {
+        /** 各玩家下次允许刷怪的 tick (按各自 tier 间隔独立推进, DG-3 / 10.4)。 */
+        private final Map<UUID, Long> nextSpawnTick = new HashMap<>();
+        /** 各玩家身后刷怪上次落地 tick (9.7 同玩家冷却); 无条目即该玩家从未刷过身后怪。 */
+        private final Map<UUID, Long> behindCooldown = new HashMap<>();
+
+        /** 该玩家此刻是否允许进入下一波刷怪 (无条目取 Long.MIN_VALUE, 首次恒放行且无减法溢出)。 */
+        boolean spawnAllows(UUID playerId, long now) {
+            return now >= nextSpawnTick.getOrDefault(playerId, Long.MIN_VALUE);
+        }
+
+        /** 推进该玩家自己的下次刷怪 tick (不影响同实例其他玩家)。 */
+        void scheduleNextSpawn(UUID playerId, long nextTick) {
+            nextSpawnTick.put(playerId, nextTick);
+        }
+
+        /** 玩家离区/换维/登出/死亡时移除其刷怪节拍条目, 防止 UUID 泄漏与残留冷却。 */
+        void clearNextSpawn(UUID playerId) {
+            nextSpawnTick.remove(playerId);
+        }
+
+        /** 读取该玩家下次刷怪 tick (无条目返回 Long.MIN_VALUE; 供回归测试校验)。 */
+        long nextSpawnTickOf(UUID playerId) {
+            return nextSpawnTick.getOrDefault(playerId, Long.MIN_VALUE);
+        }
+
+        /**
+         * 身后刷怪冷却放行判据 (9.7 同玩家 >= 100 tick)。判据与冷却表在同一处, 调用方不得另写一份减法。
+         *
+         * 【关键】必须先判"从未刷过身后怪"这个哨兵再做减法: 缺条目时 last 是 Long.MIN_VALUE,
+         * 直接写 {@code now - last < BEHIND_COOLDOWN_TICKS} 会在任何现实正 gameTime 上整数溢出成大负数,
+         * 恒小于冷却 -> 首次必被跳过 -> 冷却时间戳永远写不进表 -> 该玩家身后刷怪永久死锁。后果是
+         * spawnWave 里被无条件判为身后刷的苦力怕 (creeper 必走 9.7) 在压力刷怪波中零产出。
+         * 范式同 {@code DynamicTrapEngine.cooldownAllows} 的哨兵先判等。
+         */
+        boolean behindAllows(UUID playerId, long now) {
+            long last = behindCooldown.getOrDefault(playerId, Long.MIN_VALUE);
+            return last == Long.MIN_VALUE || now - last >= BEHIND_COOLDOWN_TICKS;
+        }
+
+        /** 记录该玩家本次身后刷怪落地 tick (冷却起算点), 仅在怪真正落地后调用。 */
+        void recordBehind(UUID playerId, long now) {
+            behindCooldown.put(playerId, now);
+        }
     }
 }

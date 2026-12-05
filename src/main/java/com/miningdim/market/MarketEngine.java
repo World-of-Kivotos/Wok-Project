@@ -135,30 +135,26 @@ public final class MarketEngine {
         // (admin 覆盖层 / 市场中位数兜底见后续 commit)。先查后扣 (tryCharge 余额不足返 false -> 抛, 此时未托管未动库存)。
         OptionalLong baseValue = baseValues.resolve(itemId);
         long listFee = MarketFee.listingFee(baseValue, unitPrice, count);
-        IEconomyService economy = EconomyServices.economyService();
-        if (!economy.tryCharge(seller, Currency.CREDIT, listFee)) {
-            throw new IllegalStateException("信用点不足以支付挂单手续费 (需 " + listFee + ", 挂单未创建)");
-        }
-        // listFee 蒸发 = sink (不 grant 给任何人, 反通胀)。
-
-        /*
-         * 托管: 序列化"单位物品 ItemStack(item, count)"的 NBT (整 stack 含 NBT, 但 count 收紧为挂单量),
-         * 落库成功之后才从卖家库存精确扣 count 个。
-         *
-         * 扣库存必须排在 insertListing 之后: 挂单期物品的唯一所在就是 listings 那一行, 先扣再落库的话,
-         * insertListing 抛 (磁盘满 / 库被锁) 时物品既不在背包也不在库里 —— 连同已扣的手续费一起蒸发,
-         * 而玩家手上没有任何凭据。反过来先落库后扣, 最坏情况是"库里有行、背包还剩着", 那是可查可对账的。
-         *
-         * 序列化仍排在最前 (它失败则什么都没发生)。手续费那一段仍有独立的窗口: tryCharge 已扣而
-         * insertListing 抛时费收不回 —— 彻底消除要把扣费与落库裹进同一个跨存储事务, 属经济层改动,
-         * 见 PR 描述的遗留说明。本次先把损失面从"物品+手续费"收窄到"手续费"。
-         */
         ItemStack escrow = stack.copy();
         escrow.setCount(count);
         byte[] nbt = serializeStack(escrow);
 
-        long listingId = dao.insertListing(seller.getUUID(), seller.getName().getString(),
-                itemId, nbt, count, unitPrice, MarketConstants.CURRENCY_CREDIT, System.currentTimeMillis());
+        /*
+         * 托管与手续费同事务: 序列化排在事务之前 (失败则未开事务、未动余额与库存); 扣挂单费与 insertListing
+         * 复用统一 SQLite 连接裹进同一个 economy.inTransaction, 任一步抛异常都会整体回滚, 不再留下
+         * "手续费已扣但挂单未落库"的窗口 (listFee 蒸发 = sink, 不 grant 给任何人)。
+         *
+         * 扣库存仍排在事务提交之后: 挂单期物品的唯一所在就是 listings 那一行, 落库失败时卖家背包一件不少。
+         * 进程在事务已提交而玩家 .dat 尚未落盘的强杀窗口属 docs-open-items-08, 本处不擅自触发 PlayerList 落盘。
+         */
+        IEconomyService economy = EconomyServices.economyService();
+        long listingId = economy.inTransaction(() -> {
+            if (listFee > 0L && !economy.tryCharge(seller, Currency.CREDIT, listFee)) {
+                throw new IllegalStateException("信用点不足以支付挂单手续费 (需 " + listFee + ", 挂单未创建)");
+            }
+            return dao.insertListing(seller.getUUID(), seller.getName().getString(),
+                    itemId, nbt, count, unitPrice, MarketConstants.CURRENCY_CREDIT, System.currentTimeMillis());
+        });
         stack.shrink(count);
         return new PlaceResult(listingId, listFee);
     }
@@ -351,6 +347,16 @@ public final class MarketEngine {
     /** 某卖家的挂单 (契约第 6 节 market.mine; statusOrNull=null 取全部状态, "ACTIVE" 取在售)。 */
     public List<ListingRow> listingsBySeller(UUID seller, String statusOrNull) {
         return dao.listingsBySeller(seller, statusOrNull);
+    }
+
+    /** 某卖家的分页挂单 (net-trust-04, 保留原 listingsBySeller 签名不动)。 */
+    public List<ListingRow> listingsBySellerPage(UUID seller, String statusOrNull, int offset, int limit) {
+        return dao.listingsBySellerPage(seller, statusOrNull, offset, limit);
+    }
+
+    /** 某卖家的挂单总条数 (net-trust-04, 供 market.mine 返回 total)。 */
+    public int countListingsBySeller(UUID seller, String statusOrNull) {
+        return dao.countListingsBySeller(seller, statusOrNull);
     }
 
     /** 该玩家参与的成交流水 (买/卖任一侧), 按时间倒序分页 (market.history)。 */

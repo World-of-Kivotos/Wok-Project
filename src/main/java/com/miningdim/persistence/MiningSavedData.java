@@ -41,6 +41,8 @@ public final class MiningSavedData extends SavedData {
     private static final String K_RETIRED_REGIONS = "retiredRegions";
     private static final String K_RETIRED_ORIGIN_X = "originX";
     private static final String K_RETIRED_ORIGIN_Z = "originZ";
+    private static final String K_RETIRED_SIZE_X = "sizeX";
+    private static final String K_RETIRED_SIZE_Z = "sizeZ";
     private static final String K_RETIRED_CURSOR = "clearedChunks";
 
     /** 持久自增主键, 从 1 起 (0 保留为"无效/未分配"语义)。绝不复用已销毁 id (12.4)。 */
@@ -93,15 +95,20 @@ public final class MiningSavedData extends SavedData {
      */
     private final java.util.List<RetiredRegion> retiredRegions = new java.util.ArrayList<>();
 
-    /** 一块待回收的退役 region: 原点 + 已清区块数游标。 */
+    /** 一块待回收的退役 region: 原点 + 实际方块尺寸 (16 的正整数倍) + 已清区块数游标。 */
     public static final class RetiredRegion {
         private final int originX;
         private final int originZ;
+        private final int sizeX;
+        private final int sizeZ;
         private int clearedChunks;
 
-        RetiredRegion(int originX, int originZ, int clearedChunks) {
+        RetiredRegion(int originX, int originZ, int sizeX, int sizeZ, int clearedChunks) {
+            validateRetiredSize(sizeX, sizeZ);
             this.originX = originX;
             this.originZ = originZ;
+            this.sizeX = sizeX;
+            this.sizeZ = sizeZ;
             this.clearedChunks = clearedChunks;
         }
 
@@ -113,8 +120,23 @@ public final class MiningSavedData extends SavedData {
             return originZ;
         }
 
+        public int sizeX() {
+            return sizeX;
+        }
+
+        public int sizeZ() {
+            return sizeZ;
+        }
+
         public int clearedChunks() {
             return clearedChunks;
+        }
+    }
+
+    private static void validateRetiredSize(int sizeX, int sizeZ) {
+        if (sizeX <= 0 || sizeZ <= 0 || (sizeX & 15) != 0 || (sizeZ & 15) != 0) {
+            throw new IllegalArgumentException(
+                    "retired region size must be positive multiples of 16 blocks, got " + sizeX + "x" + sizeZ);
         }
     }
 
@@ -264,16 +286,24 @@ public final class MiningSavedData extends SavedData {
     // ---- 退役 region 待回收队列 ----
 
     /**
-     * 登记一块退役 region 待回收。同坐标重复登记直接忽略 —— 坐标只会被 allocateRegionOriginX 发一次,
-     * 重复登记只可能来自调用方缺陷, 静默叠加会让 GC 对同一块区域清两遍 (第二遍全是空操作但白发 IO)。
+     * 按默认区域尺寸 (256x256 格) 登记一块退役 region 待回收；调用方持有 {@code RegionBox} 时应使用四参重载传入真实尺寸。
      */
     public void retireRegion(int originX, int originZ) {
+        retireRegion(originX, originZ, MiningConstants.REGION_SIZE_X, MiningConstants.REGION_SIZE_Z);
+    }
+
+    /**
+     * 登记一块带实际方块尺寸的退役 region 待回收。同坐标重复登记直接忽略 —— 坐标只会被 allocateRegionOriginX 发一次,
+     * 重复登记只可能来自调用方缺陷, 静默叠加会让 GC 对同一块区域清两遍 (第二遍全是空操作但白发 IO)。
+     */
+    public void retireRegion(int originX, int originZ, int sizeX, int sizeZ) {
+        validateRetiredSize(sizeX, sizeZ);
         for (RetiredRegion existing : retiredRegions) {
             if (existing.originX == originX && existing.originZ == originZ) {
                 return;
             }
         }
-        retiredRegions.add(new RetiredRegion(originX, originZ, 0));
+        retiredRegions.add(new RetiredRegion(originX, originZ, sizeX, sizeZ, 0));
         setDirty();
     }
 
@@ -337,6 +367,8 @@ public final class MiningSavedData extends SavedData {
             CompoundTag entry = new CompoundTag();
             entry.putInt(K_RETIRED_ORIGIN_X, region.originX);
             entry.putInt(K_RETIRED_ORIGIN_Z, region.originZ);
+            entry.putInt(K_RETIRED_SIZE_X, region.sizeX);
+            entry.putInt(K_RETIRED_SIZE_Z, region.sizeZ);
             entry.putInt(K_RETIRED_CURSOR, region.clearedChunks);
             retired.add(entry);
         }
@@ -371,9 +403,17 @@ public final class MiningSavedData extends SavedData {
         ListTag retired = tag.getList(K_RETIRED_REGIONS, Tag.TAG_COMPOUND);
         for (int i = 0; i < retired.size(); i++) {
             CompoundTag entry = retired.getCompound(i);
+            // 兼容开服前测试服旧存档 (mine-instance-09 落地前的 miningdim_instances，仅含 originX/originZ/clearedChunks):
+            // 缺键时回退到旧版 RetiredRegionGc 写死的 256x256 格 (16x16 区块) 默认尺寸。
+            int sizeX = entry.contains(K_RETIRED_SIZE_X, Tag.TAG_ANY_NUMERIC)
+                    ? entry.getInt(K_RETIRED_SIZE_X) : MiningConstants.REGION_SIZE_X;
+            int sizeZ = entry.contains(K_RETIRED_SIZE_Z, Tag.TAG_ANY_NUMERIC)
+                    ? entry.getInt(K_RETIRED_SIZE_Z) : MiningConstants.REGION_SIZE_Z;
             data.retiredRegions.add(new RetiredRegion(
                     entry.getInt(K_RETIRED_ORIGIN_X),
                     entry.getInt(K_RETIRED_ORIGIN_Z),
+                    sizeX,
+                    sizeZ,
                     entry.getInt(K_RETIRED_CURSOR)));
         }
 

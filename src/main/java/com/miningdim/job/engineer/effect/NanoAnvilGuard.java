@@ -2,11 +2,13 @@ package com.miningdim.job.engineer.effect;
 
 import com.miningdim.job.engineer.NanoNbt;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.EnchantedBookItem;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.event.AnvilUpdateEvent;
+import net.minecraftforge.event.GrindstoneEvent;
 import net.minecraftforge.event.entity.player.PlayerXpEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -54,17 +56,31 @@ public final class NanoAnvilGuard {
 
     @SubscribeEvent
     public void onAnvilUpdate(AnvilUpdateEvent event) {
-        if (NanoNbt.effects(event.getLeft()).isEmpty()) {
-            return; // 普通物品: 不干预铁砧。
+        // Forge 47.3.0 的 ForgeHooks.onAnvilChange 在原版计算产物之前派发本事件，原版流程里 output 恒为空，
+        // 必须按输入判定: 左侧带纳米特效且已损耗、右侧非空且非附魔书、且为同物合并或有效修复材料时取消。
+        // 纯改名 (right 为空) 与附魔书附魔不回耐久，继续放行。
+        ItemStack left = event.getLeft();
+        ItemStack right = event.getRight();
+        if (NanoNbt.effects(left).isEmpty() || !left.isDamaged() || right.isEmpty()) {
+            return;
         }
-        // 左侧是纳米特效甲: 仅当铁砧输出会回耐久 (output.damageValue < left.damageValue) 时才取消 —— 这正是
-        // 经验修补/同物合并修/材料修这些 "偷偷越过特效耐久门" 的路径 (5.2 要挡的)。纯改名 / 附魔书附魔不回耐久
-        // (output 耐久 == left 耐久), 放行, 不连带禁掉带特效甲的正常铁砧改名/附魔 (越界拦截已修)。
-        ItemStack output = event.getOutput();
-        if (output.isEmpty()) {
-            return; // 无输出 (尚未算出): 无可拦, 留给其它 handler。
+        if (right.getItem() instanceof EnchantedBookItem) {
+            return;
         }
-        if (output.getDamageValue() < event.getLeft().getDamageValue()) {
+        if (left.getItem() == right.getItem() || left.getItem().isValidRepairItem(left, right)) {
+            event.setCanceled(true);
+        }
+    }
+
+    /** 砂轮双件同物合并会保留原版甲上的纳米特效 NBT 并回耐久，统一拦截；单件祛魔继续放行。 */
+    @SubscribeEvent
+    public void onGrindstonePlace(GrindstoneEvent.OnPlaceItem event) {
+        ItemStack top = event.getTopItem();
+        ItemStack bottom = event.getBottomItem();
+        if (top.isEmpty() || bottom.isEmpty() || top.getItem() != bottom.getItem()) {
+            return;
+        }
+        if (!NanoNbt.effects(top).isEmpty() || !NanoNbt.effects(bottom).isEmpty()) {
             event.setCanceled(true);
         }
     }

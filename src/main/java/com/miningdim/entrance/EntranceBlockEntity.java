@@ -10,11 +10,16 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -35,6 +40,9 @@ public final class EntranceBlockEntity extends BlockEntity {
 
     /** 浮空字相对方块原点的竖直偏移 (格): 悬在方块上方约一格半, 不被方块挡住。 */
     private static final double TEXT_Y_OFFSET = 1.4;
+
+    /** 当前服务端已加载的入口方块实体集 (供 SERVER 配置热重载刷新浮空字, hot-reload-config-datapack-11)。 */
+    private static final Set<EntranceBlockEntity> LOADED = Collections.newSetFromMap(new IdentityHashMap<>());
 
     /** 已生成的浮空字实体 UUID; null 表示尚未生成。持久化, 重载后据此找回既有实体。 */
     private UUID textDisplayId;
@@ -118,9 +126,72 @@ public final class EntranceBlockEntity extends BlockEntity {
         setChanged();
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level instanceof ServerLevel) {
+            LOADED.add(this);
+        }
+    }
+
+    @Override
+    public void onChunkUnloaded() {
+        LOADED.remove(this);
+        super.onChunkUnloaded();
+    }
+
+    /** 刷新当前入口对应的 TextDisplay 文本 (若实体缺失则补生成)。 */
+    public void refreshTextDisplay() {
+        if (!(level instanceof ServerLevel serverLevel) || isRemoved()) {
+            return;
+        }
+        if (textDisplayId != null) {
+            Entity existing = serverLevel.getEntity(textDisplayId);
+            if (existing instanceof Display.TextDisplay display && display.isAlive()) {
+                Component label = Component.literal(MiningServices.config().entryLabel(difficulty()));
+                CompoundTag tag = display.saveWithoutId(new CompoundTag());
+                tag.putString("text", Component.Serializer.toJson(label));
+                display.load(tag);
+                return;
+            }
+            textDisplayId = null;
+        }
+        spawnTextDisplay(serverLevel);
+    }
+
+    /** 刷新所有已加载入口方块的 TextDisplay 文本 (必须在服务端主线程调用)。 */
+    public static int refreshAllLoaded() {
+        int refreshed = 0;
+        for (EntranceBlockEntity be : List.copyOf(LOADED)) {
+            if (be.isRemoved() || !(be.level instanceof ServerLevel)) {
+                LOADED.remove(be);
+                continue;
+            }
+            be.refreshTextDisplay();
+            refreshed++;
+        }
+        return refreshed;
+    }
+
+    /** 维度卸载时移除该维度登记的入口方块实体引用, 防止强引用泄漏。 */
+    public static void onLevelUnload(LevelAccessor unloaded) {
+        LOADED.removeIf(be -> be.level == unloaded || be.isRemoved());
+    }
+
+    /** 服务端停止时清空已加载入口集合。 */
+    public static void clearLoaded() {
+        LOADED.clear();
+    }
+
+    /** 当前绑定的浮空字实体 UUID (诊断/测试用)。 */
+    public UUID textDisplayId() {
+        return textDisplayId;
+    }
+
     /** 方块破坏/替换时收回浮空字 (R4)。setRemoved 覆盖正常破坏与世界关闭两条路径。 */
     @Override
     public void setRemoved() {
+        LOADED.remove(this);
         discardTextDisplay();
         super.setRemoved();
     }

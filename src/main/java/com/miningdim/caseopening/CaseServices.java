@@ -27,9 +27,7 @@ public final class CaseServices {
         if (next == null) {
             throw new IllegalArgumentException("case opening service must not be null");
         }
-        if (service != null) {
-            throw new IllegalStateException("case opening service already registered");
-        }
+        // 覆盖式注册，与兄弟门面定位器一致，防止崩服跳过清理后同进程二次进档抛异常 (server-lifecycle-statics-05)。
         service = next;
     }
 

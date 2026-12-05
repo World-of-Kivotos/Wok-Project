@@ -247,7 +247,7 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
             materialBatches = Math.min(materialBatches, have[i] / need[i]);
         }
         Component blocker = startBlocker(level, selected, perBatch, buffered, bufferCap, feBatch, fe,
-                materialBatches);
+                materialBatches, menu.isFeeBlocked());
         return new Model(level, selected, shown, viewed, perBatch, batchTicks, buffered, bufferCap, feBatch, fe,
                 feCap, running, menu.isContinuousCrafting(), required, progress, have, need, materialBatches,
                 blocker);
@@ -259,7 +259,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
      */
     @Nullable
     private static Component startBlocker(int level, @Nullable MunitionsCaliber selected, int perBatch,
-                                          int buffered, int bufferCap, int feBatch, long fe, int materialBatches) {
+                                          int buffered, int bufferCap, int feBatch, long fe, int materialBatches,
+                                          boolean feeBlocked) {
         if (selected == null) {
             return tr("why.no_caliber");
         }
@@ -269,12 +270,15 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         if (materialBatches < 1) {
             return tr("why.materials");
         }
-        // 电量按 kFE 同步 (向下取整), 只有差出一个同步单位以上才算确定不够, 不误拦服务端会放行的开工。
-        if (fe + MunitionsBenchBlockEntity.ENERGY_SYNC_UNIT_FE - 1 < feBatch) {
+        // 电量按 kFE 同步 (向下取整), 只有差出一个同步单位以上才算确定不够, 不误拦服务端会放行的开工; feBatch == 0 表示免电。
+        if (feBatch > 0 && fe + MunitionsBenchBlockEntity.ENERGY_SYNC_UNIT_FE - 1 < feBatch) {
             return tr("why.power", GunsmithUi.formatMegaFe(feBatch));
         }
         if (buffered + perBatch > bufferCap) {
             return tr("why.buffer");
+        }
+        if (feeBlocked) {
+            return tr("why.fee");
         }
         return null;
     }
@@ -314,13 +318,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         return slot == null ? 0 : slot.getItem().getCount();
     }
 
-    private static int materialCost(int i) {
-        return switch (i) {
-            case 0 -> MunitionsConfig.RECIPE_PRIMER_COST.get();
-            case 1 -> MunitionsConfig.RECIPE_CASING_COST.get();
-            case 2 -> MunitionsConfig.RECIPE_BULLET_HEAD_COST.get();
-            default -> MunitionsConfig.RECIPE_PROPELLANT_COST.get();
-        };
+    private int materialCost(int i) {
+        return menu.recipeMaterialCost(i);
     }
 
     // ================================================================== header
@@ -371,8 +370,8 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
                 tr("param.work_fee_value", workFeePerRound()),
                 tr("param.power_fee_value", GunsmithUi.formatMegaFe(m.feBatch())),
                 menu.isRefineUnlocked()
-                        ? tr("param.refine_value", MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get())
-                        : tr("param.direct_value", MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get())
+                        ? tr("param.refine_value", menu.refinedRoundsPerBatch())
+                        : tr("param.direct_value", menu.directRoundsPerBatch())
         };
         for (int i = 0; i < labels.length; i++) {
             int y = PARAM_ROW_Y + i * PARAM_ROW_PITCH;
@@ -474,11 +473,14 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         float valueW = p.textWidth(powerValue, 0.56F, false);
         fitText(p, tr("power.label"), SIDE_TEXT_X, 107, t.c.muted(), 0.62F, SIDE_TEXT_W - valueW - 3.0F, 0);
         p.text(powerValue, SIDE_TEXT_RIGHT, 107.5F, t.c.text(), 0.56F, RIGHT);
+        boolean powerFree = m.feBatch() <= 0;
         long runs = m.powerBatches();
         t.bar(p, SIDE_TEXT_X, 116, SIDE_TEXT_W, 5, fraction(m.fe(), m.feCap()),
-                runs > 0 ? BarKind.FE : BarKind.BAD, false);
-        fitText(p, runs > 0 ? tr("power.batches", runs) : tr("power.short"), SIDE_TEXT_X, 125,
-                runs > 0 ? t.c.muted() : t.c.bad(), 0.55F, SIDE_TEXT_W, 0);
+                powerFree || runs > 0 ? BarKind.FE : BarKind.BAD, false);
+        Component powerStatus = powerFree ? tr("power.disabled")
+                : runs > 0 ? tr("power.batches", runs) : tr("power.short");
+        fitText(p, powerStatus, SIDE_TEXT_X, 125,
+                powerFree || runs > 0 ? t.c.muted() : t.c.bad(), 0.55F, SIDE_TEXT_W, 0);
         fitText(p, tr("materials.batches", m.materialBatches()), SIDE_TEXT_X, 133,
                 m.materialBatches() > 0 ? t.c.muted() : t.c.bad(), 0.55F, SIDE_TEXT_W, 0);
     }
@@ -697,10 +699,10 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
         return null;
     }
 
-    private static List<Component> propellantTooltip(boolean refineUnlocked) {
-        int unlockLevel = MunitionsConfig.REFINE_UNLOCK_LEVEL.get();
-        int direct = MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get();
-        int refined = MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get();
+    private List<Component> propellantTooltip(boolean refineUnlocked) {
+        int unlockLevel = menu.refineUnlockLevel();
+        int direct = menu.directRoundsPerBatch();
+        int refined = menu.refinedRoundsPerBatch();
         if (refineUnlocked) {
             return List.of(title(tr("tip.refine.title")), gray(tr("tip.refine.desc", unlockLevel, refined)));
         }
@@ -750,9 +752,9 @@ public final class MunitionsBenchScreen extends GunsmithStyledScreen<MunitionsBe
                 : "gui.miningdim.munitions.mode_single");
     }
 
-    /** 每发工费 = 每 10 发工费 / 10 (如 15 -> "1.5", 20 -> "2")。 */
-    private static String workFeePerRound() {
-        return BigDecimal.valueOf(MunitionsConfig.WORK_FEE_PER_TEN_ROUNDS.get(), 1)
+    /** 每发工费 = 服务端实时每 10 发工费 / 10 (如 15 -> "1.5", 20 -> "2")。 */
+    private String workFeePerRound() {
+        return BigDecimal.valueOf(menu.workFeePerTenRounds(), 1)
                 .stripTrailingZeros().toPlainString();
     }
 

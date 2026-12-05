@@ -578,8 +578,36 @@ public final class MiningSchema {
                     + "created_at INTEGER NOT NULL)",
             "CREATE INDEX idx_district_notice_recipient ON district_notice(recipient_uuid, id)");
 
+    /**
+     * 版本 10: 经济模块 (wok-economy) 的逐笔货币流水表 {@code economy_journal} 及三张查询索引。
+     *
+     * 用于支撑 M0 / faucet / sink 观测与异常追溯: 每次余额真实变更与 {@code wallets} 写入同处一个
+     * {@link StoreTx} 事务内, 回滚自动撤销流水, 不留幽灵行。老存档既有余额不回填流水 (M0 总量仍直接
+     * 汇总 {@code wallets}, 流水 {@code SUM(delta)} 表示升级后的净变化)。暂不做自动清理, 保留期属运维
+     * 拍板事项 (与 V4 {@code pending_payout}、V7 {@code achievement_point_ledger} 惯例一致)。
+     *
+     * 严格遵循铁律: 仅在末尾追加 V10, 不改 V1..V9 任何一行。
+     */
+    private static final List<String> V10 = List.of(
+            "CREATE TABLE economy_journal ("
+                    + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "player_id TEXT NOT NULL, "
+                    + "currency TEXT NOT NULL, "
+                    + "delta INTEGER NOT NULL, "
+                    + "balance_after INTEGER NOT NULL, "
+                    + "reason TEXT NOT NULL, "
+                    + "created_at INTEGER NOT NULL)",
+            "CREATE INDEX idx_economy_journal_created_at ON economy_journal(created_at)",
+            "CREATE INDEX idx_economy_journal_reason_created_at ON economy_journal(reason, created_at)",
+            "CREATE INDEX idx_economy_journal_player_created_at ON economy_journal(player_id, created_at)");
+
     /** 全部迁移, 下标 + 1 即其版本号。 */
-    static final List<List<String>> MIGRATIONS = List.of(V1, V2, V3, V4, V5, V6, V7, V8, V9);
+    static final List<List<String>> MIGRATIONS = List.of(V1, V2, V3, V4, V5, V6, V7, V8, V9, V10);
+
+    /** 当前代码支持的最新 schema 版本号 (等于 {@link #MIGRATIONS} 长度)。 */
+    public static int latestVersion() {
+        return MIGRATIONS.size();
+    }
 
     /** 把连接上的库推进到本版代码支持的最新结构。 */
     public static void apply(Connection conn) {

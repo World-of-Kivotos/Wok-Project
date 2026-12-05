@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -33,7 +34,7 @@ public final class TarotCraftBlock extends Block implements EntityBlock {
         if (level.isClientSide) {
             return InteractionResult.SUCCESS;
         }
-        if (player instanceof ServerPlayer serverPlayer
+        if (player instanceof ServerPlayer serverPlayer && !(serverPlayer instanceof FakePlayer)
                 && level.getBlockEntity(pos) instanceof TarotCraftBlockEntity be) {
             NetworkHooks.openScreen(serverPlayer, be, buf -> be.writeExtraData(serverPlayer, buf));
         }

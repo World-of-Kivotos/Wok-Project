@@ -44,12 +44,14 @@ public final class DistrictFeatureGameTests {
         ServerPlayer player = DistrictTestEnv.onlinePlayer(helper, "Hub_Viewer");
         try {
             List<String> off = panelIds(player);
-            helper.assertTrue(off.size() == 12 && !off.contains("district"), "OFF: 12 条, 没有 district, 实为 " + off);
+            // webui-frontend-03 起 shop 纳入 GATED 默认不下发, 基数由 12/13 调整为 11/12。
+            helper.assertTrue(off.size() == 11 && !off.contains("district") && !off.contains("shop"),
+                    "OFF: 11 条, 没有 district 与 shop, 实为 " + off);
             try (AutoCloseable ignored = DistrictFeature.forceForTest(DistrictFeature.State.LIVE, null)) {
                 List<String> live = panelIds(player);
-                helper.assertTrue(live.size() == 13 && "district".equals(live.get(10))
-                                && "case".equals(live.get(9)) && "settings".equals(live.get(11)),
-                        "LIVE: 13 条, district 排在 case 之后 (第 11 位), 实为 " + live);
+                helper.assertTrue(live.size() == 12 && "district".equals(live.get(9))
+                                && "case".equals(live.get(8)) && "settings".equals(live.get(10)),
+                        "LIVE: 12 条, district 排在 case 之后 (第 10 位), 实为 " + live);
                 JsonObject district = panel(player, "district");
                 helper.assertTrue(district != null && district.get("enabled").getAsBoolean() && !district.has("lockCode"),
                         "district 下发时可进入, 不带锁码");
@@ -57,7 +59,7 @@ public final class DistrictFeatureGameTests {
             try (AutoCloseable ignored = DistrictFeature.forceForTest(DistrictFeature.State.DEGRADED,
                     "Flan 没有安装")) {
                 List<String> degraded = panelIds(player);
-                helper.assertTrue(degraded.size() == 12 && !degraded.contains("district"),
+                helper.assertTrue(degraded.size() == 11 && !degraded.contains("district") && !degraded.contains("shop"),
                         "DEGRADED: 不下发 (不是下发成锁着的), 实为 " + degraded);
             }
             helper.assertTrue(DistrictFeature.state() == DistrictFeature.State.OFF, "forceForTest 结束后复原");

@@ -77,7 +77,9 @@ public final class EngineerSystem implements Subsystem {
             com.miningdim.job.engineer.armor.integration.PlateArmorTaczIntegrationBootstrap.assemble(forgeBus);
         }
 
-        // 客户端 Screen 注册 (FMLClientSetupEvent.enqueueWork; 经 DistExecutor 隔离, 防专用服务器触链)。
+        // 客户端 Screen 与纳米特效 tooltip 注册 (经 DistExecutor 隔离, 防专用服务器触链)。
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> forgeBus.register(new com.miningdim.job.engineer.client.NanoEffectTooltipClient()));
         modBus.addListener((FMLClientSetupEvent event) ->
                 event.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
                         () -> () -> MenuScreens.register(

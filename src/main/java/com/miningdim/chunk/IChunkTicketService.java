@@ -32,6 +32,9 @@ public interface IChunkTicketService {
     /** 给定区块集合是否全部加载且达 FULL 状态 (14.3 awaitChunksLoaded)。 */
     boolean areChunksLoaded(Set<Long> chunks);
 
+    /** 释放该实例内给定区块集合的 ticket (其余区块 ticket 保留; F031 按实际 ticking 标志撤票)。 */
+    void releaseChunks(long instanceId, Set<Long> chunks);
+
     /** 空置 TTL 到期或销毁实例: 释放该实例全部 ticket (19.1 卸载释放 / R5 add=false)。 */
     void releaseAll(long instanceId);
 

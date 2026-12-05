@@ -30,6 +30,9 @@ public final class AgentBountyConfig {
     public static final ForgeConfigSpec.LongValue WORLD_BOSS_XP;
     public static final ForgeConfigSpec.LongValue WORLD_BOSS_AZURE;
 
+    public static final ForgeConfigSpec.BooleanValue ENHANCED_ENABLED;
+    public static final ForgeConfigSpec.LongValue ENHANCED_CREDIT_PER_STAR;
+
     private AgentBountyConfig() {
     }
 
@@ -62,12 +65,32 @@ public final class AgentBountyConfig {
         WORLD_BOSS_AZURE = builder.defineInRange("worldBossAzure", d.worldBossAzure(), 0L, Long.MAX_VALUE);
         builder.pop();
 
+        builder.push("reward");
+        ENHANCED_ENABLED = builder.comment("Master switch for the agent personal enhanced credit bonus on champion kills. "
+                        + "When false, active agents still receive shared pool credits, XP, and bounty progress.")
+                .define("enhancedEnabled", true);
+        ENHANCED_CREDIT_PER_STAR = builder.comment("Base raw credits per initial champion star for the agent enhanced "
+                        + "reward before multiplying by agent level factor (x1.0 at L1 to x3.0 at L10). "
+                        + "Still routed through the global daily credit faucet decay.")
+                .defineInRange("enhancedCreditPerStar", AgentEnhancedReward.CREDIT_BASE_PER_STAR, 0L, Long.MAX_VALUE);
+        builder.pop();
+
         SPEC = builder.build();
     }
 
     /** 悬赏是否开放 (配置尚未加载时按默认开放)。 */
     public static boolean enabled() {
         return !SPEC.isLoaded() || ENABLED.get();
+    }
+
+    /** 精英击杀加强奖励是否开放 (配置尚未加载时按默认开放)。 */
+    public static boolean enhancedEnabled() {
+        return !SPEC.isLoaded() || ENHANCED_ENABLED.get();
+    }
+
+    /** 精英击杀加强奖励每初始星级基础信用点 (配置尚未加载时取 {@link AgentEnhancedReward#CREDIT_BASE_PER_STAR})。 */
+    public static long enhancedCreditPerStar() {
+        return SPEC.isLoaded() ? ENHANCED_CREDIT_PER_STAR.get() : AgentEnhancedReward.CREDIT_BASE_PER_STAR;
     }
 
     /**

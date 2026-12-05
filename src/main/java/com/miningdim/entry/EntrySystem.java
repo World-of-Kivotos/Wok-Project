@@ -164,25 +164,21 @@ public final class EntrySystem implements Subsystem {
 
     @SubscribeEvent
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
-        // 在矿山死亡后重生到他处: 若重生不在原实例 region 内则离开 (12.6 表)。
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        // 18.6 (DECIDED): 在矿山死亡后绝不在实例内复活, 恒送回进入前坐标 (prevDimension/prevPos) 后走统一离开汇聚;
+        // 末地通关传送门触发的 respawn (isEndConquered) 不属死亡重生。
+        if (event.isEndConquered() || !(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
         Optional<IMiningPlayerData> dataOpt = MiningCapabilities.get(player);
         if (dataOpt.isEmpty()) {
             return;
         }
-        long instanceId = dataOpt.get().currentInstanceId();
-        if (instanceId == IMiningPlayerData.NO_INSTANCE) {
+        IMiningPlayerData data = dataOpt.get();
+        if (data.currentInstanceId() == IMiningPlayerData.NO_INSTANCE) {
             return;
         }
-        InstanceState inst = MiningServices.instanceManager().byId(instanceId).orElse(null);
-        boolean stillInside = inst != null
-                && player.level().dimension().equals(MiningConstants.MINING_LEVEL)
-                && inst.regionBox().contains(player.blockPosition().getX(), player.blockPosition().getZ());
-        if (!stillInside) {
-            leaveCurrentInstance(player, true);
-        }
+        sendBackToFallback(player, data);
+        leaveCurrentInstance(player, data, true);
     }
 
     // ---- /mining leave 委派 ----
@@ -208,7 +204,12 @@ public final class EntrySystem implements Subsystem {
         if (dataOpt.isEmpty()) {
             return;
         }
-        long instanceId = dataOpt.get().currentInstanceId();
+        leaveCurrentInstance(player, dataOpt.get(), clearCap);
+    }
+
+    /** 使用传送前已取得的 Capability 视图完成离开汇聚, 避免跨维 teleportTo 后同 tick LazyOptional 失效漏清理。 */
+    private void leaveCurrentInstance(ServerPlayer player, IMiningPlayerData data, boolean clearCap) {
+        long instanceId = data.currentInstanceId();
         if (instanceId == IMiningPlayerData.NO_INSTANCE) {
             return;
         }
@@ -217,7 +218,7 @@ public final class EntrySystem implements Subsystem {
         MiningServices.instanceManager().byId(instanceId).ifPresent(
                 inst -> MiningServices.instanceManager().onPlayerLeave(instanceId, player));
         if (clearCap) {
-            dataOpt.get().clearMiningState();
+            data.clearMiningState();
         }
     }
 

@@ -354,6 +354,66 @@ public final class DistrictFlanSyncGameTests {
         helper.succeed();
     }
 
+    /** district-04 (23.9 第 3 条): 写前强制备份失败时，建区、绑定收编与 resync 均不写领地并保留/置上待对账标记。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backupFailurePreventsClaimWritesOnCreateBindAndResync(GameTestHelper helper) {
+        // 1. 建区 (create) 与绑定收编 (bind)
+        try (DistrictTestEnv env = DistrictTestEnv.open()) {
+            env.recording().failNext("backupNow", "磁盘满");
+            env.abydos();
+            helper.assertTrue(env.recording().callsOf("createDistrictClaim").isEmpty(),
+                    "建区备份失败时不得调用 createDistrictClaim, 实得 "
+                            + env.recording().callsOf("createDistrictClaim"));
+            helper.assertTrue(env.districtRecord("abydos").flanClaimId() == null,
+                    "建区备份失败时库里 flan_claim_id 必须仍为 null");
+            helper.assertTrue(env.districtRecord("abydos").needsReconcile(),
+                    "建区备份失败时必须置 needs_reconcile 待对账标记");
+
+            ClaimHandle existing = env.recording().createDistrictClaim(DistrictTestEnv.DIMENSION,
+                    new DistrictBounds(DistrictTestEnv.DIMENSION, 0, 0, 99, 99), "legacy").value();
+            helper.assertTrue(existing != null, "预置待收编管理员领地");
+            env.recording().createPlotClaim(existing, new PlotArea(10, 10, 20, 20), "legacy-sub", "sub-1");
+            env.recording().setGroupPermission(existing, "d_legacy_old", "flan:place", PermValue.TRUE);
+            env.repo.setDistrictClaimId("abydos", existing.claimId());
+            env.repo.clearNeedsReconcile("abydos");
+
+            env.recording().failNext("backupNow", "磁盘满");
+            FlanResult<Void> adopt = env.ctx.flanSync().adoptDistrictClaim("abydos");
+            helper.assertTrue(!adopt.ok(), "bind 备份失败时 adoptDistrictClaim 必须返回失败");
+            helper.assertTrue(env.recording().callsOf("deletePlotClaim").isEmpty(),
+                    "bind 备份失败时不得删除子领地, 实得 " + env.recording().callsOf("deletePlotClaim"));
+            helper.assertTrue(env.recording().callsOf("deleteGroup").isEmpty(),
+                    "bind 备份失败时不得删除既有权限组, 实得 " + env.recording().callsOf("deleteGroup"));
+            helper.assertTrue(env.districtRecord("abydos").needsReconcile(),
+                    "bind 备份失败时必须置 needs_reconcile 待对账标记");
+        }
+
+        // 2. 显式重推 (resync)
+        try (DistrictTestEnv env = DistrictTestEnv.open()) {
+            env.abydos();
+            env.resident("abydos", "Resident_Rae");
+            env.plot("abydos", 10, 10, 25, 25);
+            RecordingFlanGateway flan = env.recording();
+            int writesBefore = flan.callsOf("setDefaultPermission").size()
+                    + flan.callsOf("setGroupPermission").size()
+                    + flan.callsOf("setMember").size()
+                    + flan.callsOf("deletePlotClaim").size();
+
+            flan.failNext("backupNow", "磁盘满");
+            DistrictReconciler.DistrictProgress resync = env.ctx.reconciler().reconcileDistrict("abydos",
+                    DistrictReconciler.Mode.EXPLICIT);
+            int writesAfter = flan.callsOf("setDefaultPermission").size()
+                    + flan.callsOf("setGroupPermission").size()
+                    + flan.callsOf("setMember").size()
+                    + flan.callsOf("deletePlotClaim").size();
+            helper.assertTrue(resync.skipped() && resync.succeeded() == 0 && resync.failed() > 0,
+                    "resync 备份失败时必须整体跳过并计作失败, 实得 " + resync);
+            helper.assertTrue(writesAfter == writesBefore,
+                    "resync 备份失败时不得发生任何领地写入, 实得增量 " + (writesAfter - writesBefore));
+        }
+        helper.succeed();
+    }
+
     private static boolean throwsAssertion(Runnable body) {
         try {
             body.run();

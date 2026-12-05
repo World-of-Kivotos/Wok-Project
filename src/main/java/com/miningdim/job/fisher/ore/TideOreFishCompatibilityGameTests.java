@@ -6,6 +6,7 @@ import com.miningdim.job.fisher.size.FishSizeClass;
 import com.miningdim.job.fisher.size.FishSizeNbt;
 import com.miningdim.job.fisher.size.FishingRecords;
 import com.miningdim.testutil.MockGameTestPlayers;
+import com.miningdim.testutil.OptionalModGate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -19,7 +20,6 @@ import net.minecraft.world.entity.projectile.FishingHook;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraftforge.fml.ModList;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -43,8 +43,8 @@ public final class TideOreFishCompatibilityGameTests {
     @SuppressWarnings({"rawtypes", "unchecked"})
     @GameTest(template = "empty", batch = "ore_fish")
     public static void successfulTideRetrieveReplacesOnlyTheSuccessfulCatch(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("tide")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "tide",
+                "successfulTideRetrieveReplacesOnlyTheSuccessfulCatch", "optional dependency absent")) {
             return;
         }
         Map<OreFishType, Integer> originalWeights = OreFishGameTests.forceIronOnlyCatchWeight();
@@ -116,8 +116,8 @@ public final class TideOreFishCompatibilityGameTests {
     @SuppressWarnings({"rawtypes", "unchecked"})
     @GameTest(template = "empty", batch = "ore_fish")
     public static void immutableFallbackCatchIsReplacedAndMeasured(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("tide")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "tide",
+                "immutableFallbackCatchIsReplacedAndMeasured", "optional dependency absent")) {
             return;
         }
         // Tide 空表兜底给的是不可变 List.of(鲑鱼): 原先原地 clear() 会抛 UnsupportedOperationException 把整竿吞掉。

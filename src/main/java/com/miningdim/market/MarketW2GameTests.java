@@ -14,6 +14,8 @@ import com.miningdim.economy.SqliteEconomyLedger;
 import com.miningdim.job.tarot.TarotCardItem;
 import com.miningdim.job.tarot.TarotQuality;
 import com.miningdim.job.tarot.TarotRegistry;
+import com.miningdim.job.tarot.pack.PackKind;
+import com.miningdim.job.tarot.pack.TarotPackItem;
 import com.miningdim.market.store.MarketDao;
 import com.miningdim.market.store.MarketDaoSqlite;
 import com.miningdim.market.store.MarketDb;
@@ -73,6 +75,8 @@ import java.util.function.Function;
  *  9. <b>p2pCap 拆段</b>: activeHeld + soldToday 恒等于 usedToday, 而 resetsAt 只对得起 soldToday ——
  *     在挂的量不看 created_at, 翻日一件不掉, 撤单才释放;
  * 10. <b>history 钳制</b>: pageSize=-1 会让 SQLite 的 LIMIT -1 变成不限行, 把该玩家全部流水拉回主线程序列化。
+ * 11. <b>绑定卡包</b> (S9-002/C-03): 带 OwnerUUID 的卡包买家永远开不了, 放它上市场就是欺诈性转移; 判据必须是
+ *     "有没有绑定"而不是"是不是卡包", 且容器下钻要覆盖它, 同时不得牵连已拍板可交易的 R 牌。
  */
 @GameTestHolder(MiningConstants.MODID)
 @PrefixGameTestTemplate(false)
@@ -93,6 +97,11 @@ public final class MarketW2GameTests {
      */
     private static final String RULE_QUALITY_ABOVE_R = "TAROT_QUALITY_ABOVE_R";
     private static final String RULE_IDENTITY_UNREADABLE = "TAROT_IDENTITY_UNREADABLE";
+    /** 绑定卡包那条规则名 (C-03); 同样写死字面量, 理由同上。 */
+    private static final String RULE_PACK_OWNER_BOUND = "TAROT_PACK_OWNER_BOUND";
+
+    /** 普通卡包的注册 id (绑定与否只活在 NBT 里, 与塔罗牌同理: 靠 itemId 判不出)。 */
+    private static final String UNBOUND_PACK_ITEM_ID = "miningdim:tarot_pack_common";
 
     /** W2 新接的 5 条 action 的契约名 (前端 SERVER_ACTIONS 逐字发的就是这些字符串)。 */
     private static final String[] W2_ACTION_NAMES = {
@@ -895,6 +904,114 @@ public final class MarketW2GameTests {
                 "坏行之后藏着 SSR 牌的容器在面板上必须是不可挂的");
 
         helper.succeed();
+    }
+
+    // ============================================================
+    // 10b. C-03 绑定卡包: 已绑定原主的塔罗卡包挂不上去 (含容器下钻), 未绑定的照常
+    // ============================================================
+
+    /**
+     * S9-002/C-03: 带 OwnerUUID 的卡包能挂上市场, 买家付款后此生开不了 ({@code TarotPackItem.use} 对已有 owner
+     * 的包只比对 UUID、不重绑), 卖家净得成交款 —— 一名玩家让另一名玩家损失资产。
+     *
+     * 本用例守四件事:
+     *  1. 绑定包在裁决层 / market.tradable / {@link MarketEngine#place} 三处一起拒, 且给出的是一句人话
+     *     (不是把机器码顶给玩家看);
+     *  2. 判据是"有没有绑定"而不是"是不是卡包" —— 未绑定的包首次右键才绑给使用者, 买家真能开, 必须挂得上去;
+     *  3. 潜影盒里藏一个绑定包同样整包被拒, 且沿用内层规则名 (容器下钻是规则完整性的前提, 不是附加题);
+     *  4. R 牌不受牵连: "R 牌可交易"是现行拍板决策, 本轮只在物品详情补披露, 白名单层无权把它一并禁掉。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void boundTarotPackCannotBeListedEvenInsideContainer(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEconomy = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.on(ledger.connection());
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        try {
+            ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+            seller.getInventory().clearContent();
+            UUID owner = seller.getUUID();
+            EconomyServices.economyService().grant(seller, Currency.CREDIT, 10_000L);
+            long funded = ledger.balance(owner, Currency.CREDIT);
+
+            ItemStack boundPack = TarotPackItem.create(PackKind.COMMON, owner);
+            ItemStack unboundPack = new ItemStack(TarotRegistry.PACK_COMMON.get());
+            ItemStack boxWithBoundPack = shulkerWith(new ItemStack(Items.DIAMOND, 2),
+                    TarotPackItem.create(PackKind.ADVANCED, owner));
+            ItemStack boundRCard = card(3, TarotQuality.R, owner);
+
+            seller.getInventory().setItem(0, boundPack);
+            seller.getInventory().setItem(1, unboundPack);
+            seller.getInventory().setItem(2, boxWithBoundPack);
+            seller.getInventory().setItem(3, boundRCard);
+
+            // --- 裁决层 ---
+            MarketTradeWhitelist.Verdict bound = MarketTradeWhitelist.judge(boundPack);
+            helper.assertTrue(!bound.tradable(),
+                    "绑定原主的卡包必须挂不上去 (买家付了钱拿到的是永远开不了的包)");
+            helper.assertTrue(RULE_PACK_OWNER_BOUND.equals(bound.rule()),
+                    "绑定包的规则名必须是 " + RULE_PACK_OWNER_BOUND + " (前端按 rule 分句), 实得 " + bound.rule());
+            helper.assertTrue(WebUiErrorCodes.ITEM_NOT_TRADABLE.equals(bound.reasonCode()),
+                    "绑定包的拒绝码与其余白名单拒绝同一个值, 实得 " + bound.reasonCode());
+            helper.assertTrue(bound.reason() != null && bound.reason().contains("绑定"),
+                    "拒绝原因必须是玩家读得懂的一句话并点明绑定, 实得 " + bound.reason());
+
+            helper.assertTrue(MarketTradeWhitelist.judge(unboundPack).tradable(),
+                    "未绑定的卡包必须放行 —— 它在买家首次右键时才绑给买家, 拿到手真能开");
+            helper.assertTrue(MarketTradeWhitelist.judge(boundRCard).tradable(),
+                    "R 牌可交易是现行拍板决策, 本规则不得把它一并禁掉");
+
+            MarketTradeWhitelist.Verdict boxed = MarketTradeWhitelist.judge(boxWithBoundPack);
+            helper.assertTrue(!boxed.tradable() && RULE_PACK_OWNER_BOUND.equals(boxed.rule()),
+                    "潜影盒里藏一个绑定包必须整包被拒并沿用内层规则名, 实得 "
+                            + boxed.tradable() + " / " + boxed.rule());
+            helper.assertTrue(boxed.reason().contains(bound.reason()),
+                    "外层原因必须把内层那句话原样带出来 (玩家要知道是包里的哪件东西不合规), 实得 " + boxed.reason());
+
+            // --- 面板侧 ---
+            JsonObject boundVerdict = handle(MarketActions.TRADABLE, seller, slotPayload(0));
+            helper.assertTrue(!boundVerdict.get("tradable").getAsBoolean()
+                            && WebUiErrorCodes.ITEM_NOT_TRADABLE.equals(
+                                    boundVerdict.get("reasonCode").getAsString()),
+                    "market.tradable 必须对绑定包回 false 且带稳定拒绝码, 实得 " + boundVerdict);
+            JsonObject unboundVerdict = handle(MarketActions.TRADABLE, seller, slotPayload(1));
+            helper.assertTrue(unboundVerdict.get("tradable").getAsBoolean()
+                            && unboundVerdict.get("reasonCode").isJsonNull(),
+                    "market.tradable 必须对未绑定包回 true, 实得 " + unboundVerdict);
+
+            // --- 挂单侧 (只灰前端而服务端放行, 等于页面显示的规则是假的) ---
+            WebUiBusinessException rejected = placeRejection(helper, engine, seller, 0, 1, 200L);
+            helper.assertTrue(WebUiErrorCodes.ITEM_NOT_TRADABLE.equals(rejected.errorCode())
+                            && RULE_PACK_OWNER_BOUND.equals(rejected.params().get("rule")),
+                    "place 拒绝绑定包用的是同一个码与同一条规则, 实得 "
+                            + rejected.errorCode() + " / " + rejected.params());
+            WebUiBusinessException boxRejected = placeRejection(helper, engine, seller, 2, 1, 200L);
+            helper.assertTrue(RULE_PACK_OWNER_BOUND.equals(boxRejected.params().get("rule"))
+                            && SHULKER_ITEM_ID.equals(boxRejected.params().get("itemId")),
+                    "装绑定包的容器在 place 侧被拒, 带的 itemId 是容器本体, 实得 " + boxRejected.params());
+
+            helper.assertTrue(seller.getInventory().getItem(0).getCount() == 1
+                            && seller.getInventory().getItem(2).getCount() == 1,
+                    "被拒的挂单必须把物品留在原格 (判定插在扣费与 shrink 之前)");
+            helper.assertTrue(ledger.balance(owner, Currency.CREDIT) == funded,
+                    "被拒的挂单不得收走挂单手续费, 余额应仍为 " + funded
+                            + ", 实为 " + ledger.balance(owner, Currency.CREDIT));
+
+            // 未绑定包必须真的挂得上去 —— 不许用"禁掉一切卡包"这种粗暴修法。
+            long listingId = engine.place(seller, 1, 1, 200L, MarketConstants.CURRENCY_CREDIT).listingId();
+            helper.assertTrue(listingId > 0L, "未绑定的卡包必须挂得上去");
+            helper.assertTrue(UNBOUND_PACK_ITEM_ID.equals(dao.findListing(listingId).itemId()),
+                    "落库标的是 " + UNBOUND_PACK_ITEM_ID + ", 实得 " + dao.findListing(listingId).itemId());
+            helper.assertTrue(dao.listingsBySeller(owner, null).size() == 1,
+                    "三次被拒的挂单不得留下 listing 行, 表里只应有未绑定包那一条");
+
+            helper.succeed();
+        } finally {
+            restoreMarket(prevMarket);
+            MarketDb.close(dao);
+            restoreEconomy(prevEconomy);
+        }
     }
 
     // ============================================================

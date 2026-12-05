@@ -9,11 +9,13 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -26,7 +28,7 @@ import java.util.Set;
  * 判据逐条对应设计文档:
  * <ol>
  *   <li>哪些算墙: 门、活板门、栅栏门不管开关都算墙; 气窗也算墙 (所以气窗不参与洪泛, 只被计数);</li>
- *   <li>哪些算漏洞: 树叶、脚手架、蜘蛛网、细雪 —— 碰到就判漏风, 立刻失败;</li>
+ *   <li>哪些算漏洞: 树叶、脚手架、蜘蛛网、细雪 —— 室内碰到就判漏风;</li>
  *   <li>屋里不能有水或岩浆;</li>
  *   <li>技术上限: 室内最多 4096 格、范围以账台为中心水平 ±24 垂直 ±12 (防卡服);</li>
  *   <li>储粮囤四周所有能走的格子都在屋里才算数 (嵌在墙里、或有一面朝外的不算);</li>
@@ -108,31 +110,58 @@ public final class GranaryStructureScanner {
     private GranaryStructureScanner() {
     }
 
+    private record SideResult(ScanResult result, boolean exposed) {}
+
     /** 判定账台所在的屋子。 */
     public static ScanResult scan(Level level, BlockPos centerPos) {
-        Set<Long> interior = new HashSet<>();
-        Set<Long> countedParts = new HashSet<>();
-        Deque<BlockPos> queue = new ArrayDeque<>();
-        Set<Long> seeds = new HashSet<>();
-
-        // 账台自己占的那一格算室内 (规格: 洪泛时账台、囤、冷源占的格子算室内), 也先记进「已数过的部件」——
-        // 否则洪泛从旁边那一格看回来时会把同一座账台再数一次, 于是成立的小屋被判成「一间屋两座账台」。
-        interior.add(centerPos.asLong());
-        countedParts.add(centerPos.asLong());
-
-        // 洪泛只走空气: 囤、账台、冷源、气窗都是实心方块, 从它们**穿过去**会把屋外的世界也算进来
-        // (实测就是这么踩到的 —— 一片嵌在墙里的囤把洪泛引到屋外, 于是判成「漏水」)。
+        Set<BlockPos> seeds = new LinkedHashSet<>();
         for (Direction direction : Direction.values()) {
             BlockPos start = centerPos.relative(direction);
             if (level.getBlockState(start).isAir()) {
-                seeds.add(start.asLong());
-                // 从一个入口展开；落在另一间密闭屋里的入口应当保持未访问。
-                if (queue.isEmpty()) {
-                    queue.add(start);
-                }
+                seeds.add(start);
             }
         }
+        // 每个连通区域只计一次。触及技术上限的一侧无法验收，另一侧仍可能是独立的小屋。
+        ScanResult room = null;
+        ScanResult firstOpenSide = null;
+        ScanResult uncertainSide = null;
+        while (!seeds.isEmpty()) {
+            BlockPos start = seeds.iterator().next();
+            seeds.remove(start);
+            SideResult scanned = scanSide(level, centerPos, start, seeds);
+            ScanResult side = scanned.result();
+            if (side.failure() == Failure.OUT_OF_RANGE || side.failure() == Failure.TOO_LARGE) {
+                if (!scanned.exposed()) {
+                    uncertainSide = side;
+                } else if (firstOpenSide == null) {
+                    firstOpenSide = side;
+                }
+            } else if (room == null) {
+                room = side;
+            } else {
+                return new ScanResult(side.interiorCells(), side.bins(), 0, side.centers(), side.vents(),
+                        side.coldSources(), Failure.CENTER_BETWEEN_ROOMS);
+            }
+        }
+        if (uncertainSide != null) {
+            return uncertainSide;
+        }
+        if (room != null) {
+            return room;
+        }
+        return firstOpenSide != null ? firstOpenSide : new ScanResult(1, 0, 0, 1, 0, 0, Failure.NONE);
+    }
 
+    private static SideResult scanSide(Level level, BlockPos centerPos, BlockPos start, Set<BlockPos> seeds) {
+        Set<Long> interior = new HashSet<>();
+        Set<Long> countedParts = new HashSet<>();
+        Deque<BlockPos> queue = new ArrayDeque<>();
+        interior.add(centerPos.asLong());
+        countedParts.add(centerPos.asLong());
+        interior.add(start.asLong());
+        queue.add(start);
+        Failure fault = Failure.NONE;
+        boolean exposed = false;
         int centers = 1; // 自己
         int bins = 0;
         int vents = 0;
@@ -140,26 +169,28 @@ public final class GranaryStructureScanner {
 
         while (!queue.isEmpty()) {
             BlockPos pos = queue.poll();
-            if (!interior.add(pos.asLong())) {
-                continue;
-            }
-            if (interior.size() > MAX_INTERIOR_CELLS) {
-                return new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.TOO_LARGE);
+            if (!exposed && level.hasChunkAt(pos)) {
+                exposed = hasOpenSky(level, pos);
             }
             if (outOfRange(pos, centerPos)) {
-                return new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.OUT_OF_RANGE);
+                return new SideResult(new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.OUT_OF_RANGE), exposed);
             }
             for (Direction direction : Direction.values()) {
                 BlockPos next = pos.relative(direction);
                 BlockState nextState = level.getBlockState(next);
-                if (isLeak(nextState)) {
-                    return new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.LEAK);
-                }
-                if (!nextState.getFluidState().isEmpty()) {
-                    return new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.FLUID);
+                // 先记下这一侧的缺陷。若随后洪泛越界，这些树叶或水在屋外。
+                boolean leak = isLeak(nextState);
+                if (leak || !nextState.getFluidState().isEmpty()) {
+                    if (fault == Failure.NONE) {
+                        fault = leak ? Failure.LEAK : Failure.FLUID;
+                    }
+                    continue;
                 }
                 if (nextState.isAir()) {
-                    queue.add(next);
+                    if (interior.add(next.asLong())) {
+                        seeds.remove(next);
+                        queue.add(next);
+                    }
                     continue;
                 }
                 // 贴着室内的部件: 记账 + 算一格室内, 但不从它继续洪泛 (它是实心的)。
@@ -185,17 +216,14 @@ public final class GranaryStructureScanner {
                     interior.add(next.asLong());
                 }
             }
+            if (interior.size() > MAX_INTERIOR_CELLS) {
+                return new SideResult(new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.TOO_LARGE), exposed);
+            }
         }
 
-        if (centers > 1) {
-            return new ScanResult(interior.size(), bins, 0, centers, vents, coldSources, Failure.DUPLICATE_CENTER);
-        }
-        for (long seed : seeds) {
-            if (!interior.contains(seed)) {
-                // 有一侧的种子没被洪泛到: 账台卡在两间屋之间。
-                return new ScanResult(interior.size(), bins, 0, centers, vents, coldSources,
-                        Failure.CENTER_BETWEEN_ROOMS);
-            }
+        if (fault != Failure.NONE || centers > 1) {
+            return new SideResult(new ScanResult(interior.size(), bins, 0, centers, vents, coldSources,
+                    fault != Failure.NONE ? fault : Failure.DUPLICATE_CENTER), exposed);
         }
 
         int notEnclosed = 0;
@@ -213,8 +241,13 @@ public final class GranaryStructureScanner {
         }
         // 坐标排序: 入册顺序由账本的序号决定, 这里的顺序只求**可复现**, 免得同一间屋两次判定出来不一样。
         inside.sort(java.util.Comparator.comparingLong(BlockPos::asLong));
-        return new ScanResult(interior.size(), inside.size(), notEnclosed, centers, vents, coldSources,
-                Failure.NONE, inside);
+        return new SideResult(new ScanResult(interior.size(), inside.size(), notEnclosed, centers, vents, coldSources,
+                Failure.NONE, inside), exposed);
+    }
+
+    // WORLD_SURFACE 使用非空气判据，与允许玻璃等任意屋顶的规则一致。
+    private static boolean hasOpenSky(Level level, BlockPos pos) {
+        return pos.getY() >= level.getHeight(Heightmap.Types.WORLD_SURFACE, pos.getX(), pos.getZ());
     }
 
     /**

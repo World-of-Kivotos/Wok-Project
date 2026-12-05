@@ -2,6 +2,7 @@ package com.miningdim.job.farmer.granary;
 
 import com.miningdim.core.MiningConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.block.Block;
@@ -83,6 +84,59 @@ public final class GranaryStructureGameTests {
         }
         helper.assertTrue(scan(helper, slot).failure() == GranaryStructureScanner.Failure.CENTER_BETWEEN_ROOMS,
                 "账台两侧的空气不能连通时必须拒绝验收");
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void exteriorWallDeskFindsTheRoomOnEitherSide(GameTestHelper helper) {
+        for (Direction outside : new Direction[]{Direction.WEST, Direction.EAST}) {
+            int slot = outside == Direction.WEST ? 16 : 20;
+            buildRoom(helper, slot);
+            BlockPos desk = center(slot).relative(outside, 2);
+            for (int step = 1; step <= GranaryStructureScanner.HORIZONTAL_RADIUS + 1; step++) {
+                helper.setBlock(desk.relative(outside, step), Blocks.AIR);
+            }
+            helper.setBlock(desk.relative(outside).above(), Blocks.COBWEB);
+            BlockPos sky = desk.relative(outside, 2);
+            int worldTop = helper.getLevel().getMaxBuildHeight();
+            for (int y = helper.absolutePos(sky).getY() + 1; y < worldTop; y++) {
+                helper.setBlock(sky.above(y - helper.absolutePos(sky).getY()), Blocks.AIR);
+            }
+            GranaryStructureScanner.ScanResult room =
+                    GranaryStructureScanner.scan(helper.getLevel(), helper.absolutePos(desk));
+            helper.assertTrue(room.ok() && room.interiorCells() == 28 && room.centers() == 1,
+                    outside + " exterior must leave just the desk and the 27 indoor cells: " + room);
+            helper.setBlock(center(slot), Blocks.WATER);
+            helper.assertTrue(GranaryStructureScanner.scan(helper.getLevel(), helper.absolutePos(desk)).failure()
+                    == GranaryStructureScanner.Failure.FLUID, "Water inside the enclosed room must still fail");
+            helper.setBlock(desk.above(), Blocks.AIR);
+            helper.setBlock(desk.above().relative(outside), Blocks.AIR);
+            GranaryStructureScanner.Failure open =
+                    GranaryStructureScanner.scan(helper.getLevel(), helper.absolutePos(desk)).failure();
+            helper.assertTrue(open == GranaryStructureScanner.Failure.OUT_OF_RANGE
+                    || open == GranaryStructureScanner.Failure.TOO_LARGE, "No enclosed room should remain: " + open);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void oversizedRoofedSideCannotBeIgnored(GameTestHelper helper) {
+        int slot = 25;
+        buildRoom(helper, slot);
+        BlockPos desk = center(slot).relative(Direction.EAST, 2);
+        for (int step = 1; step <= GranaryStructureScanner.HORIZONTAL_RADIUS + 1; step++) {
+            BlockPos cell = desk.relative(Direction.EAST, step);
+            helper.setBlock(cell, Blocks.AIR);
+            helper.setBlock(cell.above(), Blocks.GLASS);
+            helper.setBlock(cell.below(), Blocks.STONE);
+            helper.setBlock(cell.north(), Blocks.STONE);
+            helper.setBlock(cell.south(), Blocks.STONE);
+        }
+        GranaryStructureScanner.Failure failure =
+                GranaryStructureScanner.scan(helper.getLevel(), helper.absolutePos(desk)).failure();
+        helper.assertTrue(failure == GranaryStructureScanner.Failure.OUT_OF_RANGE
+                        || failure == GranaryStructureScanner.Failure.TOO_LARGE,
+                "玻璃屋顶的超范围区域不能当成露天而被忽略: " + failure);
         helper.succeed();
     }
 

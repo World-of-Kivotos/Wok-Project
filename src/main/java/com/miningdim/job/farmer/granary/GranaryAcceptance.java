@@ -123,9 +123,9 @@ public final class GranaryAcceptance {
             case NONE -> "成立";
             case LEAK -> "漏风 (树叶、脚手架、蜘蛛网、细雪都算漏洞)";
             case FLUID -> "屋里有水或岩浆";
-            case TOO_LARGE -> "房子太大, 请隔成两间, 各放一座账台";
+            case TOO_LARGE -> "账台相邻空间太大，请检查账台两侧，移开账台或把大屋隔成两间";
             case OUT_OF_RANGE -> "超出账台周围 ±" + GranaryStructureScanner.HORIZONTAL_RADIUS
-                    + " / ±" + GranaryStructureScanner.VERTICAL_RADIUS + " 的范围";
+                    + " / ±" + GranaryStructureScanner.VERTICAL_RADIUS + " 的范围，请检查账台两侧是否连着大空间，尝试移动账台或加隔墙";
             case DUPLICATE_CENTER -> "一间屋里有不止一座账台";
             case CENTER_BETWEEN_ROOMS -> "账台卡在两间屋之间, 请换个位置";
         };

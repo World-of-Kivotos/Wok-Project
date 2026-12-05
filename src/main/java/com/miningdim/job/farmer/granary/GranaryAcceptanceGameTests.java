@@ -102,6 +102,9 @@ public final class GranaryAcceptanceGameTests {
                 .contains("2 座账台"), "一间屋两座账台要报账台数");
         helper.assertTrue(GranaryAcceptance.check(GranaryTier.SHED, scan(45, 4, 1, 1, 2, 0), 0).checklist()
                 .contains("1 个储粮囤"), "嵌在墙里的囤要点名");
+        helper.assertTrue(GranaryAcceptance.describe(Failure.TOO_LARGE).contains("账台两侧")
+                        && GranaryAcceptance.describe(Failure.OUT_OF_RANGE).contains("账台两侧"),
+                "两种超限提示都应提醒检查账台两侧");
         helper.assertTrue(GranaryAcceptance.describe(Failure.TOO_LARGE).contains("隔成两间"),
                 "太大要给出可行建议");
         helper.succeed();

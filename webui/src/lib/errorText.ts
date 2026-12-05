@@ -160,7 +160,13 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
     text: '登录校验暂不可用, 请联系管理员',
   },
   FRESHNESS_ROTTEN: { text: '物品或其中的食物已腐烂，无法交易' },
-  FRESHNESS_TOO_SHORT: { text: '剩余保质期不足 6 小时，无法上架' },
+  FRESHNESS_TOO_SHORT: {
+    text: '剩余保质期不足，无法上架',
+    withParams: (params) => {
+      const hours = required(params, 'minimumHours')
+      return hours === null ? null : `剩余保质期不足 ${hours} 小时，无法上架`
+    },
+  },
   ITEM_NOT_TRADABLE: {
     /*
      * 一码两用: market.place 拒绝时它是失败信封里的 errorCode (带 params.rule), market.tradable 判定为

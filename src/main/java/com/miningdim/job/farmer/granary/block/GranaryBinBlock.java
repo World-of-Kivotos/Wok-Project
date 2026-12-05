@@ -28,13 +28,10 @@ import java.util.UUID;
 /**
  * 储粮囤方块 (Spoilage_Granary_DesignSpec「部件」「保护与防复制」「拆除与归还」)。
  *
- * 本片落的规矩:
  * <ul>
- *   <li>归属登记与额度归还的唯一权威点是 {@code onRemove} (照耕地那套, 覆盖玩家破坏、爆炸、活塞、指令
- *       /setblock 等全部路径), 判据是 {@code !state.is(newState.getBlock())};</li>
- *   <li>拆囤必须先取空, 且只有囤主或 OP 能拆 (非主人的破坏请求直接取消);</li>
- *   <li>里面还有东西时被移除 (指令/爆炸这类非玩家路径): 先原地掉出来, 免得存档里的东西凭空消失 ——
- *       设计文档的正式口径是进囤主的「待领粮单」, 那张表随待领功能分片加入后再改成不掉落。</li>
+ *   <li>玩家拆囤前必须取空，只有囤主或 OP 可以拆除。</li>
+ *   <li>方块被替换时，{@code onRemove} 统一归还额度。有货时转入囤主的待领粮单，
+ *       拆除者不能直接取走。只有查不到囤主时才原地掉落。</li>
  * </ul>
  */
 public final class GranaryBinBlock extends BaseEntityBlock {

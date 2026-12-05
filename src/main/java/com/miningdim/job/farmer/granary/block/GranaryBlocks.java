@@ -22,7 +22,8 @@ import net.minecraftforge.registries.RegistryObject;
 /**
  * 粮仓方块的注册 (Spoilage_Granary_DesignSpec「部件」)。
  *
- * 本片只注册储粮囤; 账台与气窗/冷源随各自的分片加入。注册 ID {@code granary_bin} 一旦发布不能改。
+ * 声明储粮囤、账台、气窗及其物品和创造页。储粮囤和账台各有方块实体，气窗没有。
+ * 已发布的注册 ID 必须保持稳定，以便旧世界继续加载。
  */
 public final class GranaryBlocks {
 

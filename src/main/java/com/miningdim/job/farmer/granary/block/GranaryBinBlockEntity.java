@@ -25,9 +25,9 @@ import java.util.UUID;
 /**
  * 储粮囤方块实体 (Spoilage_Granary_DesignSpec「部件」「保护与防复制」「物品数据与存档」)。
  *
- * 本片只落**容器与归属**这一层: 27 格 (与木桶一致)、谁放下就归谁、不对外开放物品接口 (漏斗/Create 都插不进来)。
- * 停表结算 (EntryHours / CreditedHours / BinState / Access) 与粮仓结构判定随它们各自的分片加入 ——
- * 这些字段一旦发布就不能改, 所以没有对应功能之前不预埋。
+ * 27 格库存由 Slots 和 Inv 保存，Owner 和 Seq 记录归属与序号。漏斗等外部设备不能直接存取。
+ * EntryHours、CreditedHours 和 Stopping 用于停表结算。Access、Public 和 PublicUse
+ * 分别保存授权名单、公开设置与用量。这些键已用于世界存档，改名须同步迁移旧档。
  */
 public final class GranaryBinBlockEntity extends BlockEntity implements WorldlyContainer {
 

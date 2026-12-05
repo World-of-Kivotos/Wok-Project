@@ -87,5 +87,8 @@ public final class WineItem extends Item {
                 String.format("%.1f", WineNbt.readVintage(stack))).withStyle(ChatFormatting.GRAY));
         tooltip.add(Component.translatable("tooltip.miningdim.brewer.strength",
                 String.format("%.1f", WineNbt.strength(stack))).withStyle(ChatFormatting.DARK_GRAY));
+        if (WineNbt.isSpoiled(stack)) {
+            tooltip.add(Component.translatable("brewer.cellar.spoiled").withStyle(ChatFormatting.RED));
+        }
     }
 }

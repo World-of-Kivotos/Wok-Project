@@ -205,7 +205,7 @@ function ListingForm({ stack, itemLabel, onPlaced }: ListingFormProps): ReactEle
 
   function handleSubmit(): void {
     setSubmitState({ status: 'submitting' })
-    callMock('market.place', { slot: stack.slot, count, unitPrice })
+    callMock('market.place', { slot: stack.slot, count, unitPrice, expectedItemId: stack.itemId })
       .then((result) => {
         onPlaced({ listingId: result.listingId, listFee: result.listFee })
       })
@@ -374,21 +374,25 @@ export function SellPage(): ReactElement {
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null)
   const [receipt, setReceipt] = useState<PlacedReceipt | null>(null)
 
-  // 兜底: TabletShell 已在挂载时预热镜像, 但直接深链到本页 (或首次预热失败) 时这里独立补一次,
-  // 不假设自己是唯一读者、也不重复"打成功了却没人处理错误"的老毛病。
+  // 挂载时无条件强制刷新一次背包镜像 (webui-frontend-02), 防止玩家切换页面或重开面板后看到陈旧槽位。
   useEffect(() => {
-    if (inventoryItems !== null) {
-      return
-    }
+    let cancelled = false
     setInventoryFetch({ status: 'loading', error: null })
     refreshInventoryMirror()
       .then(() => {
-        setInventoryFetch({ status: 'idle', error: null })
+        if (!cancelled) {
+          setInventoryFetch({ status: 'idle', error: null })
+        }
       })
       .catch((error: unknown) => {
-        setInventoryFetch({ status: 'error', error: toError(error) })
+        if (!cancelled) {
+          setInventoryFetch({ status: 'error', error: toError(error) })
+        }
       })
-  }, [inventoryItems])
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const nameOf = useItemDisplayNames(inventoryItems === null ? [] : inventoryItems)
   const denseSlots = buildDenseSlots(inventoryItems, nameOf)

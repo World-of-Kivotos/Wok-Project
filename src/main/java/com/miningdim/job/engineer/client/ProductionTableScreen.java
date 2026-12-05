@@ -144,8 +144,8 @@ public final class ProductionTableScreen extends AbstractMiningScreen<Production
         int y0 = topPos + BAR_Y;
         graphics.fill(x0, y0, x0 + BAR_W, y0 + BAR_H, 0xFF071923);
 
-        int logicalWidth = EngineerConfig.CALIBRATION_BAR_WIDTH.get();
-        int greenWidth = EngineerConfig.CALIBRATION_GREEN_WIDTH.get();
+        int logicalWidth = menu.calibrationBarWidth();
+        int greenWidth = menu.calibrationGreenWidth();
         if (logicalWidth <= 0) {
             return;
         }
@@ -158,7 +158,7 @@ public final class ProductionTableScreen extends AbstractMiningScreen<Production
         int cursor = scale(menu.cursor(), logicalWidth, BAR_W);
         graphics.fill(x0 + cursor, y0 - 2, x0 + cursor + 2, y0 + BAR_H + 2, 0xFFE9FBFF);
 
-        int goal = EngineerConfig.CALIBRATION_PROGRESS_GOAL.get();
+        int goal = menu.calibrationProgressGoal();
         int tierIndex = menu.selectedTierIndex() >= 0
                 ? menu.selectedTierIndex() : menu.machineTierIndex();
         int progressColor = TIER_COLORS[Math.max(0, Math.min(TIER_COLORS.length - 1, tierIndex))];
@@ -206,10 +206,10 @@ public final class ProductionTableScreen extends AbstractMiningScreen<Production
                     Component.translatable("gui.miningdim.engineer.production_table.calibrate")
                             .withStyle(ChatFormatting.AQUA),
                     Component.translatable("gui.miningdim.engineer.production_table.progress",
-                            menu.progress(), EngineerConfig.CALIBRATION_PROGRESS_GOAL.get())
+                            menu.progress(), menu.calibrationProgressGoal())
                             .withStyle(ChatFormatting.GRAY),
                     Component.translatable("gui.miningdim.engineer.production_table.quality",
-                            menu.quality(), EngineerConfig.CALIBRATION_QUALITY_BONUS_THRESHOLD.get())
+                            menu.quality(), menu.calibrationQualityBonusThreshold())
                             .withStyle(ChatFormatting.GRAY),
                     Component.translatable("gui.miningdim.engineer.production_table.duration",
                             menu.elapsedTicks(), menu.requiredTicks())

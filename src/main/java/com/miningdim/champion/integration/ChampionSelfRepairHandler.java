@@ -9,9 +9,11 @@ import com.miningdim.champion.MiningChampions;
 import com.miningdim.champion.bloodpool.BloodPool;
 import com.miningdim.champion.bloodpool.BloodPoolRegistry;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.damagesource.DamageSource;
@@ -63,6 +65,9 @@ public final class ChampionSelfRepairHandler {
 
     /** 诊断日志: 技能读条真服对账用 (状态迁移逐条; 逐 tick 定身不打)。 */
     private static final Logger LOGGER = LoggerFactory.getLogger("miningdim/champion/skill");
+
+    /** 读条「修复中」actionbar 提醒半径平方 (16 格; spec 9A.5)。 */
+    private static final double ACTIONBAR_NOTIFY_RADIUS_SQ = 16.0D * 16.0D;
 
     /** 状态 TTL 清扫周期 (tick): 每 60s 扫一次 (低频, 表通常极小)。 */
     private static final int STATE_SWEEP_INTERVAL_TICKS = 1200;
@@ -129,8 +134,9 @@ public final class ChampionSelfRepairHandler {
             if (tick.heal() > 0.0D) {
                 applyHeal(entity, tick.heal());
                 emitHealParticles(entity);
-                if (ChampionDiagnostics.shouldTrace(entity)) {
-                    LOGGER.info("skill-repair heal {} +{}HP",
+                notifyNearbyChanneling(entity);
+                if (ChampionDiagnostics.shouldTrace(LOGGER, entity)) {
+                    LOGGER.debug("skill-repair heal {} +{}HP",
                             entity.getType().getDescriptionId(), String.format("%.1f", tick.heal()));
                 }
             }
@@ -252,10 +258,31 @@ public final class ChampionSelfRepairHandler {
         }
     }
 
-    /** 读条开始表现 (spec 9A.6): 自身发光, 时长 = 读条全长 (读满同 tick 自然到期; 打断在 onChampionHurt 撤除)。 */
+    /** 供同包 GameTest 直接登记并推进一只自我修复冠军一 tick。 */
+    void tickChampionForTest(LivingEntity entity, long nowTick) {
+        RepairState st = stateByChampion.computeIfAbsent(
+                entity.getUUID(), k -> new RepairState(entity.level().dimension(), nowTick));
+        processChampionTick(entity, st, nowTick);
+    }
+
+    /** 读条开始表现 (spec 9A.5/9A.6): 自身发光 + 16 格内玩家 actionbar 提示，时长 = 读条全长。 */
     private static void beginChannelPresentation(LivingEntity entity) {
         entity.addEffect(new MobEffectInstance(
                 MobEffects.GLOWING, (int) ChampionSelfRepairCycle.CHANNEL_TICKS, 0, false, false));
+        notifyNearbyChanneling(entity);
+    }
+
+    /** 向 16 格内存活玩家发送「自我修复中」actionbar 提示 (起读条与每跳回血续发)。 */
+    private static void notifyNearbyChanneling(LivingEntity entity) {
+        if (!(entity.level() instanceof ServerLevel level)) {
+            return;
+        }
+        Component msg = Component.translatable("message.miningdim.champion.self_repair.channeling");
+        for (ServerPlayer player : level.players()) {
+            if (player.isAlive() && player.distanceToSqr(entity) <= ACTIONBAR_NOTIFY_RADIUS_SQ) {
+                player.displayClientMessage(msg, true);
+            }
+        }
     }
 
     /** 每跳回血粒子 (spec 9A.6): 身位 6 粒 happy_villager。 */

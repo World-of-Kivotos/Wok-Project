@@ -193,6 +193,66 @@ public final class StackingGameTests {
     }
 
     // ============================================================
+    // C-14: 锚封顶导致的部分合并, 残堆的显示标签必须随权威堆叠数一起刷新 —— 否则旧 xN 与新 StackSize 对不上,
+    // 命名闸 (isSelfAppliedLabel) 会把残堆当成玩家命名实体永久排除, 从此不再合并/不再结算
+    // (AC-7 的溢出用例只投未堆叠散羊, 每次 moved==otherSize 恒走 discard 分支, 触不到这条部分合并路径)
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void c14PartialMergeRefreshesResidualStackLabel(GameTestHelper helper) {
+        StackingConfig.ensureLoadedForTest();
+        int prevMax = StackingConfig.MERGE_MAX_STACK_SIZE.get();
+        StackingConfig.MERGE_MAX_STACK_SIZE.set(16);
+        try {
+            BlockPos origin = new BlockPos(1, 2, 1);
+
+            // 两个已成形并已打标签的牛堆叠: 锚 x12 + 被并方 x10, cap=16 -> 只能搬 4 只, 被并方剩 6 只不 discard。
+            Cow anchor = helper.spawn(EntityType.COW, origin);
+            StackData.setStackSize(anchor, 12);
+            StackMerge.applyLabel(anchor);
+            Cow other = helper.spawn(EntityType.COW, origin);
+            StackData.setStackSize(other, 10);
+            StackMerge.applyLabel(other);
+
+            int discarded = StackMerge.mergeCandidates(List.of(anchor, other));
+            helper.assertTrue(discarded == 0,
+                    "capped merge only moves part of the other stack, nothing is discarded, got " + discarded);
+            helper.assertTrue(StackData.getStackSize(anchor) == 16,
+                    "anchor filled to the cap 16, got " + StackData.getStackSize(anchor));
+            helper.assertTrue(StackData.getStackSize(other) == 6,
+                    "residual stack authoritative size is 6 (10 - 4 moved), got " + StackData.getStackSize(other));
+
+            // 核心断言: 残堆标签必须是 x6 而不是并入前的 x10。删掉部分合并分支里的 applyLabel(other) 即挂。
+            helper.assertTrue(other.getCustomName() != null && other.getCustomName().getString().contains("x6"),
+                    "residual stack label refreshed to x6, got "
+                            + (other.getCustomName() == null ? "<null>" : other.getCustomName().getString()));
+
+            // 标签与数量一致才通得过命名闸: 残堆必须仍是合法堆叠个体 (活体侧与死亡结算侧都要)。
+            helper.assertTrue(StackMerge.canStack(other),
+                    "residual stack is still a legitimate stack member; a stale x10 label would make the naming "
+                            + "gate treat it as player-named and drop it out of the system for good");
+            helper.assertTrue(StackMerge.canSettleOnDeath(other),
+                    "residual stack still settles on death (same naming gate)");
+
+            // 后果验证: 残堆必须还能继续吸收同类堆叠。旧标签下它连候选池都进不去, 下面的 discarded2 会是 0。
+            Cow third = helper.spawn(EntityType.COW, origin);
+            StackData.setStackSize(third, 4);
+            StackMerge.applyLabel(third);
+            int discarded2 = StackMerge.mergeCandidates(List.of(other, third));
+            helper.assertTrue(discarded2 == 1,
+                    "the residual stack keeps absorbing later same-key stacks, got discarded=" + discarded2);
+            helper.assertTrue(StackData.getStackSize(other) == 10,
+                    "residual stack grew 6 + 4 = 10, got " + StackData.getStackSize(other));
+            helper.assertTrue(other.getCustomName() != null && other.getCustomName().getString().contains("x10"),
+                    "residual stack label follows again to x10, got "
+                            + (other.getCustomName() == null ? "<null>" : other.getCustomName().getString()));
+        } finally {
+            StackingConfig.MERGE_MAX_STACK_SIZE.set(prevMax);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
     // AC-8: stack=12 的牛, 经 entity NBT save/load 往返后 StackSize 仍 12 (NFR-6 持久化)
     // ============================================================
 

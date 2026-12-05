@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.economy.AbuseGuard;
 import com.miningdim.economy.Currency;
+import com.miningdim.economy.EconomyConstants;
 import com.miningdim.economy.EconomyService;
 import com.miningdim.economy.EconomyServices;
 import com.miningdim.economy.IEconomyService;
@@ -28,7 +29,10 @@ import net.minecraft.world.item.Items;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -47,9 +51,8 @@ import java.util.function.Function;
  * 一起蒸发, 玩家手上没有任何凭据。用一个"只有 insertListing 必抛"的 DAO 替身把这个中间态钉住:
  *  1. 落库失败后卖家那一摞物品必须一件不少 (顺序回退成 shrink 在前, 这条当场挂);
  *  2. listings 表不得留下任何行;
- *  3. 手续费已被扣走 —— 如实断言现状而不是假装它也回滚了。tryCharge 与 insertListing 分属两次独立提交,
- *     彻底消除要把扣费与落库裹进同一个跨存储事务 (属经济层改动, PR 描述里作遗留报备)。本次改动把损失面
- *     从"物品 + 手续费"收窄到"手续费";
+ *  3. 手续费随同一经济事务一并回滚 (余额维持 funded): 合库后 tryCharge 与 insertListing 同处
+ *     {@code economy.inTransaction}，落库失败不再白扣手续费;
  *  4. 反向的正常路径 (真 DAO 挂单成功后背包确实少了 count 个): 没有它, 把 shrink 整个删掉也能让第 1 条过。
  *
  * 二、market.list 的分页钳制 (与 market.history 同口径)。负 pageSize 会让 SQLite 的 {@code LIMIT -1} 变成
@@ -131,14 +134,130 @@ public final class MarketPlaceAtomicityAndPagingGameTests {
             helper.assertTrue(realDao.queryActive(null, "newest", 0, MAX_PAGE_SIZE).isEmpty(),
                     "全服 ACTIVE 挂单里也不得出现这一单");
 
-            // 手续费如实断言现状: tryCharge 已提交, 落库失败不会把它退回来 (已知遗留, 见类注释)。
-            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == funded - expectedFee,
-                    "落库失败仍扣走了挂单手续费 " + expectedFee + " (扣费与落库分属两次独立提交, 已知遗留), 余额应为 "
-                            + (funded - expectedFee) + ", 实为 " + ledger.balance(seller.getUUID(), Currency.CREDIT));
+            // 合库后 tryCharge 与 insertListing 裹在同一个 economy.inTransaction 内, 落库失败必须连同手续费一起回滚。
+            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == funded,
+                    "落库失败后挂单手续费 " + expectedFee + " 必须随事务回滚, 余额应维持 "
+                            + funded + ", 实为 " + ledger.balance(seller.getUUID(), Currency.CREDIT));
 
             helper.succeed();
         } finally {
             MarketDb.close(realDao);
+            restoreEconomy(prevEconomy);
+        }
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void placeRollsBackFeeWhenSqliteInsertTriggerAborts(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEconomy = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.on(ledger.connection());
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        try {
+            try (Statement st = ledger.connection().createStatement()) {
+                st.execute("CREATE TRIGGER test_abort_listing_insert BEFORE INSERT ON listings "
+                        + "BEGIN SELECT RAISE(ABORT, 'simulated sqlite insert failure'); END;");
+            } catch (SQLException e) {
+                throw new AssertionError("创建 SQLite BEFORE INSERT 触发器失败", e);
+            }
+
+            ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+            seller.getInventory().clearContent();
+            seller.getInventory().setItem(0, new ItemStack(Items.DIAMOND, STACK_COUNT));
+            EconomyServices.economyService().grant(seller, Currency.CREDIT, 1_000_000L);
+            long funded = ledger.balance(seller.getUUID(), Currency.CREDIT);
+
+            long expectedFee = MarketFee.listingFee(
+                    DefaultBaseValues.resolve("minecraft:diamond"), UNIT_PRICE, LISTED_COUNT);
+            helper.assertTrue(expectedFee > 0L, "预期挂单手续费必须为正");
+
+            boolean storeFailureBubbled = false;
+            try {
+                engine.place(seller, 0, LISTED_COUNT, UNIT_PRICE, MarketConstants.CURRENCY_CREDIT);
+            } catch (MarketStoreException expected) {
+                storeFailureBubbled = true;
+            }
+            helper.assertTrue(storeFailureBubbled,
+                    "真实 SQLite 触发器 ABORT 必须以 MarketStoreException 冒泡");
+
+            ItemStack afterFailure = seller.getInventory().getItem(0);
+            helper.assertTrue(afterFailure.is(Items.DIAMOND) && afterFailure.getCount() == STACK_COUNT,
+                    "SQLite 落库失败后卖家物品不得扣减, 实得 " + afterFailure);
+            helper.assertTrue(dao.listingsBySeller(seller.getUUID(), null).isEmpty(),
+                    "SQLite 落库失败后 listings 不得残留行");
+            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == funded,
+                    "SQLite 落库失败后手续费 " + expectedFee + " 必须回滚, 余额应为 "
+                            + funded + ", 实为 " + ledger.balance(seller.getUUID(), Currency.CREDIT));
+
+            helper.succeed();
+        } finally {
+            MarketDb.close(dao);
+            restoreEconomy(prevEconomy);
+        }
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void placeAndGrantDailyWriteJournalRowsAndRollbackLeavesZeroGhostRows(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEconomy = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.on(ledger.connection());
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        try {
+            ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+            seller.getInventory().clearContent();
+            seller.getInventory().setItem(0, new ItemStack(Items.DIAMOND, STACK_COUNT));
+
+            long granted = EconomyServices.economyService().grantDaily(
+                    seller, 50_000L,
+                    EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_KEY,
+                    EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_TIER);
+            long expectedFee = MarketFee.listingFee(
+                    DefaultBaseValues.resolve("minecraft:diamond"), UNIT_PRICE, LISTED_COUNT);
+            helper.assertTrue(expectedFee > 0L && granted >= expectedFee,
+                    "首笔 faucet 入账必须覆盖正手续费: granted=" + granted + ", expectedFee=" + expectedFee);
+
+            List<String> afterGrant = readJournalRows(ledger.connection(), seller.getUUID());
+            String expectedGrantRow = "CREDIT|" + granted + "|" + granted
+                    + "|faucet:" + EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_KEY;
+            helper.assertTrue(afterGrant.size() == 1 && expectedGrantRow.equals(afterGrant.get(0)),
+                    "grantDaily 必须写入恰 1 条 faucet 流水, 预期=" + expectedGrantRow + ", 实得=" + afterGrant);
+
+            engine.place(seller, 0, LISTED_COUNT, UNIT_PRICE, MarketConstants.CURRENCY_CREDIT);
+            long balanceAfterPlace = ledger.balance(seller.getUUID(), Currency.CREDIT);
+            helper.assertTrue(balanceAfterPlace == granted - expectedFee,
+                    "挂单成功后余额应为 " + (granted - expectedFee) + ", 实为 " + balanceAfterPlace);
+
+            List<String> afterPlace = readJournalRows(ledger.connection(), seller.getUUID());
+            String expectedDebitRow = "CREDIT|" + (-expectedFee) + "|" + balanceAfterPlace + "|debit";
+            helper.assertTrue(afterPlace.size() == 2 && expectedDebitRow.equals(afterPlace.get(1)),
+                    "market.place 成功必须追加恰 1 条扣费流水, 预期=" + expectedDebitRow + ", 实得=" + afterPlace);
+            helper.assertTrue(sumJournalDelta(ledger.connection(), seller.getUUID(), "CREDIT") == balanceAfterPlace,
+                    "流水 SUM(delta) 必须精确等于钱包余额变化 " + balanceAfterPlace);
+
+            try (Statement st = ledger.connection().createStatement()) {
+                st.execute("CREATE TRIGGER test_abort_listing_insert_journal BEFORE INSERT ON listings "
+                        + "BEGIN SELECT RAISE(ABORT, 'simulated sqlite insert failure'); END;");
+            } catch (SQLException e) {
+                throw new AssertionError("创建 SQLite 触发器失败", e);
+            }
+
+            boolean failed = false;
+            try {
+                engine.place(seller, 0, LISTED_COUNT, UNIT_PRICE, MarketConstants.CURRENCY_CREDIT);
+            } catch (MarketStoreException expected) {
+                failed = true;
+            }
+            helper.assertTrue(failed, "第二次挂单触发器 ABORT 必须冒泡 MarketStoreException");
+
+            List<String> afterRollback = readJournalRows(ledger.connection(), seller.getUUID());
+            helper.assertTrue(afterRollback.size() == 2,
+                    "挂单回滚不得残留幽灵流水, 应仍为 2 行, 实得 " + afterRollback);
+            helper.assertTrue(ledger.balance(seller.getUUID(), Currency.CREDIT) == balanceAfterPlace
+                            && sumJournalDelta(ledger.connection(), seller.getUUID(), "CREDIT") == balanceAfterPlace,
+                    "回滚后余额与流水 SUM(delta) 均须保持 " + balanceAfterPlace);
+
+            helper.succeed();
+        } finally {
+            MarketDb.close(dao);
             restoreEconomy(prevEconomy);
         }
     }
@@ -470,6 +589,36 @@ public final class MarketPlaceAtomicityAndPagingGameTests {
             MarketServices.registerMarketEngine(prev);
         } else {
             MarketServices.reset();
+        }
+    }
+
+    private static List<String> readJournalRows(java.sql.Connection conn, UUID playerId) {
+        List<String> rows = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT currency, delta, balance_after, reason FROM economy_journal "
+                        + "WHERE player_id=? ORDER BY id ASC")) {
+            ps.setString(1, playerId.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(rs.getString(1) + "|" + rs.getLong(2) + "|" + rs.getLong(3) + "|" + rs.getString(4));
+                }
+            }
+        } catch (SQLException e) {
+            throw new AssertionError("读取 economy_journal 失败", e);
+        }
+        return rows;
+    }
+
+    private static long sumJournalDelta(java.sql.Connection conn, UUID playerId, String currency) {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COALESCE(SUM(delta), 0) FROM economy_journal WHERE player_id=? AND currency=?")) {
+            ps.setString(1, playerId.toString());
+            ps.setString(2, currency);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        } catch (SQLException e) {
+            throw new AssertionError("汇总 economy_journal 失败", e);
         }
     }
 

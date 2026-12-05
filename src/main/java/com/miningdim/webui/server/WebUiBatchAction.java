@@ -104,6 +104,7 @@ final class WebUiBatchAction {
             "job.engineer.state",
             "job.farmer.state",
             "job.miner.state",
+            "job.munitions.shop",
             "job.munitions.state",
             "job.progress",
             "job.tarot.state",
@@ -159,29 +160,46 @@ final class WebUiBatchAction {
      * 把它直接喂给既有的 parseServerFailure, 不必为批量另写一套错误解析。
      */
     private static String handle(ServerPlayer sender, JsonObject payload) {
-        JsonArray calls = payload.getAsJsonArray("calls");
+        JsonElement callsElement = payload.get("calls");
+        if (callsElement == null || !callsElement.isJsonArray()) {
+            throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "calls 必须是 JSON 数组", false);
+        }
+        JsonArray calls = callsElement.getAsJsonArray();
         if (calls.size() > MAX_CALLS) {
             throw new WebUiBusinessException(WebUiErrorCodes.BATCH_TOO_LARGE,
                     "batched call count " + calls.size() + " exceeds the per-request maximum " + MAX_CALLS,
                     false, Map.of("count", String.valueOf(calls.size()), "max", String.valueOf(MAX_CALLS)));
+        }
+        List<ParsedCall> parsedCalls = new ArrayList<>(calls.size());
+        for (JsonElement element : calls) {
+            if (element == null || !element.isJsonObject()) {
+                throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "calls 条目必须是 JSON 对象", false);
+            }
+            JsonObject callObject = element.getAsJsonObject();
+            JsonElement actionElement = callObject.get("action");
+            if (actionElement == null || !actionElement.isJsonPrimitive()
+                    || !actionElement.getAsJsonPrimitive().isString()) {
+                throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "calls 条目缺少字符串 action", false);
+            }
+            JsonElement callPayloadElement = callObject.get("payload");
+            if (callPayloadElement == null || !callPayloadElement.isJsonObject()) {
+                throw new WebUiBusinessException(WebUiErrorCodes.INVALID_REQUEST, "calls 条目缺少对象 payload", false);
+            }
+            parsedCalls.add(new ParsedCall(actionElement.getAsString(), callPayloadElement.getAsJsonObject()));
         }
         /*
          * 按真实条数补扣令牌: 派发器的限流门已为本次请求扣了一枚, 这里补 size - 1 枚。不补的话聚合请求就是
          * 一个限流旁路 —— 一批 24 条只付一枚, 而那 24 个 handler 在主线程上是实打实各跑一次。
          * 令牌不足时整批拒: 半批执行没有任何调用方能处理 (前端的恢复路径是"整批重来", 不是"补齐缺的几条")。
          */
-        if (!WebUiServerDispatcher.chargeExtraTokens(sender.getUUID(), calls.size() - 1)) {
+        if (!WebUiServerDispatcher.chargeExtraTokens(sender.getUUID(), parsedCalls.size() - 1)) {
             throw new WebUiBusinessException(WebUiErrorCodes.TOO_MANY_REQUESTS,
-                    "not enough rate-limit budget for a batch of " + calls.size(), false);
+                    "not enough rate-limit budget for a batch of " + parsedCalls.size(), false);
         }
 
-        List<Entry> entries = new ArrayList<>(calls.size());
-        for (JsonElement element : calls) {
-            JsonObject callObject = element.getAsJsonObject();
-            // 缺键自然抛 (整批拒): 契约破裂时补默认值只会让"前端拼错了 payload"长成一条看起来合法的成功回执。
-            String action = callObject.get("action").getAsString();
-            JsonObject callPayload = callObject.get("payload").getAsJsonObject();
-            entries.add(new Entry(action, runOne(sender, action, callPayload)));
+        List<Entry> entries = new ArrayList<>(parsedCalls.size());
+        for (ParsedCall call : parsedCalls) {
+            entries.add(new Entry(call.action(), runOne(sender, call.action(), call.payload())));
         }
         return assemble(entries, FriendlyByteBuf.MAX_STRING_LENGTH);
     }
@@ -228,9 +246,12 @@ final class WebUiBatchAction {
                     action, sender.getName().getString(), e.errorCode(), e.getMessage());
             return failureEntry(action, e);
         } catch (Exception e) {
-            // 与派发器同口径: 非预期异常保留 WARN 现场 (含堆栈), 只是收口位置换成了这一条条目。
-            LOGGER.warn("batched Web UI action '{}' failed for player {}", action, sender.getName().getString(), e);
-            return rawFailureEntry(action, WebUiServerDispatcher.errorJson(e.getMessage()));
+            // 与派发器同口径: 截断 message 至 256 字符防日志放大, 完整堆栈留 DEBUG (webui-host-02)。
+            String summary = WebUiServerDispatcher.truncateForLog(e.getMessage());
+            LOGGER.warn("batched Web UI action '{}' failed for player {}: {}: {}",
+                    action, sender.getName().getString(), e.getClass().getName(), summary);
+            LOGGER.debug("batched Web UI action '{}' failure stack trace", action, e);
+            return rawFailureEntry(action, WebUiServerDispatcher.errorJson(summary));
         }
     }
 
@@ -307,6 +328,10 @@ final class WebUiBatchAction {
                     overflowed, entries.size(), limit, WebUiErrorCodes.RESPONSE_TOO_LARGE);
         }
         return out.toString();
+    }
+
+    /** 形状已校验的单条批量调用。 */
+    private record ParsedCall(String action, JsonObject payload) {
     }
 
     /** 一条已编好的条目。留着 action 名是为了溢出时还能编出那条的标记。 */

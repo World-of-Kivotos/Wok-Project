@@ -42,7 +42,7 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModList;
@@ -288,7 +288,8 @@ public final class DistrictSystem implements Subsystem {
     }
 
     @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
+    public void onServerStopped(ServerStoppedEvent event) {
+        // 迁至 ServerStoppedEvent: 崩服路径也清理，且关服触发 PlayerLoggedOutEvent 时仍能写入 last_seen (server-lifecycle-statics-05)。
         DistrictWorldGuards.reset();
         DistrictServices.reset();
         DistrictFeature.reset();

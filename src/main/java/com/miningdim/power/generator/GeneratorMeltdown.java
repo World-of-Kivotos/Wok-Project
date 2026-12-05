@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Explosion;
@@ -17,6 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.event.ForgeEventFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,17 +57,40 @@ public final class GeneratorMeltdown {
         Explosion context = new Explosion(level, null, center.x, center.y, center.z,
                 runtime.scatterRadius(), false, Explosion.BlockInteraction.DESTROY_WITH_DECAY);
         Set<BlockPos> ownStructure = structurePositions(controller);
+        com.miningdim.power.grid.VoltageClass sourceVoltage = controller.spec().sourceVoltage();
         List<BlockPos> destructible = collectDestructibleBlocks(level, context, runtime, center, ownStructure,
-                controller.spec().sourceVoltage());
+                sourceVoltage);
+        List<BlockPos> underVoltageCables = collectUnderVoltageCables(level, center, runtime.scatterRadius(),
+                sourceVoltage);
 
         logMeltdown(level, controller);
         GeneratorMultiblockBlock.clearStructureForMeltdown(level, anchorPos);
 
+        // 走 Forge 爆炸事件管线 (power-02): Flan 等领地保护通过 Start / Detonate 过滤方块与实体; 本机已在上方移除。
+        if (ForgeEventFactory.onExplosionStart(level, context)) {
+            return;
+        }
         context.getToBlow().addAll(destructible);
+        context.getToBlow().addAll(underVoltageCables);
+        List<Entity> affectedEntities = collectAffectedEntities(level, center, runtime.scatterRadius());
+        ForgeEventFactory.onExplosionDetonate(level, context, affectedEntities, runtime.scatterRadius() * 2.0D);
+
+        Set<BlockPos> cableSet = new HashSet<>(underVoltageCables);
+        List<BlockPos> survivingDestructible = new ArrayList<>();
+        List<BlockPos> survivingCables = new ArrayList<>();
+        for (BlockPos pos : context.getToBlow()) {
+            if (cableSet.contains(pos)) {
+                survivingCables.add(pos);
+            } else {
+                survivingDestructible.add(pos);
+            }
+        }
+        context.clearToBlow();
+        context.getToBlow().addAll(survivingDestructible);
         context.finalizeExplosion(true);
-        burnUnderVoltageCables(level, center, runtime.scatterRadius(), controller.spec().sourceVoltage());
-        hurtLivingEntities(level, context, center, runtime);
-        placeFires(level, destructible, runtime.maxFirePoints());
+        burnUnderVoltageCables(level, survivingCables, sourceVoltage);
+        hurtLivingEntities(context, center, runtime, affectedEntities);
+        placeFires(level, survivingDestructible, runtime.maxFirePoints());
     }
 
     private static Set<BlockPos> structurePositions(GeneratorBlockEntity controller) {
@@ -154,8 +179,8 @@ public final class GeneratorMeltdown {
                 && sourceVoltage.isHigherThan(cable.material().voltageClass());
     }
 
-    private static void burnUnderVoltageCables(ServerLevel level, Vec3 center, int radius,
-                                                com.miningdim.power.grid.VoltageClass sourceVoltage) {
+    private static List<BlockPos> collectUnderVoltageCables(ServerLevel level, Vec3 center, int radius,
+                                                            com.miningdim.power.grid.VoltageClass sourceVoltage) {
         int minX = (int) Math.floor(center.x - radius);
         int minY = (int) Math.floor(center.y - radius);
         int minZ = (int) Math.floor(center.z - radius);
@@ -163,31 +188,49 @@ public final class GeneratorMeltdown {
         int maxY = (int) Math.floor(center.y + radius);
         int maxZ = (int) Math.floor(center.z + radius);
         double radiusSquared = (double) radius * radius;
+        List<BlockPos> cables = new ArrayList<>();
         for (BlockPos pos : BlockPos.betweenClosed(minX, minY, minZ, maxX, maxY, maxZ)) {
             if (!level.hasChunkAt(pos) || Vec3.atCenterOf(pos).distanceToSqr(center) > radiusSquared) {
                 continue;
             }
-            BlockState state = level.getBlockState(pos);
-            if (isUnderVoltageCable(state, sourceVoltage)) {
+            if (isUnderVoltageCable(level.getBlockState(pos), sourceVoltage)) {
+                cables.add(pos.immutable());
+            }
+        }
+        cables.sort(BLOCK_POS_ORDER);
+        return cables;
+    }
+
+    private static void burnUnderVoltageCables(ServerLevel level, List<BlockPos> cables,
+                                               com.miningdim.power.grid.VoltageClass sourceVoltage) {
+        for (BlockPos pos : cables) {
+            if (level.hasChunkAt(pos) && isUnderVoltageCable(level.getBlockState(pos), sourceVoltage)) {
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
             }
         }
     }
 
-    private static void hurtLivingEntities(ServerLevel level, Explosion context, Vec3 center,
-                                           GeneratorSpec.Runtime runtime) {
-        int radius = runtime.scatterRadius();
+    private static List<Entity> collectAffectedEntities(ServerLevel level, Vec3 center, int radius) {
         AABB area = new AABB(center.x - radius, center.y - radius, center.z - radius,
                 center.x + radius, center.y + radius, center.z + radius);
-        for (LivingEntity entity : level.getEntitiesOfClass(LivingEntity.class, area)) {
-            double distance = entity.position().distanceTo(center);
+        return new ArrayList<>(level.getEntities((Entity) null, area));
+    }
+
+    private static void hurtLivingEntities(Explosion context, Vec3 center,
+                                           GeneratorSpec.Runtime runtime, List<Entity> affectedEntities) {
+        int radius = runtime.scatterRadius();
+        for (Entity entity : affectedEntities) {
+            if (!(entity instanceof LivingEntity living)) {
+                continue;
+            }
+            double distance = living.position().distanceTo(center);
             if (distance >= radius) {
                 continue;
             }
             double multiplier = 1.0D - distance / radius;
-            float damage = (float) (entity.getMaxHealth() * runtime.centerDamageFraction() * multiplier);
+            float damage = (float) (living.getMaxHealth() * runtime.centerDamageFraction() * multiplier);
             if (damage > 0.0F) {
-                entity.hurt(context.getDamageSource(), damage);
+                living.hurt(context.getDamageSource(), damage);
             }
         }
     }

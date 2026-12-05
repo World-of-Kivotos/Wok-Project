@@ -321,6 +321,28 @@ public final class MarketFreshnessGameTests {
                 }
             }
             helper.assertTrue(sawRotten && sawFresh, "我的挂单必须同时含两条 (烂 " + sawRotten + " / 新 " + sawFresh + ")");
+            // 价格和时间相同，按 id 倒序。首屏跳过烂单后补满，下一条烂单只能计入第二屏。
+            long middle = insertListing(fx.dao, seller, fresh, 1, now);
+            long newest = insertListing(fx.dao, seller, rotten, 1, now);
+            JsonObject request = new JsonObject();
+            request.addProperty("pageSize", 1);
+            request.addProperty("offset", 0);
+            JsonObject first = handle(MarketActions.LIST, viewer, request);
+            helper.assertTrue(first.getAsJsonArray("listings").get(0).getAsJsonObject().get("id").getAsLong() == middle
+                            && first.get("hiddenRotten").getAsInt() == 1 && first.get("nextOffset").getAsInt() == 2,
+                    "跳过最新烂单 " + newest + " 后应从第三行续读");
+            request.add("offset", first.get("nextOffset"));
+            JsonObject last = handle(MarketActions.LIST, viewer, request);
+            helper.assertTrue(last.getAsJsonArray("listings").get(0).getAsJsonObject().get("id").getAsLong() == freshId
+                            && last.get("hiddenRotten").getAsInt() == 1 && last.get("nextOffset").isJsonNull(),
+                    "末页应显示最早的新鲜挂单且没有下一页");
+            for (int i = 0; i < 5; i++) {
+                insertListing(fx.dao, seller, rotten, 1, now);
+            }
+            request.addProperty("offset", 0);
+            JsonObject hidden = handle(MarketActions.LIST, viewer, request);
+            helper.assertTrue(hidden.getAsJsonArray("listings").isEmpty() && hidden.get("hiddenRotten").getAsInt() == 5
+                            && hidden.get("nextOffset").getAsInt() == 5, "补取达到上限时空页也能继续翻页");
             helper.succeed();
         } finally {
             fx.close();
@@ -440,6 +462,11 @@ public final class MarketFreshnessGameTests {
                     "卖家名下已腐烂的挂单应当只剩 1 条");
             helper.assertTrue(MarketRottenSweep.rottenOfSeller(fx.dao, UUID.randomUUID(), now).isEmpty(),
                     "别人的挂单不该算进这个卖家的通知里");
+            for (FreshnessConfig.Mode mode : java.util.List.of(FreshnessConfig.Mode.OFF, FreshnessConfig.Mode.DRY_RUN)) {
+                FreshnessConfig.MODE.set(mode);
+                helper.assertTrue(MarketRottenSweep.rottenOfSeller(fx.dao, seller.getUUID(), now).isEmpty(),
+                        mode + " 不应发送自动关闭提醒");
+            }
             helper.succeed();
         } finally {
             fx.close();

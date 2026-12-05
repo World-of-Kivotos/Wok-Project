@@ -112,6 +112,8 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
     // 不提 /login: 这时登录了也没用, 让玩家反复输密码只会更糟。
     text: '登录校验暂不可用, 请联系管理员',
   },
+  FRESHNESS_ROTTEN: { text: '物品或其中的食物已腐烂，无法交易' },
+  FRESHNESS_TOO_SHORT: { text: '剩余保质期不足 6 小时，无法上架' },
   ITEM_NOT_TRADABLE: {
     /*
      * 一码两用: market.place 拒绝时它是失败信封里的 errorCode (带 params.rule), market.tradable 判定为

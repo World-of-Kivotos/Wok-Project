@@ -851,6 +851,9 @@ function makeListing(
     unitPrice,
     total: unitPrice * count,
     createdAt: NOW - ageMinutes * 60_000,
+    freshRotten: false,
+    freshUntimed: true,
+    freshHours: null,
   }
 }
 
@@ -1060,9 +1063,11 @@ function mockMarketList(payload: MarketListPayload): MarketListResult {
     }
     return right.createdAt - left.createdAt
   })
-  const offset = page * pageSize
+  const offset = payload.offset ?? page * pageSize
   return {
+    nextOffset: offset + pageSize < sorted.length ? offset + pageSize : null,
     listings: sorted.slice(offset, offset + pageSize).map((listing) => ({ ...listing })),
+    hiddenRotten: 0,
     page,
     pageSize,
   }
@@ -1104,7 +1109,7 @@ function mockMarketPlace(payload: MarketPlacePayload): MarketPlaceResult {
   listings.push(
     makeListing(nextListingId, MOCK_PLAYER_NAME, stack.itemId, payload.count, payload.unitPrice, 0),
   )
-  return { listingId: nextListingId, listFee }
+  return { listingId: nextListingId, listFee, freshWarning: false, freshMinMinutes: -1 }
 }
 
 function mockMarketBuy(payload: MarketBuyPayload): MarketBuyResult {
@@ -1281,12 +1286,13 @@ function mockMarketTradable(payload: MarketTradablePayload): MarketTradableResul
   }
   const verdict = judgeTradable(stack.slot, stack.itemId)
   if (verdict.tradable) {
-    return { slot: stack.slot, itemId: stack.itemId, tradable: true, reasonCode: null, reason: null }
+    return { slot: stack.slot, itemId: stack.itemId, tradable: true, reasonCode: null, reason: null, freshWarning: false }
   }
   return {
     slot: stack.slot,
     itemId: stack.itemId,
     tradable: false,
+    freshWarning: false,
     // 与 place 拒绝时抛的 errorCode 是同一个字符串, 故前端一条文案同时服务灰按钮与硬提交被拒。
     reasonCode: ITEM_NOT_TRADABLE,
     reason: verdict.reason,

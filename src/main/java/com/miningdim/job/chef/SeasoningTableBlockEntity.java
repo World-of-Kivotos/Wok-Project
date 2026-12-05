@@ -150,6 +150,25 @@ public final class SeasoningTableBlockEntity extends BlockEntity implements Menu
         super(ChefBlockEntities.SEASONING_TABLE.get(), pos, state);
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        BlockPos primaryPos = worldPosition;
+        serverLevel.getServer().execute(() -> {
+            if (isRemoved() || level != serverLevel || !serverLevel.isLoaded(primaryPos)) {
+                return;
+            }
+            BlockState current = serverLevel.getBlockState(primaryPos);
+            if (current.getBlock() instanceof SeasoningTableBlock table
+                    && !current.getValue(SeasoningTableBlock.SECONDARY)) {
+                table.repairSecondaryOnLoad(serverLevel, primaryPos, current);
+            }
+        });
+    }
+
     public ItemStackHandler inputSlots() {
         return inputSlots;
     }

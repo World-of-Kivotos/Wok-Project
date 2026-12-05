@@ -2,7 +2,10 @@ package com.miningdim.job.chef;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.LivingEntity;
@@ -44,6 +47,8 @@ import java.util.Map;
  * ENTITYBLOCK_ANIMATED 渲染完整双格模型。服务端权威: 客户端 use 仅回 SUCCESS 触发挥手。
  */
 public final class SeasoningTableBlock extends Block implements EntityBlock {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("miningdim/chef");
 
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
     /** false=主台/左半，拥有方块实体；true=右半，只负责模型、碰撞和交互转发。 */
@@ -213,6 +218,24 @@ public final class SeasoningTableBlock extends Block implements EntityBlock {
         if (level.getBlockState(secondaryPos).isAir()) {
             level.setBlock(secondaryPos, primaryState.setValue(SECONDARY, true), Block.UPDATE_ALL);
         }
+    }
+
+    /**
+     * 旧存档 (1.0.33) 升级兜底 (upgrade-path-baseline-08): 仅主格加载后延后检查右侧格。
+     * 右侧已是配套副格则静默跳过; 是空气则补放同档 SECONDARY=true; 被占用则带坐标打 WARN。
+     */
+    void repairSecondaryOnLoad(ServerLevel level, BlockPos primaryPos, BlockState primaryState) {
+        BlockPos secondaryPos = connectedPos(primaryPos, primaryState);
+        BlockState existing = level.getBlockState(secondaryPos);
+        if (isMatchingHalf(primaryState, existing)) {
+            return;
+        }
+        if (existing.isAir()) {
+            level.setBlock(secondaryPos, primaryState.setValue(SECONDARY, true), Block.UPDATE_ALL);
+            return;
+        }
+        LOGGER.warn("[miningdim] legacy seasoning table at {} missing right half at {} (occupied by {}); please break and replace",
+                primaryPos, secondaryPos, existing.getBlock());
     }
 
     void setStructureActive(Level level, BlockPos primaryPos, boolean active) {

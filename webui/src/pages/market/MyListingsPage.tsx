@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, ArrowRightIcon } from 'lucide-react'
 import type { ReactElement } from 'react'
 import { useState } from 'react'
 import type { DataTableColumn } from '@/components/kit'
@@ -15,6 +16,7 @@ import {
 import { useItemDisplayNames } from '../../lib/i18n'
 import type { MarketListing } from '../../lib/types'
 import { callMock, useMockAction } from '../../mock'
+import { ListingFreshness } from './ListingFreshness'
 
 /**
  * 跳蚤市场 · 我的挂单。
@@ -25,7 +27,7 @@ import { callMock, useMockAction } from '../../mock'
  * 二次确认弹窗的文案必须把这一点讲清楚, 不能让玩家以为撤单是无成本的。
  */
 
-const EMPTY_PAYLOAD: Record<string, never> = {}
+const PAGE_SIZE = 20
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value))
@@ -46,7 +48,8 @@ function formatAge(createdAt: number): string {
 }
 
 export function MyListingsPage(): ReactElement {
-  const listingsQuery = useMockAction('market.mine', EMPTY_PAYLOAD)
+  const [page, setPage] = useState(0)
+  const listingsQuery = useMockAction('market.mine', { page, pageSize: PAGE_SIZE })
   const reload = listingsQuery.reload
 
   const [cancelTarget, setCancelTarget] = useState<MarketListing | null>(null)
@@ -54,6 +57,8 @@ export function MyListingsPage(): ReactElement {
   const [cancelError, setCancelError] = useState<Error | null>(null)
 
   const listings = listingsQuery.status === 'ready' ? listingsQuery.data.listings : []
+  const total = listingsQuery.status === 'ready' ? listingsQuery.data.total : 0
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const nameOf = useItemDisplayNames(listings)
 
   function handleConfirmCancel(): void {
@@ -66,7 +71,11 @@ export function MyListingsPage(): ReactElement {
         setCancelling(false)
         setCancelTarget(null)
         setCancelError(null)
-        reload()
+        if (listings.length === 1 && page > 0) {
+          setPage((current) => Math.max(0, current - 1))
+        } else {
+          reload()
+        }
       })
       .catch((error: unknown) => {
         setCancelling(false)
@@ -86,6 +95,7 @@ export function MyListingsPage(): ReactElement {
           <div className="flex items-center gap-2">
             <ItemIcon customModelData={row.customModelData} itemId={row.itemId} label={label} scale={1} />
             <span className="text-foreground text-sm">{label}</span>
+            <ListingFreshness listing={row} />
           </div>
         )
       },
@@ -151,11 +161,14 @@ export function MyListingsPage(): ReactElement {
       ) : null}
 
       {listingsQuery.status === 'ready' && listings.length === 0 ? (
-        <EmptyBlock hint="去挂单页把背包里的物品挂上跳蚤市场" title="暂无在售挂单" />
+        <EmptyBlock
+          hint={page === 0 ? '去挂单页把背包里的物品挂上跳蚤市场' : '这一页已经没有在售挂单，可返回上一页'}
+          title={page === 0 ? '暂无在售挂单' : '本页是空的'}
+        />
       ) : null}
 
       {listingsQuery.status === 'ready' && listings.length > 0 ? (
-        <Panel padded={false} title="在售挂单">
+        <Panel padded={false} title={`在售挂单 (${String(total)})`}>
           <DataTable
             columns={columns}
             emptyHint="暂无在售挂单"
@@ -163,6 +176,36 @@ export function MyListingsPage(): ReactElement {
             rows={listings}
           />
         </Panel>
+      ) : null}
+
+      {listingsQuery.status === 'ready' && (total > PAGE_SIZE || page > 0) ? (
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <Button
+            disabled={page === 0}
+            onClick={() => {
+              setPage((current) => Math.max(0, current - 1))
+            }}
+            size="sm"
+            variant="outline"
+          >
+            <ArrowLeftIcon />
+            上一页
+          </Button>
+          <span className="text-muted-foreground text-sm">
+            第 {String(page + 1)} / {String(totalPages)} 页 · 共 {String(total)} 条
+          </span>
+          <Button
+            disabled={page + 1 >= totalPages}
+            onClick={() => {
+              setPage((current) => current + 1)
+            }}
+            size="sm"
+            variant="outline"
+          >
+            下一页
+            <ArrowRightIcon />
+          </Button>
+        </div>
       ) : null}
 
       <ConfirmDangerDialog

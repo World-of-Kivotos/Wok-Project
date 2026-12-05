@@ -1,5 +1,6 @@
 package com.miningdim.job.engineer.menu;
 
+import com.miningdim.job.engineer.EngineerConfig;
 import com.miningdim.job.engineer.ModEngineerBlocks;
 import com.miningdim.job.engineer.ModEngineerMenus;
 import com.miningdim.job.engineer.NanoNbt;
@@ -289,5 +290,29 @@ public final class ProductionTableMenu extends AbstractMiningMenu {
 
     public int requiredTicks() {
         return data.get(ProductionTableBlockEntity.DATA_REQUIRED_TICKS);
+    }
+
+    /** 服务端实时校准条逻辑总宽 (首次同步前退回本地配置副本)。 */
+    public int calibrationBarWidth() {
+        int raw = data.get(ProductionTableBlockEntity.DATA_CALIBRATION_BAR_WIDTH);
+        return raw > 0 ? raw : EngineerConfig.CALIBRATION_BAR_WIDTH.get();
+    }
+
+    /** 服务端实时校准绿区宽度。 */
+    public int calibrationGreenWidth() {
+        int raw = data.get(ProductionTableBlockEntity.DATA_CALIBRATION_GREEN_WIDTH);
+        return raw > 0 ? raw : EngineerConfig.CALIBRATION_GREEN_WIDTH.get();
+    }
+
+    /** 服务端实时校准进度目标。 */
+    public int calibrationProgressGoal() {
+        int raw = data.get(ProductionTableBlockEntity.DATA_CALIBRATION_PROGRESS_GOAL);
+        return raw > 0 ? raw : EngineerConfig.CALIBRATION_PROGRESS_GOAL.get();
+    }
+
+    /** 服务端实时校准品质加成阈值。 */
+    public int calibrationQualityBonusThreshold() {
+        int raw = data.get(ProductionTableBlockEntity.DATA_CALIBRATION_QUALITY_THRESHOLD);
+        return raw > 0 ? raw : EngineerConfig.CALIBRATION_QUALITY_BONUS_THRESHOLD.get();
     }
 }

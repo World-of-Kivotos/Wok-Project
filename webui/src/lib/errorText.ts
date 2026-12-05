@@ -102,6 +102,53 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
     text: '任务系统当前未启用',
   },
   /*
+   * 以下四条是军火商系统采购 (job.munitions.buy) 新增的拒绝码; 第五条 INVENTORY_FULL 与下方成就点商店
+   * (achievement.pointShopBuy) 共用, 见下方按 params (goodsId / entryId) 区分。job.munitions.shop 目录行的
+   * reasonCode 回的是同一批值, 但目录行不带 params (所需数字都在行上), 那边由 MunitionsPanel 就地拼句;
+   * 这里只管下单被拒时的那一句。INSUFFICIENT_FUNDS / ECONOMY_OFFLINE 不在此补: 前者属上面文件头说的开箱那一组,
+   * 服务端原文已写明缺多少; 后者已有通用文案。
+   */
+  PURCHASE_LEVEL_LOCKED: {
+    text: '职业等级不够, 还买不了',
+    withParams: (params) => {
+      const requiredLevel = required(params, 'requiredLevel')
+      const currentLevel = required(params, 'currentLevel')
+      return requiredLevel === null || currentLevel === null
+        ? null
+        : `需要 ${requiredLevel} 级才能购买 (当前 ${currentLevel} 级)`
+    },
+  },
+  PURCHASE_CAP_REACHED: {
+    text: '已达当前等级的拥有上限',
+    withParams: (params) => {
+      const cap = required(params, 'cap')
+      const placed = required(params, 'placed')
+      const held = required(params, 'held')
+      return cap === null || placed === null || held === null
+        ? null
+        : `军火台已达当前等级上限 ${cap} 台 (已放置 ${placed}, 背包里 ${held})`
+    },
+  },
+  SHOP_ITEM_UNAVAILABLE: {
+    text: '系统暂不出售这一件',
+    withParams: (params) => {
+      const reason = required(params, 'reason')
+      if (reason === 'gunsmith_disabled') {
+        return '枪匠系统尚未开放, 冲压机、组装台与图纸暂不出售'
+      }
+      if (reason === 'gun_pack_missing') {
+        return '服务器没有加载这张图纸所需的枪包, 暂不出售'
+      }
+      return null
+    },
+  },
+  ALREADY_OWNED: {
+    text: '背包里已经有这张图纸了 (装配不消耗图纸, 不必重复购买)',
+  },
+  SLOT_CHANGED: {
+    text: '该槽位物品已变化, 背包视图已过时, 请刷新确认后再提交挂单',
+  },
+  /*
    * 登录门两码 (服务端 WebUiServerDispatcher 的登录门, 任何 action 都可能收到)。平时整块平板已经被外壳换成了
    * 登录提示 (lib/login-gate), 这两条是给提示出现之前那一刻、以及不经外壳直接展示错误的页面兜底的。
    */
@@ -112,6 +159,8 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
     // 不提 /login: 这时登录了也没用, 让玩家反复输密码只会更糟。
     text: '登录校验暂不可用, 请联系管理员',
   },
+  FRESHNESS_ROTTEN: { text: '物品或其中的食物已腐烂，无法交易' },
+  FRESHNESS_TOO_SHORT: { text: '剩余保质期不足 6 小时，无法上架' },
   ITEM_NOT_TRADABLE: {
     /*
      * 一码两用: market.place 拒绝时它是失败信封里的 errorCode (带 params.rule), market.tradable 判定为
@@ -129,6 +178,9 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
       }
       if (rule === 'POINT_SHOP_BOUND') {
         return '成就点商店兑换的物品已绑定, 不能在市场挂单'
+      }
+      if (rule === 'TAROT_PACK_OWNER_BOUND') {
+        return '这个塔罗卡包已经绑定原主, 买家永远打不开, 不能挂单'
       }
       // 未知 rule (服务端加了新分支而前端没跟上) 退回不带参那句, 不把机器码顶给玩家看。
       return null
@@ -165,7 +217,17 @@ const ERROR_CODE_TEXT: Readonly<Record<string, ErrorCodeText>> = {
     text: '还没有获得兑换这件商品所需的成就',
   },
   INVENTORY_FULL: {
-    text: '背包已满, 没有扣成就点; 腾出空位后再兑换',
+    // 成就点商店 (achievement.pointShopBuy, params.goodsId) 与军火商系统采购 (job.munitions.buy, params.entryId) 共用。
+    text: '背包已满, 腾出空位后再试 (本次未扣费)',
+    withParams: (params) => {
+      if (required(params, 'goodsId') !== null) {
+        return '背包已满, 没有扣成就点; 腾出空位后再兑换'
+      }
+      if (required(params, 'entryId') !== null) {
+        return '背包已满, 腾出一格再买 (本次未扣款)'
+      }
+      return null
+    },
   },
   REWARD_ALREADY_CLAIMED: {
     text: '这条奖励已经领取过了',

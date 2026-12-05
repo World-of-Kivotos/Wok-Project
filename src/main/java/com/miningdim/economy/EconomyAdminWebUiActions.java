@@ -99,12 +99,21 @@ public final class EconomyAdminWebUiActions {
             long current = currency == Currency.CREDIT ? beforeCredit : beforeAzure;
             long delta = amount - current;
             if (delta > 0L) {
-                economy.grant(target, currency, delta);
-            } else if (delta < 0L && !economy.tryCharge(target, currency, -delta)) {
-                // 同一事务内刚读到的余额扣不动同样大小的差额: 账本在读与写之间被人改了。服务端逻辑单线程单写者下
-                // 这不可能发生, 真发生了就是不变量已破, 必须炸出来而不是留下一笔改了一半的调账。
-                throw new IllegalStateException("balance changed inside the admin set transaction for "
-                        + target.getUUID() + " (" + currency + ")");
+                if (economy instanceof EconomyService service) {
+                    service.grantWithReason(target, currency, delta, "admin:set");
+                } else {
+                    economy.grant(target, currency, delta);
+                }
+            } else if (delta < 0L) {
+                boolean charged = economy instanceof EconomyService service
+                        ? service.tryChargeWithReason(target, currency, -delta, "admin:set")
+                        : economy.tryCharge(target, currency, -delta);
+                if (!charged) {
+                    // 同一事务内刚读到的余额扣不动同样大小的差额: 账本在读与写之间被人改了。服务端逻辑单线程单写者下
+                    // 这不可能发生, 真发生了就是不变量已破, 必须炸出来而不是留下一笔改了一半的调账。
+                    throw new IllegalStateException("balance changed inside the admin set transaction for "
+                            + target.getUUID() + " (" + currency + ")");
+                }
             }
             return new long[] {beforeCredit, beforeAzure,
                     economy.creditBalance(target), economy.heartstoneBalance(target)};

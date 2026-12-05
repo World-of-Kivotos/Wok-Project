@@ -12,6 +12,7 @@ import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
@@ -69,9 +70,8 @@ public final class MarketSubsystem implements Subsystem {
     }
 
     @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
-        // 清门面引用 (运行期取用方随即在 MarketServices 自然抛, 暴露已下线) 并丢弃 DAO。
-        // 连接是全服共享的, 由存储子系统在 ServerStopped 关闭 —— 在此关掉会连带打断开箱与后续的经济写入。
+    public void onServerStopped(ServerStoppedEvent event) {
+        // 迁至 ServerStoppedEvent: 崩服路径同样清理，且关服登出钩子仍可访问门面 (server-lifecycle-statics-05)。
         MarketServices.reset();
         this.dao = null;
         this.server = null;

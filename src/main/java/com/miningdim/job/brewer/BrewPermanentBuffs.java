@@ -113,8 +113,10 @@ public final class BrewPermanentBuffs {
             removeBrandyPermanentHaste(player); // 只删本系统来源 (F084), 不动其它来源的急迫。
             return;
         }
-        player.addEffect(new MobEffectInstance(MobEffects.DIG_SPEED,
-                PERMANENT_EFFECT_DURATION_TICKS, brandyHasteAmplifier(layers), true, false, true));
+        MobEffectInstance haste = new MobEffectInstance(MobEffects.DIG_SPEED,
+                PERMANENT_EFFECT_DURATION_TICKS, brandyHasteAmplifier(layers), true, false, true);
+        haste.setCurativeItems(List.of());
+        player.addEffect(haste);
     }
 
     /** 白兰地永久急迫的来源识别门槛 (tick; 见 {@link #isBrandyPermanentHaste} 的判据修正说明)。 */

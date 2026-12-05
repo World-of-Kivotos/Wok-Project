@@ -65,8 +65,9 @@ public final class DistrictSchemaGameTests {
         Connection conn = MiningDb.openInMemory();
         try {
             MiningSchema.apply(conn);
-            helper.assertTrue(SchemaMigrator.userVersion(conn) == 9,
-                    "统一 schema 应用后 user_version 必须是 9, 实为 " + SchemaMigrator.userVersion(conn));
+            helper.assertTrue(SchemaMigrator.userVersion(conn) == MiningSchema.latestVersion(),
+                    "统一 schema 应用后 user_version 必须是 " + MiningSchema.latestVersion()
+                            + ", 实为 " + SchemaMigrator.userVersion(conn));
             for (String table : TABLES) {
                 helper.assertTrue(SchemaMigrator.tableExists(conn, table), "缺表 " + table);
             }
@@ -339,7 +340,8 @@ public final class DistrictSchemaGameTests {
 
             Connection second = MiningDb.openAt(file);
             try {
-                helper.assertTrue(SchemaMigrator.userVersion(second) == 9, "重开后 user_version 仍是 9");
+                helper.assertTrue(SchemaMigrator.userVersion(second) == MiningSchema.latestVersion(),
+                        "重开后 user_version 仍是 " + MiningSchema.latestVersion());
                 SqliteDistrictRepository repo = new SqliteDistrictRepository(second);
                 DistrictRecord abydos = repo.liveDistrict("abydos").orElse(null);
                 helper.assertTrue(abydos != null && abydos.unitPrice() == 7 && abydos.bounds().maxX() == 199

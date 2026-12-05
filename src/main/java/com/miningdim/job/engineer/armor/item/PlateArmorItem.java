@@ -95,6 +95,19 @@ public final class PlateArmorItem extends ArmorItem {
         return 0;
     }
 
+    /**
+     * 禁止原版合成台的 RepairItemRecipe (及砂轮双件合并) 参与本物品。
+     *
+     * <p>本物品带 durability(1) 因而默认满足原版"可修复"判定 ({@code RepairItemRecipe#matches} 经
+     * {@code ItemStack#isRepairable} 委托到本方法)；而该配方产出的是不含 {@code PlateArmorEnergy} 标签的
+     * 新物品，{@link com.miningdim.job.engineer.armor.PlateArmorPowerCell#storedEnergy} 会把缺失标签视为满电
+     * (2,000,000 FE)，导致玩家可以把两件零电残甲合成为一件满电近满耐久插板。对齐 {@code PlasmaShieldItem}。
+     */
+    @Override
+    public boolean isRepairable(ItemStack stack) {
+        return false;
+    }
+
     /** 先完成本击防护，再按进入插板公式前的来伤统一磨损一次。 */
     public void applyCombatWear(ItemStack stack, double incomingDamage, Player wearer) {
         if (stack.isEmpty() || incomingDamage <= 0.0D || !Double.isFinite(incomingDamage)) {

@@ -82,6 +82,9 @@ public final class MarketRottenSweep {
 
     /** 某个卖家自己 ACTIVE 挂单里现在已腐烂的那些 (登录通知用; 只查他一个人的挂单, 不扫全服)。 */
     public static List<RottenListing> rottenOfSeller(MarketDao dao, UUID seller, long nowMinute) {
+        if (!com.miningdim.freshness.FreshnessConfig.replacementEnabled()) {
+            return List.of();
+        }
         List<ListingCandidate> mine = new ArrayList<>();
         for (ListingRow row : dao.listingsBySeller(seller, "ACTIVE")) {
             mine.add(ListingCandidate.of(row));

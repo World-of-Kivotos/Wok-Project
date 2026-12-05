@@ -1152,4 +1152,100 @@ public final class QuestGameTests {
             EconomyServices.registerEconomyService(previous);
         }
     }
+
+    // ============================================================
+    // quest-marriage-01 (D4 方案 A): 已领奖的日常/周常槽禁止重摇且不扣费
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void questRefreshRejectsClaimedDailySlotWithoutCharging(GameTestHelper helper) {
+        IEconomyService previous = currentEconomy();
+        registerFreshEconomy();
+        ServerPlayer funded = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer broke = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            QuestPool pool = QuestPool.builtin();
+            QuestService service = new QuestService(pool);
+            long cost = QuestRewards.refreshCost(QuestSource.DAILY);
+            helper.assertTrue(cost > 0L, "日常重摇费用必须为正, 实得 " + cost);
+
+            // 有余额玩家: 领完日常槽 0 后尝试重摇, 必须回 ALREADY_CLAIMED 且不扣费、不换任务。
+            QuestBoard board = service.boardOf(funded);
+            QuestDefinition daily0 = board.daily().get(0).definition();
+            board.restorePeriodic(QuestClock.currentUtcDayStamp(),
+                    List.of(new QuestProgress(daily0, daily0.objective().requiredCount(), false)),
+                    QuestClock.currentUtcWeekStamp(), List.of());
+            QuestService.ClaimResult claimed = service.claim(funded, daily0.id());
+            helper.assertTrue(claimed.outcome() == QuestService.ClaimOutcome.CLAIMED,
+                    "前置条件: 达标日常槽 0 必须领奖成功, 实得 " + claimed.outcome());
+            IEconomyService economy = EconomyServices.economyService();
+            economy.grant(funded, Currency.CREDIT, cost * 2L);
+            long balanceBefore = economy.creditBalance(funded);
+
+            QuestService.RefreshResult rejected = service.refresh(funded, QuestSource.DAILY, 0);
+            helper.assertTrue(rejected.outcome() == QuestService.RefreshOutcome.ALREADY_CLAIMED,
+                    "已领奖日常槽必须回 ALREADY_CLAIMED (槽位硬封), 实得 " + rejected.outcome());
+            helper.assertTrue(rejected.replacement() == null && rejected.cost() == cost,
+                    "拒绝重摇时 replacement 必为 null 且 cost 等于权威费用 " + cost);
+            helper.assertTrue(economy.creditBalance(funded) == balanceBefore,
+                    "已领奖槽被拒不得扣费: 期望 " + balanceBefore + ", 实得 " + economy.creditBalance(funded));
+            helper.assertTrue(board.daily().get(0).definition().id().equals(daily0.id())
+                            && board.daily().get(0).claimed(),
+                    "已领奖日常槽任务 id 与 claimed 状态必须保持不变");
+
+            // 零余额玩家: 判已领必须早于扣费, 零余额同样回 ALREADY_CLAIMED 而非 NOT_ENOUGH_CREDIT。
+            QuestBoard brokeBoard = service.boardOf(broke);
+            brokeBoard.restorePeriodic(QuestClock.currentUtcDayStamp(),
+                    List.of(new QuestProgress(daily0, daily0.objective().requiredCount(), true)),
+                    QuestClock.currentUtcWeekStamp(), List.of());
+            QuestService.RefreshResult brokeRejected = service.refresh(broke, QuestSource.DAILY, 0);
+            helper.assertTrue(brokeRejected.outcome() == QuestService.RefreshOutcome.ALREADY_CLAIMED,
+                    "零余额对已领奖槽重摇必须优先回 ALREADY_CLAIMED, 实得 " + brokeRejected.outcome());
+        } finally {
+            MockGameTestPlayers.logout(funded);
+            MockGameTestPlayers.logout(broke);
+            restoreEconomy(previous);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void questRefreshRejectsClaimedWeeklySlotWithoutCharging(GameTestHelper helper) {
+        IEconomyService previous = currentEconomy();
+        registerFreshEconomy();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            QuestPool pool = QuestPool.builtin();
+            QuestService service = new QuestService(pool);
+            long cost = QuestRewards.refreshCost(QuestSource.WEEKLY);
+            helper.assertTrue(cost > 0L, "周常重摇费用必须为正, 实得 " + cost);
+
+            QuestBoard board = service.boardOf(player);
+            QuestDefinition weekly0 = board.weekly().get(0).definition();
+            board.restorePeriodic(QuestClock.currentUtcDayStamp(), List.of(),
+                    QuestClock.currentUtcWeekStamp(),
+                    List.of(new QuestProgress(weekly0, weekly0.objective().requiredCount(), false)));
+            QuestService.ClaimResult claimed = service.claim(player, weekly0.id());
+            helper.assertTrue(claimed.outcome() == QuestService.ClaimOutcome.CLAIMED,
+                    "前置条件: 达标周常槽 0 必须领奖成功, 实得 " + claimed.outcome());
+            IEconomyService economy = EconomyServices.economyService();
+            economy.grant(player, Currency.CREDIT, cost * 2L);
+            long balanceBefore = economy.creditBalance(player);
+
+            QuestService.RefreshResult rejected = service.refresh(player, QuestSource.WEEKLY, 0);
+            helper.assertTrue(rejected.outcome() == QuestService.RefreshOutcome.ALREADY_CLAIMED,
+                    "已领奖周常槽必须回 ALREADY_CLAIMED (槽位硬封), 实得 " + rejected.outcome());
+            helper.assertTrue(rejected.replacement() == null && rejected.cost() == cost,
+                    "拒绝重摇时 replacement 必为 null 且 cost 等于权威周常费用 " + cost);
+            helper.assertTrue(economy.creditBalance(player) == balanceBefore,
+                    "已领奖周常槽被拒不得扣费: 期望 " + balanceBefore + ", 实得 " + economy.creditBalance(player));
+            helper.assertTrue(board.weekly().get(0).definition().id().equals(weekly0.id())
+                            && board.weekly().get(0).claimed(),
+                    "已领奖周常槽任务 id 与 claimed 状态必须保持不变");
+        } finally {
+            MockGameTestPlayers.logout(player);
+            restoreEconomy(previous);
+        }
+        helper.succeed();
+    }
 }

@@ -38,6 +38,25 @@ public final class GranaryPublicGameTests {
         List<GranaryPublic.Usage> usage = List.of(new GranaryPublic.Usage(player, 7L, 1, 2));
         List<GranaryPublic.Usage> loadedUsage = GranaryPublic.loadUsage(GranaryPublic.saveUsage(usage));
         helper.assertTrue(loadedUsage.equals(usage), "用量表原样存读, 实得 " + loadedUsage);
+        for (String key : List.of(GranaryConstants.KEY_PLAYER, GranaryConstants.KEY_DAY,
+                GranaryConstants.KEY_STORED, GranaryConstants.KEY_TAKEN)) {
+            var damaged = GranaryPublic.saveUsage(usage);
+            damaged.getCompound(0).remove(key);
+            try {
+                GranaryPublic.loadUsage(damaged);
+                helper.fail("损坏的配额记录被当成有效记录: " + key);
+            } catch (IllegalArgumentException expected) {
+                helper.assertTrue(expected.getMessage().contains("day="), "配额诊断需指出日序号");
+            }
+        }
+        var negative = GranaryPublic.saveUsage(usage);
+        negative.getCompound(0).putInt(GranaryConstants.KEY_TAKEN, -1);
+        try {
+            GranaryPublic.loadUsage(negative);
+            helper.fail("负配额不可恢复成零");
+        } catch (IllegalArgumentException expected) {
+            helper.assertTrue(expected.getMessage().contains(player.toString()), "配额诊断需指出玩家");
+        }
         GranaryPublic.Usage today = GranaryPublic.usageOf(loadedUsage, player, 7L);
         helper.assertTrue(GranaryPublic.remainingDonations(settings, today) == 2,
                 "捐粮还差 2 组 (3 - 1)");

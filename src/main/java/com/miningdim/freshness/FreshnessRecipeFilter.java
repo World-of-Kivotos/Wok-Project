@@ -99,12 +99,12 @@ public final class FreshnessRecipeFilter {
     /** 配置里的白名单字符串 -> id 集合 (解析不出来的忽略)。 */
     public static Set<ResourceLocation> parseWhitelist(List<? extends String> raws) {
         Set<ResourceLocation> whitelist = new LinkedHashSet<>();
-        if (raws != null) {
-            for (String raw : raws) {
-                ResourceLocation id = ResourceLocation.tryParse(raw);
-                if (id != null) {
-                    whitelist.add(id);
-                }
+        for (String raw : raws) {
+            ResourceLocation id = ResourceLocation.tryParse(raw);
+            if (id == null) {
+                LOGGER.warn("[miningdim] Ignoring invalid recipe id '{}' in unsquashWhitelist", raw);
+            } else {
+                whitelist.add(id);
             }
         }
         return whitelist;

@@ -102,7 +102,7 @@ public final class MarketDaoSqlite implements MarketDao {
         if (hasFilter) {
             sql.append(" AND item_id LIKE ?");
         }
-        sql.append(" ORDER BY ").append(orderBy).append(" LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY ").append(orderBy).append(", id DESC LIMIT ? OFFSET ?");
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int p = 1;
             if (hasFilter) {
@@ -146,6 +146,56 @@ public final class MarketDaoSqlite implements MarketDao {
             }
         } catch (SQLException e) {
             throw new MarketStoreException("listingsBySeller failed", e);
+        }
+    }
+
+    @Override
+    public List<ListingRow> listingsBySellerPage(UUID seller, String statusOrNull, int offset, int limit) {
+        boolean hasStatus = statusOrNull != null && !statusOrNull.isEmpty();
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, seller_uuid, seller_name, item_id, item_nbt, count, unit_price, currency, created_at, status "
+                        + "FROM listings WHERE seller_uuid = ?");
+        if (hasStatus) {
+            sql.append(" AND status = ?");
+        }
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?");
+        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            int p = 1;
+            ps.setString(p++, seller.toString());
+            if (hasStatus) {
+                ps.setString(p++, statusOrNull);
+            }
+            ps.setInt(p++, limit);
+            ps.setInt(p, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<ListingRow> out = new ArrayList<>();
+                while (rs.next()) {
+                    out.add(mapListing(rs));
+                }
+                return out;
+            }
+        } catch (SQLException e) {
+            throw new MarketStoreException("listingsBySellerPage failed", e);
+        }
+    }
+
+    @Override
+    public int countListingsBySeller(UUID seller, String statusOrNull) {
+        boolean hasStatus = statusOrNull != null && !statusOrNull.isEmpty();
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM listings WHERE seller_uuid = ?");
+        if (hasStatus) {
+            sql.append(" AND status = ?");
+        }
+        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            ps.setString(1, seller.toString());
+            if (hasStatus) {
+                ps.setString(2, statusOrNull);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new MarketStoreException("countListingsBySeller failed", e);
         }
     }
 

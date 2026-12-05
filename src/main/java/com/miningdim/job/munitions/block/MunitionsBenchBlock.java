@@ -1,6 +1,7 @@
 package com.miningdim.job.munitions.block;
 
 import com.miningdim.job.munitions.MunitionsSavedData;
+import com.miningdim.power.grid.EnergyProxyBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
@@ -43,6 +44,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -51,7 +53,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
-public final class MunitionsBenchBlock extends Block implements EntityBlock {
+public final class MunitionsBenchBlock extends Block implements EntityBlock, EnergyProxyBlock {
 
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
     public static final EnumProperty<Part> PART = EnumProperty.create("part", Part.class);
@@ -135,6 +137,11 @@ public final class MunitionsBenchBlock extends Block implements EntityBlock {
 
     public static BlockPos mainPos(BlockPos pos, BlockState state) {
         return isMain(state) ? pos : pos.relative(extensionDirection(state).getOpposite());
+    }
+
+    @Override
+    public BlockPos energyHostPos(BlockState state, BlockPos pos) {
+        return mainPos(pos, state);
     }
 
     public static BlockPos extensionPos(BlockPos mainPos, BlockState mainState) {
@@ -465,6 +472,9 @@ public final class MunitionsBenchBlock extends Block implements EntityBlock {
             return InteractionResult.CONSUME;
         }
 
+        if (serverPlayer instanceof FakePlayer) {
+            return InteractionResult.PASS;
+        }
         NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(mainPos));
         return InteractionResult.CONSUME;
     }

@@ -22,13 +22,16 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -1052,6 +1055,99 @@ public final class EngineerGameTests {
         return null;
     }
 
+    /**
+     * C-02: 生产台被破坏时输入矿石与还没取走的成品板必须掉出来, 而不是随方块实体一起消失。战利品表只掉方块
+     * 本体, 槽里的东西只存在于 BE 的 NBT 里, 没有 onRemove 就无从回收。
+     *
+     * 掉落数一律取本用例内的增量: runGameTestServer 复用 run/world 存档, 上一轮的掉落物跨轮堆在同一片区域。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void productionTableRemovalDropsInventory(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ProductionTableBlockEntity be = newProductionTable(helper);
+        be.setOwner(player.getUUID());
+        BlockPos abs = helper.absolutePos(new BlockPos(0, 1, 0));
+
+        int oreCount = 12;
+        int plateCount = 3;
+        be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_INPUT,
+                new ItemStack(Items.NETHERITE_INGOT, oreCount));
+        be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_OUTPUT,
+                NanoProduction.makePlate(NanoTier.HIGH, plateCount, player.getUUID(), 0));
+
+        Item plateItem = ModEngineerItems.plate(NanoTier.HIGH).get();
+        Item tableItem = ModEngineerItems.tableItem(NanoTier.HIGH).get();
+        AABB area = new AABB(abs).inflate(2.0D);
+        int oreBefore = countDroppedItems(helper, area, Items.NETHERITE_INGOT);
+        int plateBefore = countDroppedItems(helper, area, plateItem);
+        int tableBefore = countDroppedItems(helper, area, tableItem);
+
+        helper.assertTrue(helper.getLevel().destroyBlock(abs, true), "breaking the production table succeeds");
+
+        helper.assertTrue(countDroppedItems(helper, area, Items.NETHERITE_INGOT) - oreBefore == oreCount,
+                "the stocked ore spills out in full, got "
+                        + (countDroppedItems(helper, area, Items.NETHERITE_INGOT) - oreBefore));
+        helper.assertTrue(countDroppedItems(helper, area, plateItem) - plateBefore == plateCount,
+                "the finished plates waiting in the output slot spill out too, got "
+                        + (countDroppedItems(helper, area, plateItem) - plateBefore));
+        helper.assertTrue(countDroppedItems(helper, area, tableItem) - tableBefore == 1,
+                "the table itself still drops exactly once, got "
+                        + (countDroppedItems(helper, area, tableItem) - tableBefore));
+        helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).isEmpty()
+                        && be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_OUTPUT).isEmpty(),
+                "spilled slots are cleared so a re-placed table cannot duplicate them");
+        helper.succeed();
+    }
+
+    /** automation-create-bypass-05: 生产台 ITEM_HANDLER 只允许投入输入槽, 拒绝模拟与真实抽取。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void productionTableItemHandlerBlocksExtractionAndAllowsInsertion(GameTestHelper helper) {
+        ProductionTableBlockEntity be = newProductionTable(helper);
+        BlockPos abs = helper.absolutePos(new BlockPos(0, 1, 0));
+        try {
+            be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_INPUT,
+                    new ItemStack(Items.NETHERITE_INGOT, 5));
+            for (net.minecraft.core.Direction side : new net.minecraft.core.Direction[]{
+                    null, net.minecraft.core.Direction.DOWN}) {
+                net.minecraftforge.items.IItemHandler handler = be.getCapability(
+                        net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, side)
+                        .orElseThrow(() -> new AssertionError("missing ITEM_HANDLER for side " + side));
+                helper.assertTrue(handler.getSlots() == 1,
+                        "仅暴露输入槽 1 格 (side=" + side + "), 实得 " + handler.getSlots());
+                helper.assertTrue(handler.extractItem(0, 64, true).isEmpty(),
+                        "simulate extractItem 必须返回 EMPTY (side=" + side + ")");
+                helper.assertTrue(handler.extractItem(0, 64, false).isEmpty(),
+                        "真实 extractItem 必须返回 EMPTY (side=" + side + ")");
+                helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount() == 5,
+                        "拒绝抽取后输入槽矿石数量必须保持 5");
+            }
+            net.minecraftforge.items.IItemHandler top = be.getCapability(
+                    net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER,
+                    net.minecraft.core.Direction.UP)
+                    .orElseThrow(() -> new AssertionError("missing ITEM_HANDLER for side UP"));
+            ItemStack remainder = top.insertItem(0, new ItemStack(Items.NETHERITE_INGOT, 3), false);
+            helper.assertTrue(remainder.isEmpty(), "insertItem 投入同类矿石应全部接收, 余 " + remainder);
+            helper.assertTrue(be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount() == 8,
+                    "insertItem 后输入槽数量应为 8, 实得 "
+                            + be.inventory().getStackInSlot(ProductionTableBlockEntity.SLOT_INPUT).getCount());
+        } finally {
+            be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_INPUT, ItemStack.EMPTY);
+            be.inventory().setStackInSlot(ProductionTableBlockEntity.SLOT_OUTPUT, ItemStack.EMPTY);
+            helper.getLevel().removeBlock(abs, false);
+        }
+        helper.succeed();
+    }
+
+    private static int countDroppedItems(GameTestHelper helper, AABB area, Item item) {
+        int total = 0;
+        for (ItemEntity entity : helper.getLevel().getEntitiesOfClass(ItemEntity.class, area)) {
+            if (entity.getItem().is(item)) {
+                total += entity.getItem().getCount();
+            }
+        }
+        return total;
+    }
+
     /** 在 helper 世界 (0,1,0) 放一个高级生产台 BE 并返回 (机器档 HIGH, 供 dataAccess.machineTier 解析)。 */
     private static ProductionTableBlockEntity newProductionTable(GameTestHelper helper) {
         BlockPos rel = new BlockPos(0, 1, 0);
@@ -1124,5 +1220,102 @@ public final class EngineerGameTests {
 
     private static boolean approx(float a, float b) {
         return Math.abs(a - b) < 1.0e-4;
+    }
+
+    // ============================================================
+    // job-engineer-03: NanoAnvilGuard 走真实 AnvilMenu / GrindstoneMenu 拦截纳米甲修复
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nanoAnvilGuardBlocksMaterialAndMergeRepairButAllowsBookAndRename(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            net.minecraft.world.inventory.AnvilMenu menu =
+                    new net.minecraft.world.inventory.AnvilMenu(1, player.getInventory());
+
+            // (a) 已损耗纳米重塑钻石胸甲 + 钻石 (材料修) -> 拦截, 结果槽为空。
+            ItemStack damagedNano = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            damagedNano.setDamageValue(120);
+            NanoNbt.writeEffects(damagedNano, java.util.EnumSet.of(NanoEffect.RESHAPE));
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND));
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧钻石修复带纳米特效的损耗胸甲必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            // (b) 已损耗纳米胸甲 + 同款钻石胸甲 (同物合并修) -> 拦截, 结果槽为空。
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND_CHESTPLATE));
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧同物合并修复带纳米特效的损耗胸甲必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            // (c) 已损耗纳米胸甲 + 耐久 I 附魔书 -> 放行, 结果槽非空且不回耐久。
+            ItemStack book = net.minecraft.world.item.EnchantedBookItem.createForEnchantment(
+                    new net.minecraft.world.item.enchantment.EnchantmentInstance(
+                            net.minecraft.world.item.enchantment.Enchantments.UNBREAKING, 1));
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(book);
+            menu.createResult();
+            ItemStack bookOut = menu.getSlot(2).getItem();
+            helper.assertFalse(bookOut.isEmpty(), "铁砧给纳米胸甲打附魔书必须放行");
+            helper.assertTrue(bookOut.getDamageValue() == 120,
+                    "附魔书输出不得回耐久, 实得 damage=" + bookOut.getDamageValue());
+
+            // (d) 纯改名 (右槽为空) -> 放行, 结果槽非空。
+            menu.getSlot(0).set(damagedNano.copy());
+            menu.getSlot(1).set(ItemStack.EMPTY);
+            menu.setItemName("NanoTest");
+            menu.createResult();
+            helper.assertFalse(menu.getSlot(2).getItem().isEmpty(), "铁砧对纳米胸甲纯改名必须放行");
+
+            // (e) 对照: 无纳米特效的普通损耗钻石胸甲 + 钻石 -> 放行。
+            ItemStack plain = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            plain.setDamageValue(120);
+            menu.getSlot(0).set(plain);
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND));
+            menu.setItemName("");
+            menu.createResult();
+            helper.assertFalse(menu.getSlot(2).getItem().isEmpty(), "对照校验: 普通钻石胸甲铁砧修复必须照常放行");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void nanoAnvilGuardBlocksGrindstoneMergeButAllowsSingleDisenchant(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            net.minecraft.world.inventory.GrindstoneMenu menu =
+                    new net.minecraft.world.inventory.GrindstoneMenu(1, player.getInventory());
+
+            ItemStack nano = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            nano.setDamageValue(150);
+            NanoNbt.writeEffects(nano, java.util.EnumSet.of(NanoEffect.SHIELD));
+            ItemStack plain = new ItemStack(Items.DIAMOND_CHESTPLATE);
+            plain.setDamageValue(150);
+
+            // 双件合并 (纳米在上 / 纳米在下) 均拦截。
+            menu.getSlot(0).set(nano.copy());
+            menu.getSlot(1).set(plain.copy());
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "砂轮双件合并 (纳米在上) 必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            menu.getSlot(0).set(plain.copy());
+            menu.getSlot(1).set(nano.copy());
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "砂轮双件合并 (纳米在下) 必须被拦截, 实得 " + menu.getSlot(2).getItem());
+
+            // 单件祛魔放行。
+            ItemStack enchantedNano = nano.copy();
+            enchantedNano.enchant(net.minecraft.world.item.enchantment.Enchantments.UNBREAKING, 1);
+            menu.getSlot(0).set(enchantedNano);
+            menu.getSlot(1).set(ItemStack.EMPTY);
+            helper.assertFalse(menu.getSlot(2).getItem().isEmpty(), "砂轮单件纳米甲祛魔必须放行");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
     }
 }

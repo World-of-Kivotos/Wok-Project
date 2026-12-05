@@ -282,8 +282,15 @@ export interface ItemDetailStat {
   unit: 'flat' | 'percent'
 }
 
-/** 物品大类。判定顺序即声明顺序 (gun -> gunsmith_part -> tarot -> wine -> nano -> plain)。 */
-export type ItemDetailKind = 'plain' | 'gun' | 'gunsmith_part' | 'tarot' | 'wine' | 'nano'
+/** 物品大类。判定顺序即声明顺序 (gun -> gunsmith_part -> tarot -> tarot_pack -> wine -> nano -> plain)。 */
+export type ItemDetailKind =
+  | 'plain'
+  | 'gun'
+  | 'gunsmith_part'
+  | 'tarot'
+  | 'tarot_pack'
+  | 'wine'
+  | 'nano'
 
 /**
  * player.itemDetail 回执 (Java 落点: PlayerWebUiActions + WebUiItemDetailJson, 默认 `new Gson()`,
@@ -330,6 +337,7 @@ export interface PlayerItemDetailResult {
    *                 行**任何一行都可能不存在**, 前端必须按缺席处理而不是按 0 渲染。这里的 recoil 是全向后坐,
    *                 verticalRecoil 是该型号额外叠在垂直轴上的部分 (与 gun 的同名键口径不同, 别共用文案)。
    *  tarot        : cardId : flat : TarotCardItem.cardId(stack)。
+   *  tarot_pack   : 空数组 (出率与货币是配置态, 不属于"这一件东西的数值")。
    *  wine         : vintage : flat : WineNbt.readVintage; strength : flat : WineNbt.strength (变质恒 0)。
    *  nano         : shieldCharges/shieldRegenTick/shieldWindowTick : flat : NanoNbt 同名 getter (单位是 tick,
    *                 服务端不折算秒); qualityHits : flat : NanoNbt.qualityHits (仅护甲板有值)。
@@ -344,6 +352,8 @@ export interface PlayerItemDetailResult {
    *                 'part.variant:<variant().id()>' / 'part.quality:<quality().id()>' /
    *                 'part.burstFire' (仅强制三连发的型号; 火力模式是有/无, 没有乘子形态故走标签不走数值行)
    *  tarot        : 'tarot.quality:<quality().id()>' / 'tarot.upright' 或 'tarot.reversed' / 'tarot.bound'
+   *  tarot_pack   : 'tarotPack.kind:<PackKind.id()>' / 'tarot.bound' (与牌共用同一个绑定码: 带 OwnerUUID 的
+   *                 包换手后永远开不了, 市场已从源头拒挂, 其余易手通道靠这一行让玩家看得见)
    *  wine         : 'wine.quality:<readQuality().id()>' / 'wine.spoiled'
    *  nano         : 'nano.effect:<NanoEffect.id()>' (逐个) / 'nano.xpPending'
    *  降级         : 'data.unreadable:gun' / 'data.unreadable:gunsmith_part' / 'data.unreadable:tarot' /
@@ -1511,6 +1521,145 @@ export interface BlueprintsResult {
 }
 
 // ============================================================
+// job.munitions.shop / job.munitions.buy — com.miningdim.job.munitions.MunitionsWebUiActions (SHOP / BUY)
+// 判定、扣费、发货真源: com.miningdim.job.munitions.MunitionsShop (Munitions_Job_DesignSpec 6.4 系统采购)
+// (Gson serializeNulls: 非图纸行的四个图纸字段、非军火台行的 maxEffectiveLevel 都是显式 null, 键不会缺席)
+// ============================================================
+
+/** job.munitions.shop 入参 —— 不读 payload 任何字段。 */
+export type MunitionsShopPayload = EmptyPayload
+
+/** 采购条目的种类 (MunitionsShop.Kind.id)。 */
+export type MunitionsShopKind = 'bench' | 'press' | 'assembly' | 'blueprint'
+
+/**
+ * "此刻买不了"的原因 = job.munitions.buy 被拒时的 errorCode (同一个判定函数 MunitionsShop.evaluate 给出,
+ * 灰按钮与提交被拒是同一句话)。判定顺序即优先级, 一行只报第一条:
+ *   SHOP_ITEM_UNAVAILABLE  系统此刻不卖 (细分见 unavailableReason)
+ *   PURCHASE_LEVEL_LOCKED  军火商等级不到 requiredLevel
+ *   PURCHASE_CAP_REACHED   军火台拥有数 (已放置 + 背包里未放置) 已达等级上限
+ *   ALREADY_OWNED          背包里已有这张图纸 (装配不消耗图纸)
+ *   ECONOMY_OFFLINE        经济子系统未就绪 (收费条目)
+ *   INSUFFICIENT_FUNDS     信用点不够
+ *   INVENTORY_FULL         主背包没有空位 (服务端选择拒绝, 不掉在脚下)
+ */
+export type MunitionsShopReasonCode =
+  | 'SHOP_ITEM_UNAVAILABLE'
+  | 'PURCHASE_LEVEL_LOCKED'
+  | 'PURCHASE_CAP_REACHED'
+  | 'ALREADY_OWNED'
+  | 'ECONOMY_OFFLINE'
+  | 'INSUFFICIENT_FUNDS'
+  | 'INVENTORY_FULL'
+
+/** SHOP_ITEM_UNAVAILABLE 的细分: 枪匠链总开关关着 / 图纸所需的第三方枪包没加载。 */
+export type MunitionsShopUnavailableReason = 'gunsmith_disabled' | 'gun_pack_missing'
+
+/** 目录里的一行 (可购条目)。 */
+export interface MunitionsShopEntry {
+  /**
+   * 稳定 id, 下单时原样回传。台子是方块注册名 ('munitions_bench_medium' / 'gunsmith_press' /
+   * 'gunsmith_assembly_bench'), 图纸是 'blueprint/' + templateId (如 'blueprint/m4a1')。
+   */
+  entryId: string
+  kind: MunitionsShopKind
+  /** 发给玩家的物品 id (图纸恒 'miningdim:gunsmith_blueprint', 靠 NBT 区分是哪一张)。 */
+  itemId: string
+  /** 翻译键。台子是方块键; 图纸是套壳键 'item.miningdim.gunsmith_blueprint.name' (一个 %s, 实参是 gunNameKey)。 */
+  nameKey: string
+  /** 图纸: 枪名键 (属 TACZ/枪包的 lang, 未装时解不出, 前端退回 gunId); 非图纸为 null。 */
+  gunNameKey: string | null
+  /** 图纸: GunsmithBlueprint.templateId (与 job.blueprints 的 blueprintId 同一口径); 非图纸为 null。 */
+  blueprintId: string | null
+  /** 图纸: 成品枪 id (如 'tacz:m4a1' / 'hare:ksg'); 非图纸为 null。 */
+  gunId: string | null
+  /** 图纸: 这把枪吃的军火台口径 (MunitionsCaliber 枚举名小写, 与 job.munitions.state 的 caliberId 同口径); 非图纸为 null。 */
+  caliberId: string | null
+  /** 军火台: 这一档的有效等级上限 (台主等级超过它的部分不再加产能); 非军火台为 null。 */
+  maxEffectiveLevel: number | null
+  /** 采购等级门 (军火商等级)。推导规则见 Munitions_Job_DesignSpec 6.4, 不是配置键。 */
+  requiredLevel: number
+  /** 售价 (信用点, 实时读配置; 0 = 免费)。 */
+  price: number
+  /** 等级是否已够 (与其它原因无关)。 */
+  unlocked: boolean
+  /** 系统此刻是否出售 (与玩家无关); false 时 unavailableReason 非 null。 */
+  available: boolean
+  unavailableReason: MunitionsShopUnavailableReason | null
+  /** 余额是否够 (免费条目恒 true; 经济未就绪时收费条目恒 false)。 */
+  affordable: boolean
+  /** 图纸: 背包 (主背包/副手) 里是否已有同一张 (旧 M4 装配模板按 M4A1 算); 非图纸恒 false。 */
+  owned: boolean
+  /** 现在点购买会不会成交 (= reasonCode 为 null)。只是展示, 服务端下单时重新判一遍。 */
+  purchasable: boolean
+  reasonCode: MunitionsShopReasonCode | null
+}
+
+/** job.munitions.shop 回执。只读 (进 system.batch 白名单), 定长表不分页。 */
+export interface MunitionsShopResult {
+  /** 军火商职业等级。 */
+  level: number
+  /** 恒 'CREDIT' (系统采购只收信用点)。 */
+  currency: WebUiCurrency
+  economyOnline: boolean
+  /** 信用点余额; 经济未就绪时为 null (未知, 不是 0)。 */
+  balance: number | null
+  /** 枪匠链总开关 (与 job.munitions.state 同一个 config 值)。 */
+  gunsmithEnabled: boolean
+  /** 该等级允许拥有的军火台总数 (MunitionsLevels.tableCount)。 */
+  benchCap: number
+  /** 已放置 (MunitionsSavedData, 与放置门控同一份计数)。 */
+  benchesPlaced: number
+  /** 主背包与副手里还没放下的军火台 (任一档); 拥有数 = benchesPlaced + benchesHeld。 */
+  benchesHeld: number
+  /** 顺序恒定: 军火台按采购等级从低到高 (旧全档台垫底), 冲压机, 装配台, 图纸 (枚举声明序)。 */
+  entries: MunitionsShopEntry[]
+  /** = entries.length。 */
+  entryCount: number
+}
+
+/** job.munitions.buy 入参。 */
+export interface MunitionsBuyPayload {
+  /** 必填, MunitionsShopEntry.entryId。 */
+  entryId: string
+  /**
+   * 必填, 标准格式 UUID, 客户端生成的幂等键: 同一玩家同一 id 只成交一次, 重复到达回放第一次的回执
+   * (replayed=true, 不扣费不发货)。网络超时后重试必须沿用原 id; 业务拒绝后换新 id。
+   * 同一个 id 拿去买别的条目会被 INVALID_REQUEST(field=purchaseId) 拒绝。
+   */
+  purchaseId: string
+}
+
+/** job.munitions.buy 回执 (成交或回放)。 */
+export interface MunitionsBuyResult {
+  purchaseId: string
+  entryId: string
+  kind: MunitionsShopKind
+  itemId: string
+  nameKey: string
+  gunNameKey: string | null
+  blueprintId: string | null
+  gunId: string | null
+  caliberId: string | null
+  /** 发出的件数 (恒 1)。 */
+  count: number
+  currency: WebUiCurrency
+  /** **实扣额** (取成交那一刻的价, 回放时不随后来改的配置变)。 */
+  price: number
+  /** 扣后余额; 经济未就绪 (只可能出现在免费条目上) 时为 null。 */
+  balanceAfter: number | null
+  /** true = 这是同一 purchaseId 的重复到达, 本次没有扣费也没有发货。 */
+  replayed: boolean
+}
+
+/**
+ * job.munitions.buy 的业务拒绝码 (全部 retrySameOpeningId=false: 拒绝发生在扣费前, 或已原额退款):
+ *   INVALID_REQUEST        entryId/purchaseId 缺失或非法, 或 purchaseId 已用于另一条目 (params.field)
+ *   其余                   同 MunitionsShopReasonCode, params 见 WebUiErrorCodes 各码注释
+ */
+export type MunitionsBuyErrorCode = 'INVALID_REQUEST' | MunitionsShopReasonCode
+
+// ============================================================
 // job.engineer.state — com.miningdim.job.engineer.EngineerWebUiActions
 // (默认 Gson: 回执里没有任何 null 值, 两个"仅闪耀档存在"的字段是缺席键, 故一律 `?:` 不用 `| null`)
 // ============================================================
@@ -1813,6 +1962,9 @@ export type TarotBuyPackErrorEnvelope = WebUiBusinessErrorEnvelope<TarotBuyPackE
 
 /** market.list / market.mine 共用的挂单形状 (MarketActions.listingJson, :163-176)。 */
 export interface MarketListing {
+  freshRotten: boolean
+  freshUntimed: boolean
+  freshHours?: number | null
   /** Java long -> number。 */
   id: number
   sellerName: string
@@ -1834,13 +1986,15 @@ export interface MarketListing {
 
 /** market.list 入参 (MarketActions.LIST, :63-81)。 */
 export interface MarketListPayload {
+  /** 首次传 0，后续使用上一次回执的 nextOffset。省略时使用旧版固定页码。 */
+  offset?: number
   /** 缺省 undefined 或显式 null 均视为"无过滤"(server 的 optString 对二者一视同仁)。 */
   query?: string | null
   /** 缺省时服务端用 "created_at" (不在白名单, 静默落 newest); 前端应直接省略本字段而非显式传它。 */
   sort?: MarketSort
   /** 缺省 0。 */
   page?: number
-  /** 缺省 20; 服务端无上限钳制。 */
+  /** 缺省 20，服务端限制为 1 至 100。 */
   pageSize?: number
 }
 
@@ -1849,6 +2003,8 @@ export interface MarketListPayload {
  * 陷阱: 无 total 字段, 前端无法算总页数 (admin.listItems 才有 total —— 那是全库唯一一个)。
  */
 export interface MarketListResult {
+  nextOffset: number | null
+  hiddenRotten: number
   listings: MarketListing[]
   page: number
   pageSize: number
@@ -1864,10 +2020,14 @@ export interface MarketPlacePayload {
   unitPrice: number
   /** 缺省 "CREDIT"; 市场只认信用点计价 (AZURE 不可转移, 契约第 1 节), 传其它字符串由引擎拒绝。 */
   currency?: 'CREDIT'
+  /** 可选乐观校验: 前端镜像看到的物品注册名; 若与服务端实时槽位不符则拒回 SLOT_CHANGED (webui-frontend-02)。 */
+  expectedItemId?: string
 }
 
 /** market.place 回执 (MarketActions.PLACE, :87-102)。 */
 export interface MarketPlaceResult {
+  freshWarning: boolean
+  freshMinMinutes: number
   /** Java long -> number。 */
   listingId: number
   /** 上单即收的手续费 (sink); 撤单不退。Java long -> number。 */
@@ -1911,12 +2071,20 @@ export interface MarketCancelResult {
   count: number
 }
 
-/** market.mine 入参 (MarketActions.MINE, :142-154) —— 不读 payload, 服务端权威取 sender 自己的 ACTIVE 挂单。 */
-export type MarketMinePayload = EmptyPayload
+/** market.mine 入参 (MarketActions.MINE, net-trust-04) —— 服务端权威取 sender 自己的 ACTIVE 挂单分页。 */
+export interface MarketMinePayload {
+  /** 缺省 0。 */
+  page?: number
+  /** 缺省 20, 服务端钳在 1..100。 */
+  pageSize?: number
+}
 
-/** market.mine 回执 (MarketActions.MINE, :142-154)。与 market.list 的 listings 同形, 但无 page / pageSize 字段。 */
+/** market.mine 回执 (MarketActions.MINE, net-trust-04)。仿 market.history 带 page / pageSize / total。 */
 export interface MarketMineResult {
   listings: MarketListing[]
+  page: number
+  pageSize: number
+  total: number
 }
 
 /**
@@ -2004,10 +2172,11 @@ export interface MarketBaseValueResult {
 /** market.categories 入参 (MarketActions.CATEGORIES, :239) —— 不读 payload。 */
 export type MarketCategoriesPayload = EmptyPayload
 
-/** 分支节点 (分类, 无 itemId 键): 分支 label 是固定中文字面量, 恒有 children 且非空 (空分支不输出)。 */
+/** 分支节点 (分类, 无 itemId 键): 分支 label 是固定中文字面量, 骨架 children 可为空, 叶子经 market.categoryItems 懒加载。 */
 export interface CategoryBranchNode {
   id: string
   label: string
+  leafCount: number
   children: CategoryNode[]
 }
 
@@ -2021,11 +2190,28 @@ export interface CategoryLeafNode {
 export type CategoryNode = CategoryBranchNode | CategoryLeafNode
 
 /**
- * market.categories 回执 (MarketActions.CATEGORIES, :239 + MarketCategoryTree.java:95-160)。
- * 陷阱: 顶层直接是数组, 不包外层对象 —— `JSON.parse(resultJson)` 直接得到 CategoryNode[], 不要按
- * `{categories: [...]}` 解。
+ * market.categories 回执 (MarketActions.CATEGORIES + MarketCategoryTree#buildSkeleton)。
+ * 顶层直接是数组, 不包外层对象 —— `JSON.parse(resultJson)` 直接得到 CategoryNode[] 骨架。
  */
 export type MarketCategoriesResult = CategoryNode[]
+
+/** market.categoryItems 入参 (MarketActions.CATEGORY_ITEMS)。 */
+export interface MarketCategoryItemsPayload {
+  categoryId: string
+  /** 缺省 0。 */
+  page?: number
+  /** 缺省 20, 服务端钳在 1..100。 */
+  pageSize?: number
+}
+
+/** market.categoryItems 回执 (MarketActions.CATEGORY_ITEMS)。 */
+export interface MarketCategoryItemsResult {
+  categoryId: string
+  items: CategoryLeafNode[]
+  page: number
+  pageSize: number
+  total: number
+}
 
 /** market.feePreview 入参 (MarketActions.FEE_PREVIEW)。与 market.baseValue 同一索引口径 (物品注册 id)。 */
 export interface MarketFeePreviewPayload {
@@ -2142,6 +2328,7 @@ export interface MarketTradablePayload {
  * 用 GSON_NULLS 序列化, reasonCode / reason 恒有键 (可交易时值为 JSON null)。
  */
 export interface MarketTradableResult {
+  freshWarning: boolean
   /** 回显入参 slot, 供前端把异步回执对回当前选中格 (换格竞态防串行)。 */
   slot: number
   /** 该格物品的注册 id。 */
@@ -2953,8 +3140,18 @@ export interface MiningEnterPayload {
   difficulty: MiningDifficulty
 }
 
-/** mining.enter 的同步拒绝码 (两个门控码逐字取自 GateResult 枚举名)。 */
-export type MiningEnterReasonCode = 'LEVEL_TOO_LOW' | 'INSUFFICIENT_FUNDS' | 'ALREADY_INSIDE'
+/**
+ * mining.enter 的同步拒绝码 (两个门控码逐字取自 GateResult 枚举名)。
+ *
+ * ALREADY_ENTERING 是入场链的在途互斥: 从上一次请求过门到真正传送完成之间隔着若干 tick, 这段窗口里
+ * currentInstanceId 还没写, 所以 ALREADY_INSIDE 挡不住第二次点击, 由网关按 UUID 的在途意图挡。
+ */
+export type MiningEnterReasonCode =
+  | 'LEVEL_TOO_LOW'
+  | 'INSUFFICIENT_FUNDS'
+  | 'DEATH_REENTRY_COOLDOWN'
+  | 'ALREADY_INSIDE'
+  | 'ALREADY_ENTERING'
 
 /**
  * mining.enter 回执 (MiningWebUiActions.ENTER)。
@@ -2972,7 +3169,7 @@ export interface MiningEnterResult {
   instanceId: number | null
   accepted: boolean
   reasonCode: MiningEnterReasonCode | null
-  /** 等级、余额或已在矿洞的翻译键; accepted=true 时 null。 */
+  /** 等级、余额、已在矿洞或正在入场的翻译键; accepted=true 时 null。 */
   reasonKey: string | null
 }
 
@@ -3094,7 +3291,7 @@ export interface QuestRefreshPayload {
   slot: number
 }
 
-export type QuestRefreshOutcome = 'REFRESHED' | 'NOT_ENOUGH_CREDIT'
+export type QuestRefreshOutcome = 'REFRESHED' | 'NOT_ENOUGH_CREDIT' | 'ALREADY_CLAIMED'
 
 export interface QuestRefreshResult {
   outcome: QuestRefreshOutcome

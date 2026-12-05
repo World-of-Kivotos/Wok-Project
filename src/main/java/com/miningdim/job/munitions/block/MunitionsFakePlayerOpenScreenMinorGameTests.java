@@ -1,6 +1,9 @@
 package com.miningdim.job.munitions.block;
 
 import com.miningdim.core.MiningConstants;
+import com.miningdim.job.IJobService;
+import com.miningdim.job.JobId;
+import com.miningdim.job.JobServices;
 import com.miningdim.job.munitions.ModMunitionsBlocks;
 import com.miningdim.job.munitions.MunitionsCaliber;
 import com.miningdim.job.munitions.MunitionsConfig;
@@ -27,6 +30,7 @@ import net.minecraftforge.common.util.FakePlayerFactory;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.lang.reflect.Proxy;
 import java.util.UUID;
 
 /** automation-create-bypass-03: 机器 GUI 方块 openScreen 排除 FakePlayer (含同 UUID 台主假玩家)。 */
@@ -60,11 +64,22 @@ public final class MunitionsFakePlayerOpenScreenMinorGameTests {
 
         ServerPlayer owner = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
         UUID ownerId = owner.getUUID();
+        IJobService prevJob = JobServices.jobService();
+        IJobService stubJob = (IJobService) Proxy.newProxyInstance(
+                IJobService.class.getClassLoader(),
+                new Class<?>[]{IJobService.class},
+                (proxy, method, args) -> {
+                    if ("level".equals(method.getName()) && args != null && args.length == 2
+                            && args[1] == JobId.MUNITIONS) {
+                        return (args[0] instanceof FakePlayer) ? 1 : 5;
+                    }
+                    return method.invoke(prevJob, args);
+                });
+        JobServices.registerJobService(stubJob);
         try {
             MunitionsBenchBlockEntity be = (MunitionsBenchBlockEntity) level.getBlockEntity(mainPos);
             helper.assertTrue(be != null, "军火台主格必须存在 BlockEntity");
             be.setOwner(ownerId);
-            MunitionsLevels.grantRawXp(owner, 100_000L);
             helper.assertTrue(MunitionsLevels.munitionsLevel(owner) >= MunitionsCaliber.RIFLE.unlockLevel(),
                     "前置: 真人台主应已解锁步枪口径");
             helper.assertTrue(be.trySelectCaliber(MunitionsCaliber.RIFLE, owner),
@@ -72,6 +87,8 @@ public final class MunitionsFakePlayerOpenScreenMinorGameTests {
             int bufferedBefore = be.bufferedRounds();
 
             FakePlayer fake = FakePlayerFactory.get(level, new GameProfile(ownerId, "fake_bench_owner"));
+            helper.assertTrue(MunitionsLevels.munitionsLevel(fake) == 1,
+                    "前置: 同 UUID FakePlayer 应呈现空白 L1 capability");
             BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(mainPos), Direction.UP, mainPos, false);
             InteractionResult result = mainState.use(level, fake, InteractionHand.MAIN_HAND, hit);
 
@@ -84,6 +101,7 @@ public final class MunitionsFakePlayerOpenScreenMinorGameTests {
             helper.assertTrue(be.bufferedRounds() == bufferedBefore,
                     "FakePlayer 右键军火台不得改动 bufferedRounds, got " + be.bufferedRounds());
         } finally {
+            JobServices.registerJobService(prevJob);
             MockGameTestPlayers.logout(owner);
             level.setBlock(mainPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
         }

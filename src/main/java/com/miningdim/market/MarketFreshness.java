@@ -3,6 +3,7 @@ package com.miningdim.market;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.miningdim.freshness.FreshnessConfig;
 import com.miningdim.freshness.FreshnessNested;
 import com.miningdim.webui.server.WebUiErrorCodes;
 
@@ -14,7 +15,7 @@ import net.minecraft.world.item.ItemStack;
  * 三件事收在这一处, 免得散进 place / buy / list / tradable 四处各写一套阈值:
  * <ul>
  *   <li><b>上架</b>: 物品本身与所有嵌套内容先盖章 (托管期间照常腐烂 —— 不盖章等于把市场当冰箱用),
- *       任意一层剩余不足 {@link #MIN_LIST_MINUTES} 就拒绝; 不足 {@link #WARN_LIST_MINUTES} 只提示;</li>
+ *       任意一层剩余不足服务端配置的最低时长就拒绝; 不足 {@link #WARN_LIST_MINUTES} 只提示;</li>
  *   <li><b>购买</b>: 任意一层已腐烂就拒绝 (挂单保持有效, 卖家自己撤);</li>
  *   <li><b>自动关闭</b>: 腐烂满 {@link #AUTO_CLOSE_ROTTEN_MINUTES} 的挂单由低频巡检关掉 (见
  *       {@link MarketRottenSweep})。</li>
@@ -29,10 +30,7 @@ public final class MarketFreshness {
     private MarketFreshness() {
     }
 
-    /** 上架最低剩余: 不足 6 小时直接拒绝 (摆上去也来不及卖)。 */
-    public static final long MIN_LIST_MINUTES = 6L * 60L;
-
-    /** 上架提示线: 不足 12 小时**允许挂**但提示「可能来不及卖出」。 */
+    /** 上架提示线: 达到上架门槛但不足 12 小时但提示「可能来不及卖出」。 */
     public static final long WARN_LIST_MINUTES = 12L * 60L;
 
     /** 腐烂满 30 天的挂单自动关闭 (写日志; 不做自动退回卖家, 见规格)。 */
@@ -41,16 +39,23 @@ public final class MarketFreshness {
     /**
      * 一件托管物的新鲜度裁决。
      *
-     * @param listable    能不能挂 (不腐烂, 且每一层剩余都够 {@link #MIN_LIST_MINUTES})
+     * @param listable    能不能挂 (不腐烂, 且每一层剩余都达到服务端配置的最低时长)
      * @param rotten      有没有任意一层已经腐烂
      * @param untimed     一层易腐品都没有 (石头、工具这类: 既不腐烂也不提示, 也不占用任何阈值)
      * @param warn        能挂但**可能来不及卖出** (有易腐层, 且最少剩余不足 {@link #WARN_LIST_MINUTES})
+     * @param minimumHours 本次判定使用的服务端上架门槛（小时）
      * @param minMinutes  所有层里最少的剩余分钟数; {@code untimed} 为真时是 {@link Long#MAX_VALUE}
      */
-    public record Verdict(boolean listable, boolean rotten, boolean untimed, boolean warn, long minMinutes) {
+    public record Verdict(boolean listable, boolean rotten, boolean untimed, boolean warn, long minMinutes,
+                          int minimumHours) {
+
+        public String rejectionMessage() {
+            return rotten ? "这一单里有已经腐烂的东西 (可能是装在里面的), 不能上架"
+                    : "剩余保质期不足 " + minimumHours + " 小时，无法上架";
+        }
 
         /**
-         * 剩余不足 6 小时 (或已腐烂) 的拒绝理由码; 供前端把「为什么不能挂」说清楚。
+         * 剩余不足上架门槛 (或已腐烂) 的拒绝理由码; 供前端把「为什么不能挂」说清楚。
          *
          * 直接回错误码本身 (而不是另起一套短名): market.tradable 的 reasonCode 与 place 抛出的 errorCode
          * 是同一个字符串, 前端两张表才不会各说各话。
@@ -70,9 +75,10 @@ public final class MarketFreshness {
         boolean rotten = FreshnessNested.anyRotten(stack, nowMinute);
         long minMinutes = FreshnessNested.minRemainingMinutes(stack, nowMinute);
         boolean untimed = minMinutes == Long.MAX_VALUE;
-        boolean tooShort = !untimed && minMinutes < MIN_LIST_MINUTES;
+        int minimumHours = FreshnessConfig.MARKET_MIN_REMAINING_HOURS.get();
+        boolean tooShort = !untimed && minMinutes < minimumHours * 60L;
         boolean warn = !untimed && !rotten && !tooShort && minMinutes < WARN_LIST_MINUTES;
-        return new Verdict(!rotten && !tooShort, rotten, untimed, warn, minMinutes);
+        return new Verdict(!rotten && !tooShort, rotten, untimed, warn, minMinutes, minimumHours);
     }
 
     /** 一件托管物 (含嵌套层) 现在是否已经腐烂 —— 购买与浏览两侧共用同一条判据。 */

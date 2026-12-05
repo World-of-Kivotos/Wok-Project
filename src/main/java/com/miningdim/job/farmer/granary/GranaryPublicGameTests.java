@@ -20,12 +20,12 @@ public final class GranaryPublicGameTests {
     public static void dayRollsOverAtBeijingEightAndUsageRoundTrips(GameTestHelper helper) {
         // 挂钟是 epoch 分钟 (UTC): 北京 08:00 恰好是 UTC 00:00, 所以日序号就是 floorDiv(分钟, 1440)。
         helper.assertTrue(GranaryPublic.dayOf(0L) == 0L, "UTC 00:00 是新的一天的开头");
-        helper.assertTrue(GranaryPublic.dayOf(GranaryPublic.MINUTES_PER_DAY - 1L) == 0L,
+        helper.assertTrue(GranaryPublic.dayOf(1439L) == 0L,
                 "北京 07:59 还是前一天");
-        helper.assertTrue(GranaryPublic.dayOf(GranaryPublic.MINUTES_PER_DAY) == 1L,
+        helper.assertTrue(GranaryPublic.dayOf(1440L) == 1L,
                 "北京 08:00 翻日 (UTC 00:00)");
         helper.assertTrue(GranaryPublic.clampGroups(-3) == 0
-                        && GranaryPublic.clampGroups(99) == GranaryPublic.MAX_GROUPS,
+                        && GranaryPublic.clampGroups(99) == 9,
                 "配额夹在 0..9");
 
         GranaryPublic.Settings settings = new GranaryPublic.Settings(true, 3, true, 2);

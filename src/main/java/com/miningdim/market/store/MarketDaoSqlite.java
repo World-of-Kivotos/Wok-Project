@@ -102,7 +102,7 @@ public final class MarketDaoSqlite implements MarketDao {
         if (hasFilter) {
             sql.append(" AND item_id LIKE ?");
         }
-        sql.append(" ORDER BY ").append(orderBy).append(" LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY ").append(orderBy).append(", id DESC LIMIT ? OFFSET ?");
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int p = 1;
             if (hasFilter) {

@@ -15,6 +15,7 @@ import {
 import { useItemDisplayNames } from '../../lib/i18n'
 import type { MarketListing } from '../../lib/types'
 import { callMock, useMockAction } from '../../mock'
+import { ListingFreshness } from './ListingFreshness'
 
 /**
  * 跳蚤市场 · 我的挂单。
@@ -86,6 +87,7 @@ export function MyListingsPage(): ReactElement {
           <div className="flex items-center gap-2">
             <ItemIcon customModelData={row.customModelData} itemId={row.itemId} label={label} scale={1} />
             <span className="text-foreground text-sm">{label}</span>
+            <ListingFreshness listing={row} />
           </div>
         )
       },

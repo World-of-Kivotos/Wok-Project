@@ -53,6 +53,7 @@ import type {
   MarketSort,
 } from '../../lib/types'
 import { callMock, getWorld, refreshInventoryMirror, useMockAction, useMockWorld } from '../../mock'
+import { ListingFreshness } from './ListingFreshness'
 
 /**
  * 跳蚤市场 · 浏览与购买 (接线清单 B 组)。
@@ -61,7 +62,7 @@ import { callMock, getWorld, refreshInventoryMirror, useMockAction, useMockWorld
  *
  * 全部依赖都是真契约 (已在 lib/types.ts):
  *   B8  market.categories  左栏分类树; 叶子 label 是**翻译键**, 须过 client.i18n (A2/A12)
- *   B1  market.list        订单簿主体; 已知缺陷: 无 total, 见下方"分页"一段
+ *   B1  market.list        订单簿主体; 按服务端游标翻页
  *   B3  market.buy         购买 (count 支持部分买入)
  *   B7  market.baseValue   购买确认里的"相对基准价"参照, 分层 source: override / preset / none
  *   B10 market.p2pCap      工具栏的挂单额度。**只覆盖铜/铁 6 个标的**, 不是全品类额度 (回执自带
@@ -84,11 +85,7 @@ import { callMock, getWorld, refreshInventoryMirror, useMockAction, useMockWorld
  *
  * === 三处刻意的设计取舍 ===
  *
- * 1. 分页做成"还有下一页"而不是页码。market.list 的回执只有 listings/page/pageSize, **没有 total**
- *    (B1; 全库唯一带 total 的是 admin.listItems)。没有总条数就算不出总页数, 硬画页码只能靠猜,
- *    而猜错的表现是"点第 7 页是空的"。故只给上一页/下一页, 并按"本页拿满 pageSize 即认为可能还有下一页"
- *    这一启发式点亮下一页 —— 它会在总数恰好是 pageSize 整数倍时多给一次翻页, 翻过去是空页;
- *    这一态被如实做成空态 + 返回上一页, 不掩盖。
+ * 1. 服务端过滤腐烂挂单后返回下一页起点，终端保存已经访问的起点供后退使用。
  *
  * 2. 分类树的分支节点只负责展开/收起, 不作过滤条件。market.list 的过滤参数只有 query, 而 DAO 那侧
  *    是 `item_id LIKE ?` —— 服务端没有"按分类查"的能力。若在前端按分类做本地过滤, 过滤的只是当前这一页,
@@ -103,13 +100,6 @@ import { callMock, getWorld, refreshInventoryMirror, useMockAction, useMockWorld
 /** planned/空入参 action 共用。提到模块级只是让"本页一共发几种请求"一眼可数。 */
 const EMPTY_PAYLOAD: Record<string, never> = {}
 
-/**
- * 每页条数。
- *
- * 取 5 有两层考虑: 平板内容区一屏能完整看到的行数在这个量级;
- * 另外它恰好等于 bridge.mock 种子里的挂单总数, 于是"满页 -> 点下一页 -> 空页"这条由 B1 缺陷决定的
- * 路径在 dev 下必然被走到, 而不是等上线才被玩家发现。
- */
 const PAGE_SIZE = 5
 
 /**
@@ -467,6 +457,7 @@ function BuyDialog({ listing, itemName, ownedCount, onClose, onBought }: BuyDial
               scale={1}
             />
             <span className="min-w-0 truncate text-foreground text-sm">{itemName}</span>
+            <ListingFreshness listing={listing} />
           </div>
 
           <DialogRow label="卖家" value={listing.sellerName} />
@@ -588,7 +579,8 @@ const MARKET_TABS = [
 export function BrowsePage(): ReactElement {
   const world = useMockWorld()
   const [sort, setSort] = useState<MarketSort>('newest')
-  const [page, setPage] = useState(0)
+  const [offsets, setOffsets] = useState<readonly number[]>([])
+  const page = offsets.length
   const [categoryItemId, setCategoryItemId] = useState<string | null>(null)
   /** 只为标签好看: 过滤本身仍按 itemId 发给服务端, 这个名字不参与任何查询。 */
   const [categoryItemName, setCategoryItemName] = useState<string | null>(null)
@@ -610,6 +602,7 @@ export function BrowsePage(): ReactElement {
     ...(categoryItemId === null ? {} : { query: categoryItemId }),
     ...(sort === 'newest' ? {} : { sort }),
     page,
+    offset: offsets.at(-1) ?? 0,
     pageSize: PAGE_SIZE,
   }
   const listQuery = useMockAction('market.list', listPayload)
@@ -655,8 +648,7 @@ export function BrowsePage(): ReactElement {
             listing.sellerName.toLowerCase().includes(keyword),
         )
 
-  /** 满页即认为可能还有下一页 —— 无 total 的必然代价, 见文件头"分页"一段。用未过滤的条数判定。 */
-  const hasNextPage = listQuery.status === 'ready' && listQuery.data.listings.length === PAGE_SIZE
+  const nextOffset = listQuery.status === 'ready' ? listQuery.data.nextOffset : null
 
   const inventory = world.mirror.inventory
   const ownedCountOf = (itemId: string): number | null => {
@@ -687,6 +679,7 @@ export function BrowsePage(): ReactElement {
             scale={1}
           />
           <span className="text-foreground text-sm">{nameOf(row)}</span>
+          <ListingFreshness listing={row} />
         </span>
       ),
     },
@@ -753,7 +746,7 @@ export function BrowsePage(): ReactElement {
     setCategoryItemId(itemId)
     setCategoryItemName(displayName)
     // 换过滤条件必须回到第 0 页: 保留页码会让人停在一个新条件下根本不存在的页上, 表现为"点了分类就空了"。
-    setPage(0)
+    setOffsets([])
   }
 
   return (
@@ -821,7 +814,7 @@ export function BrowsePage(): ReactElement {
             className="w-40"
             onChange={(next) => {
               setSort(toMarketSort(next))
-              setPage(0)
+              setOffsets([])
             }}
             options={SORT_OPTIONS}
             size="sm"
@@ -906,14 +899,14 @@ export function BrowsePage(): ReactElement {
           {listQuery.status === 'ready' && rows.length === 0 ? (
             <EmptyBlock
               hint={
-                page === 0
-                  ? keyword === ''
-                    ? '换个分类, 或等别人上架'
-                    : `当前页没有匹配 "${localFilter.trim()}" 的挂单 (搜索只查当前页)`
-                  : '已经翻到最后了, 回上一页继续看'
+                keyword !== ''
+                  ? '本页没有匹配的挂单，试试其他关键词'
+                  : nextOffset !== null
+                    ? '本页挂单均已腐烂，请继续翻页'
+                    : '换个分类，或稍后再来看看'
               }
               icon={<SearchIcon aria-hidden="true" />}
-              title={page === 0 ? '这里还没有挂单' : '本页是空的'}
+              title="本页没有可显示的挂单"
             />
           ) : null}
           {listQuery.status === 'ready' && rows.length > 0 ? (
@@ -931,7 +924,7 @@ export function BrowsePage(): ReactElement {
             <Button
               disabled={page === 0}
               onClick={() => {
-                setPage((current) => Math.max(0, current - 1))
+                setOffsets(offsets.slice(0, -1))
               }}
               size="sm"
               variant="outline"
@@ -941,12 +934,15 @@ export function BrowsePage(): ReactElement {
             </Button>
             <span className="text-muted-foreground text-sm">
               第 {String(page + 1)} 页 · 本页 {String(pageListings.length)} 条
+              {listQuery.status === 'ready' && listQuery.data.hiddenRotten > 0
+                ? ` · 已隐藏 ${String(listQuery.data.hiddenRotten)} 条腐烂挂单`
+                : ''}
               {keyword === '' ? '' : ` (过滤后 ${String(rows.length)} 条)`}
             </span>
             <Button
-              disabled={!hasNextPage}
+              disabled={nextOffset === null}
               onClick={() => {
-                setPage((current) => current + 1)
+                if (nextOffset !== null) setOffsets([...offsets, nextOffset])
               }}
               size="sm"
               variant="outline"
@@ -954,24 +950,6 @@ export function BrowsePage(): ReactElement {
               下一页
               <ArrowRightIcon />
             </Button>
-            {/*
-              "为什么没有页码"是实现层的解释 (B1 的回执没有 total), 玩家读不懂也用不上, 故只留给假数据模式;
-              生产构建里 isMockActive() 恒为 false, 这枚标签整个不存在。
-            */}
-            {isMockActive() ? (
-              <Hint
-                content={
-                  <span>
-                    market.list 的回执只有 listings/page/pageSize, 没有 total (接线清单 B1), 前端算不出总页数,
-                    故没有页码。下一页按"本页拿满 {String(PAGE_SIZE)} 条"点亮, 恰好翻到头时会多给一次, 翻过去是空页。
-                  </span>
-                }
-              >
-                <Tag size="sm" tone="info">
-                  为什么没有页码
-                </Tag>
-              </Hint>
-            ) : null}
           </div>
         </div>
       </div>

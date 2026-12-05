@@ -41,6 +41,10 @@ import type {
   AgentBountyAcceptResult,
   MunitionsStatePayload,
   MunitionsStateResult,
+  MunitionsShopPayload,
+  MunitionsShopResult,
+  MunitionsBuyPayload,
+  MunitionsBuyResult,
   BlueprintsPayload,
   BlueprintsResult,
   EngineerStatePayload,
@@ -134,6 +138,8 @@ import type {
   MarketCancelResult,
   MarketCategoriesPayload,
   MarketCategoriesResult,
+  MarketCategoryItemsPayload,
+  MarketCategoryItemsResult,
   MarketFeePreviewPayload,
   MarketFeePreviewResult,
   MarketHistoryPayload,
@@ -269,6 +275,7 @@ type WebUiContractMap = {
   'market.history': { payload: MarketHistoryPayload; result: MarketHistoryResult }
   'market.baseValue': { payload: MarketBaseValuePayload; result: MarketBaseValueResult }
   'market.categories': { payload: MarketCategoriesPayload; result: MarketCategoriesResult }
+  'market.categoryItems': { payload: MarketCategoryItemsPayload; result: MarketCategoryItemsResult }
   'market.feePreview': { payload: MarketFeePreviewPayload; result: MarketFeePreviewResult }
   'market.p2pCap': { payload: MarketP2pCapPayload; result: MarketP2pCapResult }
   'market.pendingPayout': { payload: MarketPendingPayoutPayload; result: MarketPendingPayoutResult }
@@ -292,6 +299,8 @@ type WebUiContractMap = {
   'job.agent.seal': { payload: AgentSealPayload; result: AgentSealResult }
   'job.agent.bounty.accept': { payload: AgentBountyAcceptPayload; result: AgentBountyAcceptResult }
   'job.munitions.state': { payload: MunitionsStatePayload; result: MunitionsStateResult }
+  'job.munitions.shop': { payload: MunitionsShopPayload; result: MunitionsShopResult }
+  'job.munitions.buy': { payload: MunitionsBuyPayload; result: MunitionsBuyResult }
   'job.blueprints': { payload: BlueprintsPayload; result: BlueprintsResult }
   'job.engineer.state': { payload: EngineerStatePayload; result: EngineerStateResult }
   'job.tarot.state': { payload: TarotStatePayload; result: TarotStateResult }

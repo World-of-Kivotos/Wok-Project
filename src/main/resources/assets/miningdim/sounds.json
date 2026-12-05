@@ -327,6 +327,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/holster",
+        "volume": 1.00,
         "stream": false
       }
     ]
@@ -336,6 +337,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/draw",
+        "volume": 1.00,
         "stream": false
       }
     ]
@@ -345,6 +347,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/grip",
+        "volume": 0.98,
         "stream": false
       }
     ]
@@ -354,6 +357,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/power",
+        "volume": 1.00,
         "stream": false
       }
     ]
@@ -363,6 +367,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/boot",
+        "volume": 0.39,
         "stream": false
       }
     ]
@@ -372,6 +377,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/ready",
+        "volume": 0.33,
         "stream": false
       }
     ]
@@ -381,6 +387,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/search",
+        "volume": 0.93,
         "stream": false
       }
     ]
@@ -390,6 +397,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/zoom",
+        "volume": 0.91,
         "stream": false
       }
     ]
@@ -399,6 +407,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/sleep",
+        "volume": 0.44,
         "stream": false
       }
     ]
@@ -408,6 +417,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/stow",
+        "volume": 1.00,
         "stream": false
       }
     ]
@@ -417,6 +427,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/raise",
+        "volume": 1.00,
         "stream": false
       }
     ]
@@ -426,6 +437,7 @@
     "sounds": [
       {
         "name": "miningdim:tablet/rustle",
+        "volume": 0.83,
         "stream": false
       }
     ]

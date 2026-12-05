@@ -1,7 +1,8 @@
 package com.miningdim.power.cable;
 
-import com.miningdim.power.grid.EnergyNetworkManager;
 import com.miningdim.power.grid.CoolingControllerAttachment;
+import com.miningdim.power.grid.EnergyNetworkManager;
+import com.miningdim.power.grid.EnergyProxyBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -134,8 +135,15 @@ public final class EnergyCableBlock extends Block implements EntityBlock {
         if (neighborState.getBlock() instanceof EnergyCableBlock) {
             return true;
         }
-        BlockEntity neighbor = level.getBlockEntity(neighborPos);
-        if (neighbor instanceof CoolingControllerAttachment attachment
+        BlockPos hostPos = neighborState.getBlock() instanceof EnergyProxyBlock proxy
+                ? proxy.energyHostPos(neighborState, neighborPos)
+                : neighborPos;
+        boolean proxied = !hostPos.equals(neighborPos);
+        if (proxied && level instanceof ServerLevel serverLevel && !serverLevel.hasChunkAt(hostPos)) {
+            return false;
+        }
+        BlockEntity neighbor = level.getBlockEntity(hostPos);
+        if (!proxied && neighbor instanceof CoolingControllerAttachment attachment
                 && attachment.controlledCablePos().equals(neighborPos.relative(direction.getOpposite()))) {
             return true;
         }

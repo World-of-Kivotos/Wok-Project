@@ -27,6 +27,6 @@ public final class SocialTabletSounds {
                 key -> SoundEvent.createVariableRangeEvent(
                         new ResourceLocation("miningdim", "tablet." + key)));
         Minecraft minecraft = Minecraft.getInstance();
-        minecraft.getSoundManager().play(SimpleSoundInstance.forUI(event, 1.0F, 0.85F));
+        minecraft.getSoundManager().play(SimpleSoundInstance.forUI(event, 1.0F, (float) TabletAnimationModel.SFX_VOLUME));
     }
 }

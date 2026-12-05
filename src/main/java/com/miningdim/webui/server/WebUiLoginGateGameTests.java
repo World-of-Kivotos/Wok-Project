@@ -189,6 +189,103 @@ public final class WebUiLoginGateGameTests {
         });
     }
 
+    /** player-journey-06: 进服即放行 (atJoin=true) 时下发两行系统引导, hub 含 key.miningdim.ui.open 键位组件且不推 LOGIN_CONFIRMED。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void onboardingSentOnLoginConfirmedAtJoin(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            EmbeddedChannel channel = channelOf(player);
+            drainSystemChatAndEvents(channel);
+
+            WebUiServerSubsystem.onLoginConfirmed(player, true);
+            List<net.minecraft.network.chat.Component> chats = new ArrayList<>();
+            List<String> events = drainSystemChatAndEvents(channel, chats);
+
+            helper.assertTrue(!events.contains(WebUiEventNames.LOGIN_CONFIRMED),
+                    "atJoin=true 不应推送 LOGIN_CONFIRMED 事件");
+            assertHasOnboardingMessages(helper, chats);
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** player-journey-06: 后置 /login 放行 (atJoin=false) 时同样下发两行系统引导并推送 LOGIN_CONFIRMED。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void onboardingSentOnDeferredLoginConfirmed(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            EmbeddedChannel channel = channelOf(player);
+            drainSystemChatAndEvents(channel);
+
+            WebUiServerSubsystem.onLoginConfirmed(player, false);
+            List<net.minecraft.network.chat.Component> chats = new ArrayList<>();
+            List<String> events = drainSystemChatAndEvents(channel, chats);
+
+            helper.assertTrue(events.contains(WebUiEventNames.LOGIN_CONFIRMED),
+                    "atJoin=false 必须推送 LOGIN_CONFIRMED 事件");
+            assertHasOnboardingMessages(helper, chats);
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    private static void assertHasOnboardingMessages(GameTestHelper helper,
+                                                    List<net.minecraft.network.chat.Component> chats) {
+        boolean foundHub = false;
+        boolean foundCommands = false;
+        for (net.minecraft.network.chat.Component c : chats) {
+            if (c.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc) {
+                if ("message.miningdim.onboarding.hub".equals(tc.getKey())) {
+                    Object[] args = tc.getArgs();
+                    helper.assertTrue(args.length == 1
+                                    && args[0] instanceof net.minecraft.network.chat.Component argComp
+                                    && argComp.getContents() instanceof net.minecraft.network.chat.contents.KeybindContents kc
+                                    && "key.miningdim.ui.open".equals(kc.getName()),
+                            "onboarding.hub 参数必须是 key.miningdim.ui.open 的 keybind 组件");
+                    foundHub = true;
+                } else if ("message.miningdim.onboarding.commands".equals(tc.getKey())) {
+                    foundCommands = true;
+                }
+            }
+        }
+        helper.assertTrue(foundHub, "缺少 message.miningdim.onboarding.hub 系统引导消息");
+        helper.assertTrue(foundCommands, "缺少 message.miningdim.onboarding.commands 系统引导消息");
+    }
+
+    private static void drainSystemChatAndEvents(EmbeddedChannel channel) {
+        drainSystemChatAndEvents(channel, new ArrayList<>());
+    }
+
+    private static List<String> drainSystemChatAndEvents(EmbeddedChannel channel,
+                                                         List<net.minecraft.network.chat.Component> chatsOut) {
+        int eventDiscriminator = discriminatorOf(new S2CWebUiEvent("", "{}"));
+        List<String> names = new ArrayList<>();
+        Object outbound;
+        while ((outbound = channel.readOutbound()) != null) {
+            try {
+                if (outbound instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket chat
+                        && !chat.overlay()) {
+                    chatsOut.add(chat.content());
+                } else if (outbound instanceof ClientboundCustomPayloadPacket payload
+                        && MAIN_CHANNEL.equals(payload.getIdentifier())) {
+                    FriendlyByteBuf copy = new FriendlyByteBuf(payload.getData().copy());
+                    try {
+                        if (copy.readVarInt() == eventDiscriminator) {
+                            names.add(S2CWebUiEvent.decode(copy).eventName());
+                        }
+                    } finally {
+                        copy.release();
+                    }
+                }
+            } finally {
+                ReferenceCountUtil.release(outbound);
+            }
+        }
+        return names;
+    }
+
     // ============================================================
     // 工具
     // ============================================================

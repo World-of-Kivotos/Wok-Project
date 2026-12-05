@@ -1,10 +1,12 @@
 package com.miningdim.champion;
 
 import net.minecraft.world.entity.LivingEntity;
+import org.slf4j.Logger;
 
 /**
  * 精英怪诊断追踪门控 (真服首验期临时基建; 清理权归用户)。各效果 handler (减伤/攻击/DoT/自身被动) 的逐事件诊断
- * 日志统一经 {@link #shouldTrace} 过滤 —— 只追踪【10 格内有玩家】的怪, 防远处刷怪场/其他玩家战斗把日志刷爆,
+ * 日志统一经 {@link #shouldTrace(Logger, LivingEntity)} 过滤 —— 先短路检查 {@code logger.isDebugEnabled()}
+ * 避免默认 INFO 级别下每击遍历玩家 ({@code getNearestPlayer}), 开启 DEBUG 后再只追踪【10 格内有玩家】的怪,
  * 保证打出来的每一行都是测试者眼前正在打的那只。
  *
  * 低频事件 (升格盖章 / 死亡结算 / BOSS 条创建摘除) 不经本门控 (本就稀疏且全局有价值)。
@@ -15,6 +17,14 @@ public final class ChampionDiagnostics {
     public static final double TRACE_RANGE = 10.0D;
 
     private ChampionDiagnostics() {
+    }
+
+    /**
+     * 先按 logger 的 DEBUG 级别短路, 仅在开启 DEBUG 时才检查 {@link #shouldTrace(LivingEntity)}。
+     * 默认日志级别下直接返回 false, 不触发 {@code getNearestPlayer} 遍历。
+     */
+    public static boolean shouldTrace(Logger logger, LivingEntity mob) {
+        return logger.isDebugEnabled() && shouldTrace(mob);
     }
 
     /**

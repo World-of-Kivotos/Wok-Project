@@ -30,7 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
-import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -134,18 +134,18 @@ public final class ChampionElectroChargeHandler {
      * 摘除 (取消不引爆); 蓄力期丢攻击目标 -&gt; 回冷却取消不引爆; 到 {@value #CHARGE_TICKS}tick -&gt; 引爆结算后回冷却;
      * 进行中 -&gt; 逐 tick 喷自身蓄力云 + 节流描落点环。
      */
-    private void advanceCharges(MinecraftServer server, long nowTick) {
-        Iterator<Map.Entry<UUID, ElectroState>> it = stateByChampion.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, ElectroState> entry = it.next();
-            ElectroState state = entry.getValue();
-            if (state.phase != Phase.CHARGING) {
-                continue; // COOLDOWN: 由 1s 扫描推进, 此处不动。
+    void advanceCharges(MinecraftServer server, long nowTick) {
+        // 遍历键快照: detonate 调 player.hurt 可能触发同步反伤 (如塔罗正义) 致死冠军并在 onChampionDeath 内 remove,
+        // 直接迭代 HashMap entrySet 会抛 ConcurrentModificationException 崩服 (champion-active-skills-01)。
+        for (UUID championId : List.copyOf(stateByChampion.keySet())) {
+            ElectroState state = stateByChampion.get(championId);
+            if (state == null || state.phase != Phase.CHARGING) {
+                continue; // 已在同刻摘除, 或 COOLDOWN (由 1s 扫描推进)。
             }
-            LivingEntity entity = resolve(server, state.dimension, entry.getKey());
+            LivingEntity entity = resolve(server, state.dimension, championId);
             if (entity == null || !entity.isAlive() || !(entity instanceof Mob)
                     || !(entity.level() instanceof ServerLevel level)) {
-                it.remove(); // 冠军死亡/despawn/卸载/非 Mob: 蓄力作废, 摘除 (取消不引爆)。
+                stateByChampion.remove(championId, state); // 冠军死亡/despawn/卸载/非 Mob: 蓄力作废, 摘除 (取消不引爆)。
                 continue;
             }
             state.lastTouchedTick = nowTick;
@@ -153,8 +153,8 @@ public final class ChampionElectroChargeHandler {
             ServerPlayer target = resolveTarget(entity);
             if (target == null) {
                 // 蓄力期丢攻击目标 (目标死亡/脱离索敌): 取消本次不引爆, 回冷却重新充能。
-                if (ChampionDiagnostics.shouldTrace(entity)) {
-                    LOGGER.info("skill-electro cancel champion={} tier{} reason=target-lost",
+                if (ChampionDiagnostics.shouldTrace(LOGGER, entity)) {
+                    LOGGER.debug("skill-electro cancel champion={} tier{} reason=target-lost",
                             entity.getUUID(), state.star);
                 }
                 returnToCooldown(state);
@@ -244,8 +244,8 @@ public final class ChampionElectroChargeHandler {
                 SoundEvents.BEACON_ACTIVATE, SoundSource.HOSTILE, 0.8F, 1.4F);
         emitLandingRing(level, state); // 首帧落点环 (后续每 4 tick 由 advanceCharges 续描)。
 
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("skill-electro windup champion={} tier{} q={} target={} landing=[{},{},{}] in={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("skill-electro windup champion={} tier{} q={} target={} landing=[{},{},{}] in={}t",
                     mob.getUUID(), star, quality, target.getGameProfile().getName(),
                     fmt(state.landingX), fmt(state.landingY), fmt(state.landingZ), CHARGE_TICKS);
         }
@@ -287,10 +287,28 @@ public final class ChampionElectroChargeHandler {
             hitCount++;
         }
 
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("skill-electro detonate champion={} tier{} q={} at=[{},{},{}] hit={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("skill-electro detonate champion={} tier{} q={} at=[{},{},{}] hit={}",
                     champion.getUUID(), state.star, quality, fmt(cx), fmt(cy), fmt(cz), hitCount);
         }
+    }
+
+    void seedChargingForTest(Mob mob, ServerLevel level, double x, double y, double z,
+                             AffixQuality quality, long chargeEndTick) {
+        ElectroState state = new ElectroState(level.dimension());
+        state.phase = Phase.CHARGING;
+        state.landingX = x;
+        state.landingY = y;
+        state.landingZ = z;
+        state.quality = quality;
+        state.star = 4;
+        state.chargeEndTick = chargeEndTick;
+        state.lastTouchedTick = chargeEndTick;
+        stateByChampion.put(mob.getUUID(), state);
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return stateByChampion.containsKey(championId);
     }
 
     /** 冠军死亡: 摘 per-冠军状态防泄漏 (蓄力中死亡即取消不引爆)。 */

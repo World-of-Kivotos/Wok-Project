@@ -12,6 +12,7 @@ import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.loading.FMLEnvironment;
 
 /**
  * Web UI 客户端子系统 (模块化铁律 3; 加入主类 List, 但 register 内 client-only 逻辑全部经 DistExecutor 关进
@@ -47,8 +48,11 @@ public final class WebUiClientSubsystem implements Subsystem {
     }
 
     private void onRegisterClientCommands(RegisterClientCommandsEvent event) {
-        event.getDispatcher().register(
-                Commands.literal("miningdim-webui-dev").executes(this::runDevCommand));
+        // 调试命令仅在非生产客户端注册 (webui-host-07)。
+        if (!FMLEnvironment.production) {
+            event.getDispatcher().register(
+                    Commands.literal("miningdim-webui-dev").executes(this::runDevCommand));
+        }
         event.getDispatcher().register(
                 Commands.literal("wokcase").executes(this::runCaseCommand));
     }

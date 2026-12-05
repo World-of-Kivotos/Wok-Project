@@ -158,7 +158,7 @@ public final class StackPassive {
         }
         // 仅对真正堆叠 (N>1) 且可剪 (未剪/成年/可堆叠) 的羊接管; 否则放行原版 (单只剪毛 / 已剪不可剪)。
         int stackSize = StackData.getStackSize(sheep);
-        if (stackSize <= 1 || !StackMerge.canStack(sheep) || !sheep.readyForShearing()) {
+        if (stackSize <= 1 || !StackMerge.canSettle(sheep) || !sheep.readyForShearing()) {
             return;
         }
         if (regrowPending(sheep, stackSize) > 0) {
@@ -299,7 +299,7 @@ public final class StackPassive {
             return; // 幼牛不可挤奶 (原版 Cow.mobInteract 限 !isBaby)。
         }
         int stackSize = StackData.getStackSize(cow);
-        if (stackSize <= 1 || !StackMerge.canStack(cow)) {
+        if (stackSize <= 1 || !StackMerge.canSettle(cow)) {
             return;
         }
 
@@ -431,7 +431,7 @@ public final class StackPassive {
             return;
         }
         int stackSize = StackData.getStackSize(chicken);
-        if (stackSize <= 1 || !StackMerge.canStack(chicken)) {
+        if (stackSize <= 1 || !StackMerge.canSettle(chicken)) {
             return;
         }
         if (chicken.isBaby() || chicken.isChickenJockey()) {

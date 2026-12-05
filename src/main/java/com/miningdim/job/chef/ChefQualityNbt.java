@@ -110,7 +110,7 @@ public final class ChefQualityNbt {
         }
         ListTag list = tag.getCompound(ROOT_TAG).getList(K_EFFECTS, Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) {
-            ChefEffectInstance inst = ChefEffectInstance.fromNbt(list.getCompound(i));
+            ChefEffectInstance inst = ChefEffectInstance.fromNbt(list.getCompound(i), stack);
             if (inst != null) {
                 out.add(inst);
             }

@@ -41,6 +41,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public final class GunsmithPressBlockEntity extends BlockEntity implements MenuProvider {
 
@@ -57,7 +58,17 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
     public static final int DATA_REQUIRED_TICKS = 4;
     public static final int DATA_ACTIVE = 5;
     public static final int DATA_SELECTED_VARIANT = 6;
-    public static final int DATA_COUNT = 7;
+    /** 服务端实时冲压基础工费低/高 15 位半字 (hot-reload-config-datapack-06, 仅显示)。 */
+    public static final int DATA_BASE_WORK_FEE_LO = 7;
+    public static final int DATA_BASE_WORK_FEE_HI = 8;
+    /** 当前选中品质+型号的实时冲压工费低/高 15 位半字 (hot-reload-config-datapack-06)。 */
+    public static final int DATA_SELECTED_PRESS_FEE_LO = 9;
+    public static final int DATA_SELECTED_PRESS_FEE_HI = 10;
+    /** 各稀有度实时解锁等级 (5 槽, 下标对应 GunsmithPartRarity.ordinal())。 */
+    public static final int DATA_RARITY_UNLOCK_BASE = 11;
+    /** 各稀有度实时工费倍率 ×100 取整 (5 槽, 下标对应 GunsmithPartRarity.ordinal())。 */
+    public static final int DATA_RARITY_MULT_PCT_BASE = 16;
+    public static final int DATA_COUNT = 21;
     private static final int HYDRAULIC_SOUND_INTERVAL = 34;
 
     /**
@@ -75,6 +86,10 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
      * 没有图纸的平台, 冲出来的组件装不上任何枪, 工费照收就是给玩家挖坑; 以后给它们补了图纸会自动放行。
      */
     private static final Set<GunsmithPlatform> BLUEPRINT_PLATFORMS = blueprintPlatforms();
+
+    @Nullable
+    private UUID ownerUUID;
+    private boolean locked;
 
     private GunsmithPlatform selectedPlatform = GunsmithPlatform.AR;
     private GunsmithPressPart selectedPart = GunsmithPressPart.CORE;
@@ -125,7 +140,17 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
                 case DATA_PROGRESS_TICKS -> productionProgressTicks();
                 case DATA_REQUIRED_TICKS -> productionRequiredTicks();
                 case DATA_ACTIVE -> isPressing() ? 1 : 0;
-                default -> 0;
+                case DATA_BASE_WORK_FEE_LO -> MunitionsBenchBlockEntity.lowHalf15(
+                        MunitionsConfig.PRESS_WORK_FEE_CREDITS.get());
+                case DATA_BASE_WORK_FEE_HI -> MunitionsBenchBlockEntity.highHalf15(
+                        MunitionsConfig.PRESS_WORK_FEE_CREDITS.get());
+                case DATA_SELECTED_PRESS_FEE_LO -> MunitionsBenchBlockEntity.lowHalf15(
+                        clampFeeToInt(MunitionsConfig.pressWorkFeeCredits(
+                                selectedQuality, selectedVariant.rarity())));
+                case DATA_SELECTED_PRESS_FEE_HI -> MunitionsBenchBlockEntity.highHalf15(
+                        clampFeeToInt(MunitionsConfig.pressWorkFeeCredits(
+                                selectedQuality, selectedVariant.rarity())));
+                default -> rarityConfigData(index);
             };
         }
 
@@ -140,8 +165,56 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
         }
     };
 
+    private static int clampFeeToInt(long fee) {
+        return fee <= 0L ? 0 : (int) Math.min(Integer.MAX_VALUE, fee);
+    }
+
+    private static int rarityConfigData(int index) {
+        GunsmithPartRarity[] rarities = GunsmithPartRarity.values();
+        if (index >= DATA_RARITY_UNLOCK_BASE && index < DATA_RARITY_UNLOCK_BASE + rarities.length) {
+            return MunitionsConfig.rarityUnlockLevel(rarities[index - DATA_RARITY_UNLOCK_BASE]);
+        }
+        if (index >= DATA_RARITY_MULT_PCT_BASE && index < DATA_RARITY_MULT_PCT_BASE + rarities.length) {
+            return Math.max(0, (int) Math.round(
+                    MunitionsConfig.pressRarityFeeMultiplier(rarities[index - DATA_RARITY_MULT_PCT_BASE]) * 100.0D));
+        }
+        return 0;
+    }
+
     public GunsmithPressBlockEntity(BlockPos pos, BlockState state) {
         super(ModMunitionsBlockEntities.GUNSMITH_PRESS.get(), pos, state);
+    }
+
+    public void setOwner(@Nullable UUID owner) {
+        this.ownerUUID = owner;
+        setChanged();
+    }
+
+    @Nullable
+    public UUID owner() {
+        return ownerUUID;
+    }
+
+    public boolean isOwner(Player player) {
+        return ownerUUID != null && ownerUUID.equals(player.getUUID());
+    }
+
+    public boolean toggleLocked() {
+        this.locked = !this.locked;
+        setChanged();
+        return this.locked;
+    }
+
+    public boolean isLocked() {
+        return locked;
+    }
+
+    /** 是否允许该玩家访问 (开 GUI / 取物): 未锁恒允许; 锁定时仅主人或 OP。 */
+    public boolean canAccess(ServerPlayer player) {
+        if (!locked) {
+            return true;
+        }
+        return isOwner(player) || player.hasPermissions(2);
     }
 
     public ItemStackHandler inventory() {
@@ -511,6 +584,8 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
         return new GunsmithPressMenu(windowId, inv, worldPosition);
     }
 
+    private static final String K_OWNER = "Owner";
+    private static final String K_LOCKED = "Locked";
     private static final String K_INV = "Inv";
     private static final String K_PLATFORM = "SelectedPlatform";
     private static final String K_PART = "SelectedPart";
@@ -523,6 +598,10 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
     @Override
     protected void saveAdditional(CompoundTag tag) {
         super.saveAdditional(tag);
+        if (ownerUUID != null) {
+            tag.putUUID(K_OWNER, ownerUUID);
+        }
+        tag.putBoolean(K_LOCKED, locked);
         tag.put(K_INV, inventory.serializeNBT());
         tag.put(K_PRESSED_MATERIALS, ContainerHelper.saveAllItems(new CompoundTag(), pressedMaterials));
         tag.putString(K_PLATFORM, selectedPlatform.id());
@@ -536,6 +615,9 @@ public final class GunsmithPressBlockEntity extends BlockEntity implements MenuP
     @Override
     public void load(CompoundTag tag) {
         super.load(tag);
+        // 旧档缺 Owner/Locked 键时视为无主未上锁 (D3 3.4 向后兼容)。
+        ownerUUID = tag.hasUUID(K_OWNER) ? tag.getUUID(K_OWNER) : null;
+        locked = tag.getBoolean(K_LOCKED);
         if (tag.contains(K_INV)) {
             inventory.deserializeNBT(tag.getCompound(K_INV));
         }

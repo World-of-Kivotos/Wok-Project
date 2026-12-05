@@ -8,6 +8,7 @@ import com.miningdim.core.Subsystem;
 import com.miningdim.core.auth.PlayerLoginGate;
 import com.miningdim.network.MiningNetwork;
 import com.miningdim.network.S2CWebUiEvent;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -58,16 +59,25 @@ public final class WebUiServerSubsystem implements Subsystem {
     }
 
     /**
-     * 登录门确认了这名玩家的身份 -> 推一条 {@link WebUiEventNames#LOGIN_CONFIRMED}, 平板据此撤掉登录提示并重拉数据。
-     *
-     * 只推"进服后才翻为放行"的那一种: 进服即放行的玩家 (单人存档、没装 AccessHub) 从没见过登录提示, 推了也只是
-     * 每次进服多一个没人听的包。AccessHub 的 /login 在后台线程算完才回写, 玩家敲完 /login 立刻打开平板往往还是
-     * 被拒, 没有这条推送就只能等下一次手动重试。
+     * 登录门确认了这名玩家的身份:
+     * <ul>
+     *   <li>仅在 {@code !atJoin}（进服后 /login 翻为放行）时推 {@link WebUiEventNames#LOGIN_CONFIRMED}, 通知平板撤掉登录提示;</li>
+     *   <li>无论 {@code atJoin} 为真假, 均发送两行简洁系统引导提示 (平板按键 keybind 与 4 条核心命令, player-journey-06)。</li>
+     * </ul>
      */
-    private static void onLoginConfirmed(ServerPlayer player, boolean atJoin) {
+    static void onLoginConfirmed(ServerPlayer player, boolean atJoin) {
         if (!atJoin) {
             MiningNetwork.sendWebUiEvent(player, new S2CWebUiEvent(WebUiEventNames.LOGIN_CONFIRMED, "{}"));
         }
+        sendOnboardingMessages(player);
+    }
+
+    /** 发送两行事实性登录引导系统消息: 平板快捷键 (读客户端键位绑定) 与核心命令。 */
+    static void sendOnboardingMessages(ServerPlayer player) {
+        player.sendSystemMessage(Component.translatable(
+                "message.miningdim.onboarding.hub",
+                Component.keybind("key.miningdim.ui.open")));
+        player.sendSystemMessage(Component.translatable("message.miningdim.onboarding.commands"));
     }
 
     /**

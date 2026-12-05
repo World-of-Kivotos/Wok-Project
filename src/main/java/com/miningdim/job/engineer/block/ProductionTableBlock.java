@@ -10,6 +10,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.Containers;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
@@ -25,6 +26,7 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -126,8 +128,30 @@ public final class ProductionTableBlock extends HorizontalDirectionalBlock imple
             return InteractionResult.CONSUME;
         }
 
+        if (serverPlayer instanceof FakePlayer) {
+            return InteractionResult.PASS;
+        }
         NetworkHooks.openScreen(serverPlayer, be, buf -> buf.writeBlockPos(pos));
         return InteractionResult.CONSUME;
+    }
+
+    /**
+     * 内容物析出的唯一挂点 (C-02)。判据与军火台 {@code MunitionsBenchBlock.onRemove} 同源三重:
+     *  - {@code !restoringBlockSnapshots}: 放置被事件取消时 Forge 会把方块 setBlock 回 AIR 走一遍 onRemove,
+     *    此时 BE 里是玩家还没投过料的空台, 但快照回滚期一律不产生副作用 (与 vanilla popResource 同纪律);
+     *  - {@code !state.is(newState.getBlock())}: 同方块的状态变更 (朝向等) 每次都会调 onRemove, 少了这条
+     *    就会把库存吐在原地并清空;
+     *  - 生产台是单格方块, 军火台那条 isMain 在此天然成立 (只有一格持 BE), 不需要额外判据。
+     */
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
+        if (!level.isClientSide && !level.restoringBlockSnapshots && !state.is(newState.getBlock())
+                && level.getBlockEntity(pos) instanceof ProductionTableBlockEntity be) {
+            for (ItemStack stack : be.dropContents()) {
+                Containers.dropItemStack(level, pos.getX(), pos.getY(), pos.getZ(), stack);
+            }
+        }
+        super.onRemove(state, level, pos, newState, isMoving);
     }
 
     @Nullable

@@ -11,6 +11,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
@@ -72,7 +73,7 @@ public final class FarmerSystem {
      *
      * 为何在本子系统自注册而非改共享 JobCommands: 卖菜是农夫专有的经济交互, 包内闭合 (不污染 /job 通用根, 不改
      * 共享 JobCommands)。amount 下界 1 由 {@link IntegerArgumentType#integer(int)} 在 Brigadier 层强制。
-     * 反馈用 {@link Component#literal} (不引入新 lang key, 共享 lang 文件由集成阶段维护)。
+     * 反馈均走 {@link Component#translatable} 翻译键 ({@code message.miningdim.farmer.sell_*})。
      */
     @SubscribeEvent
     public void onRegisterCommands(RegisterCommandsEvent event) {
@@ -128,22 +129,22 @@ public final class FarmerSystem {
         int amount = IntegerArgumentType.getInteger(ctx, "amount");
         FarmerWheatSellService.SellResult result = FarmerWheatSellService.sell(player, amount);
         if (result.economyOffline()) {
-            ctx.getSource().sendFailure(Component.literal("Economy service is not available; nothing was sold."));
+            ctx.getSource().sendFailure(Component.translatable("message.miningdim.farmer.sell_offline"));
             return 0;
         }
         if (result.belowMastery()) {
-            ctx.getSource().sendFailure(Component.literal(
-                    "You must reach farmer mastery level " + FarmerConstants.SELL_MIN_MASTERY_LEVEL
-                            + " to sell wheat; nothing was sold."));
+            ctx.getSource().sendFailure(Component.translatable(
+                    "message.miningdim.farmer.sell_below_mastery",
+                    FarmerConstants.SELL_MIN_MASTERY_LEVEL));
             return 0;
         }
         if (result.soldCount() <= 0) {
-            ctx.getSource().sendFailure(Component.literal("You have no mod wheat to sell."));
+            ctx.getSource().sendFailure(Component.translatable("message.miningdim.farmer.sell_nothing"));
             return 0;
         }
         ctx.getSource().sendSuccess(
-                () -> Component.literal("Sold " + result.soldCount() + " wheat for "
-                        + result.creditsGranted() + " credit(s)."),
+                () -> Component.translatable("message.miningdim.farmer.sell_done",
+                        result.soldCount(), result.creditsGranted()),
                 false);
         return result.soldCount();
     }
@@ -277,22 +278,34 @@ public final class FarmerSystem {
         int yield = tier.yieldFor(FarmerExperience.level(player));
 
         int nativeCount = 1 + level.random.nextInt(2);
-        Block.popResource(level, event.getPos(),
-                new ItemStack(requiredItem("farmersdelight", "tomato"),
-                        nativeCount * yield));
-        if (level.random.nextFloat() < 0.05F) {
-            Block.popResource(level, event.getPos(),
-                    new ItemStack(requiredItem("farmersdelight", "rotten_tomato")));
-        }
-        level.playSound(null, event.getPos(),
-                requiredSound("farmersdelight", "block.tomatoes.pick_tomatoes"),
-                SoundSource.BLOCKS, 1.0F, 0.8F + level.random.nextFloat() * 0.4F);
-        level.setBlock(event.getPos(), state.setValue(BlockStateProperties.AGE_3, 0), 2);
-
-        FarmerExperience.awardPick(player,
-                (long) FarmerConstants.SINGLE_CROP_XP * yield);
+        // 先解析必需物品, 缺物品时不在重置作物年龄前吞掉作物; 音效属软联动表现层, 缺席返回 null 静默跳过。
+        Item tomato = requiredItem("farmersdelight", "tomato");
+        Item rottenTomato = level.random.nextFloat() < 0.05F
+                ? requiredItem("farmersdelight", "rotten_tomato")
+                : null;
+        completeTomatoPick(level, event.getPos(), state, player, yield, nativeCount,
+                tomato, rottenTomato, farmersDelightPickSound());
         event.setCanceled(true);
         event.setCancellationResult(InteractionResult.SUCCESS);
+    }
+
+    /**
+     * 按固定顺序完成一次 FD 番茄右键采摘: 先重置 AGE_3=0, 再掉果实、播可选音效、发经验。
+     * 先重置后掉落保证后续任意步骤异常 (如音效/监听失败) 都不会把作物留在成熟态导致无限连刷 (job-farmer-stacking-01)。
+     */
+    static void completeTomatoPick(ServerLevel level, BlockPos pos, BlockState state,
+                                   ServerPlayer player, int yield, int nativeCount,
+                                   Item tomato, Item rottenTomato, SoundEvent pickSound) {
+        level.setBlock(pos, state.setValue(BlockStateProperties.AGE_3, 0), 2);
+        Block.popResource(level, pos, new ItemStack(tomato, nativeCount * yield));
+        if (rottenTomato != null) {
+            Block.popResource(level, pos, new ItemStack(rottenTomato));
+        }
+        if (pickSound != null) {
+            level.playSound(null, pos, pickSound,
+                    SoundSource.BLOCKS, 1.0F, 0.8F + level.random.nextFloat() * 0.4F);
+        }
+        FarmerExperience.awardPick(player, (long) FarmerConstants.SINGLE_CROP_XP * yield);
     }
 
     private static Item requiredItem(String namespace, String path) {
@@ -304,13 +317,25 @@ public final class FarmerSystem {
         return item;
     }
 
-    private static SoundEvent requiredSound(String namespace, String path) {
-        ResourceLocation id = new ResourceLocation(namespace, path);
-        SoundEvent sound = ForgeRegistries.SOUND_EVENTS.getValue(id);
-        if (sound == null) {
-            throw new IllegalStateException("Required compatible crop sound is not registered: " + id);
+    /**
+     * 采摘音效按 FD 版本取第一个注册到的候选: 1.3.x 叫 block.tomatoes.pick_tomatoes, 1.2.9
+     * (整合包实际装的那一版) 叫 block.tomato_bush.pick_tomatoes。两版都没有时返回 null 并静默跳过:
+     * 音效属于跨 mod 软联动表现层, 不能因为它缺席让整条采摘路径抛异常。
+     */
+    static SoundEvent farmersDelightPickSound() {
+        return resolveOptionalSound(
+                new ResourceLocation("farmersdelight", "block.tomatoes.pick_tomatoes"),
+                new ResourceLocation("farmersdelight", "block.tomato_bush.pick_tomatoes"));
+    }
+
+    static SoundEvent resolveOptionalSound(ResourceLocation... candidates) {
+        for (ResourceLocation id : candidates) {
+            SoundEvent sound = ForgeRegistries.SOUND_EVENTS.getValue(id);
+            if (sound != null) {
+                return sound;
+            }
         }
-        return sound;
+        return null;
     }
 
     // ============================================================

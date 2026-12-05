@@ -1,10 +1,12 @@
 package com.miningdim.stacking;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.entity.animal.Sheep;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -67,8 +69,12 @@ public final class StackSplit {
         StackData.setNoMergeUntil(single, level.getGameTime() + StackingConfig.SPLIT_GRACE_TICKS.get());
         level.addFreshEntity(single);
 
+        // 必须在 StackData.incr(-1) 之前判定是否带玩家自定义名，否则 StackSize 变化会让旧 xN 标签误判为玩家名。
+        boolean keepPlayerName = StackMerge.hasPlayerCustomName(source);
         StackData.incr(source, -1);
-        StackMerge.applyLabel(source);
+        if (!keepPlayerName) {
+            StackMerge.applyLabel(source);
+        }
         return single;
     }
 
@@ -111,7 +117,7 @@ public final class StackSplit {
         if (!(event.getTarget() instanceof Animal animal)) {
             return;
         }
-        if (StackData.getStackSize(animal) <= 1 || !StackMerge.canStack(animal)) {
+        if (StackData.getStackSize(animal) <= 1 || !StackMerge.canSettle(animal)) {
             return;
         }
         if (!(animal.level() instanceof ServerLevel level)) {
@@ -119,6 +125,35 @@ public final class StackSplit {
         }
 
         ItemStack held = event.getItemStack();
+        if (held.is(Items.NAME_TAG)) {
+            if (!held.hasCustomHoverName()) {
+                return;
+            }
+            Animal single = splitOne(level, animal);
+            single.setCustomName(held.getHoverName());
+            single.setPersistenceRequired();
+            if (!player.getAbilities().instabuild) {
+                held.shrink(1);
+            }
+            event.setCanceled(true);
+            event.setCancellationResult(InteractionResult.SUCCESS);
+            return;
+        }
+        if (held.is(Items.SADDLE)) {
+            if (!(animal instanceof Pig pig) || pig.isBaby() || pig.isSaddled()) {
+                return;
+            }
+            Animal single = splitOne(level, animal);
+            if (single instanceof Pig splitPig) {
+                splitPig.equipSaddle(SoundSource.NEUTRAL);
+            }
+            if (!player.getAbilities().instabuild) {
+                held.shrink(1);
+            }
+            event.setCanceled(true);
+            event.setCancellationResult(InteractionResult.SUCCESS);
+            return;
+        }
         if (held.is(Items.LEAD)) {
             if (!handleLead(level, player, animal)) {
                 return;

@@ -23,9 +23,10 @@ public final class OreFishCatchHandler {
         if (roll < 0 || roll >= 10_000) {
             throw new IllegalArgumentException("roll must be in [0, 10000), got " + roll);
         }
+        int[] weights = OreFishingConfig.catchWeightsSnapshot();
         int cumulative = 0;
         for (OreFishType type : OreFishType.values()) {
-            cumulative += OreFishingConfig.catchWeight(type);
+            cumulative += weights[type.ordinal()];
             if (roll < cumulative) {
                 return type;
             }

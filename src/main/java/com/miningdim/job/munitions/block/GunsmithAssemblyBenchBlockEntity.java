@@ -44,6 +44,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.BiFunction;
 
 public final class GunsmithAssemblyBenchBlockEntity extends BlockEntity implements MenuProvider {
@@ -64,6 +65,8 @@ public final class GunsmithAssemblyBenchBlockEntity extends BlockEntity implemen
     private static final int LEGACY_PRE_BIPOD_SLOT_COUNT = LEGACY_PRE_BIPOD_SLOT_OUTPUT + 1;
     private static final int LEGACY_PRE_FIRING_PIN_SLOT_OUTPUT = 12;
     private static final int LEGACY_PRE_FIRING_PIN_SLOT_COUNT = LEGACY_PRE_FIRING_PIN_SLOT_OUTPUT + 1;
+    private static final String K_OWNER = "Owner";
+    private static final String K_LOCKED = "Locked";
     private static final String K_INVENTORY = "Inventory";
     private static final String K_HANDLER_SIZE = "Size";
     private static final String K_PENDING_RESULT = "PendingResult";
@@ -74,6 +77,10 @@ public final class GunsmithAssemblyBenchBlockEntity extends BlockEntity implemen
     private static final String K_DISPLAY_GUN = "DisplayGun";
     /** TaCZ 枪械 NBT 根上的枪 id 键 (GunItemDataAccessor 的 "GunId"); 这里只按字符串读, 不引 TaCZ 类。 */
     private static final String K_TACZ_GUN_ID = "GunId";
+
+    @Nullable
+    private UUID ownerUUID;
+    private boolean locked;
 
     // 焊接音跟着机械臂程序 (GunsmithArmProgram) 的点焊时刻走, 需要知道动画从哪一 tick 开始。
     private long animationStartTick;
@@ -156,6 +163,38 @@ public final class GunsmithAssemblyBenchBlockEntity extends BlockEntity implemen
             throw new IllegalArgumentException("slot is not a gunsmith part slot: " + slot);
         }
         return parts[index];
+    }
+
+    public void setOwner(@Nullable UUID owner) {
+        this.ownerUUID = owner;
+        setChanged();
+    }
+
+    @Nullable
+    public UUID owner() {
+        return ownerUUID;
+    }
+
+    public boolean isOwner(Player player) {
+        return ownerUUID != null && ownerUUID.equals(player.getUUID());
+    }
+
+    public boolean toggleLocked() {
+        this.locked = !this.locked;
+        setChanged();
+        return this.locked;
+    }
+
+    public boolean isLocked() {
+        return locked;
+    }
+
+    /** 是否允许该玩家访问 (开 GUI / 取物): 未锁恒允许; 锁定时仅主人或 OP。 */
+    public boolean canAccess(ServerPlayer player) {
+        if (!locked) {
+            return true;
+        }
+        return isOwner(player) || player.hasPermissions(2);
     }
 
     public ItemStackHandler inventory() {
@@ -614,6 +653,10 @@ public final class GunsmithAssemblyBenchBlockEntity extends BlockEntity implemen
     @Override
     protected void saveAdditional(CompoundTag tag) {
         super.saveAdditional(tag);
+        if (ownerUUID != null) {
+            tag.putUUID(K_OWNER, ownerUUID);
+        }
+        tag.putBoolean(K_LOCKED, locked);
         tag.put(K_INVENTORY, inventory.serializeNBT());
         if (!pendingResult.isEmpty()) {
             tag.put(K_PENDING_RESULT, pendingResult.save(new CompoundTag()));
@@ -626,6 +669,9 @@ public final class GunsmithAssemblyBenchBlockEntity extends BlockEntity implemen
     @Override
     public void load(CompoundTag tag) {
         super.load(tag);
+        // 旧档缺 Owner/Locked 键时视为无主未上锁 (D3 3.4 向后兼容)。
+        ownerUUID = tag.hasUUID(K_OWNER) ? tag.getUUID(K_OWNER) : null;
+        locked = tag.getBoolean(K_LOCKED);
         // Missing inventory/pending keys are the initial state for benches placed before the assembly UI existed.
         if (tag.contains(K_INVENTORY, Tag.TAG_COMPOUND)) {
             loadInventory(tag.getCompound(K_INVENTORY));

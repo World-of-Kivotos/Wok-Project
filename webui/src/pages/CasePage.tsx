@@ -133,8 +133,37 @@ interface FailureView {
    * 否则玩家会丢掉"是被关了还是没装资源包"的区分, 那属于开箱模块自己的改动, 不在 W1 范围。
    */
   code: string | null
-  /** case.open 专用: 服务端说这次失败可以拿同一个 openingId 原样重试, 不会重复扣费。 */
-  retrySameOpeningId: boolean
+  /**
+   * case.open 失败后这一笔事务的处置; case.apply 一路为 null —— 那条路没有事务身份可保留,
+   * 把开箱的三态漏给它只会在应用皮肤失败时冒出一句"费用已经扣了"。
+   */
+  openOutcome: OpenOutcome | null
+}
+
+/**
+ * 一次 case.open 失败后, 手里那个 openingId 还能不能用。
+ *
+ * 判据不是"钱扣没扣", 而是"服务端到底有没有对这个 id 下过最终裁定" —— 服务端按 openingId 幂等,
+ * 同 id 再发一次只会复播同一结果 (replayed=true), 不会开出第二件资产。
+ *   charged   服务端明说这次可以原样重试 (扣费之后才失败, 例如 TACZ 掉线);
+ *   unknown   没有任何业务裁定 —— 关屏 -5、超时 -2、看门狗 -102、契约破裂的信封、前端自身异常都算;
+ *   abandoned 服务端明说这个 id 不能再用 (冲突/已退款), 必须换新流水号。
+ */
+type OpenOutcome = 'charged' | 'unknown' | 'abandoned'
+
+/**
+ * 从错误对象裁出 OpenOutcome。
+ *
+ * unknown 落在**兜底**这一侧而不是 abandoned 这一侧, 这是本函数的全部要点: 没有业务信封就证明不了
+ * 服务端没完成扣款与入库, 此时清掉 openingId 等于让玩家的下一次点击开出第二次箱、付第二笔钱。
+ * 与 jar 内置开箱页 (assets/miningdim/web/case-opening.html 的 shouldRetrySameOpening) 同一条兜底,
+ * 两个外壳在同一个失败上必须给出同一个处置。
+ */
+function classifyOpenOutcome(error: unknown): OpenOutcome {
+  if (error instanceof WebUiCallError && error.business !== null) {
+    return error.business.retrySameOpeningId ? 'charged' : 'abandoned'
+  }
+  return 'unknown'
 }
 
 function describeFailure(error: unknown): FailureView {
@@ -142,15 +171,33 @@ function describeFailure(error: unknown): FailureView {
     return {
       message: error.message,
       code: error.business === null ? null : error.business.errorCode,
-      retrySameOpeningId: error.business !== null && error.business.retrySameOpeningId,
+      openOutcome: null,
     }
   }
   // 非 WebUiCallError 说明是前端自身的异常, 照样原样展示, 不压成一句"操作失败"。
   return {
     message: error instanceof Error ? error.message : String(error),
     code: null,
-    retrySameOpeningId: false,
+    openOutcome: null,
   }
+}
+
+/** case.open 专用: 在通用失败描述上补一条事务处置。 */
+function describeOpenFailure(error: unknown): FailureView {
+  return { ...describeFailure(error), openOutcome: classifyOpenOutcome(error) }
+}
+
+/**
+ * 失败横幅里那一句处置说明。
+ *
+ * abandoned 没有文案: 换新流水号是默认行为, 玩家什么都不用知道就能再点一次。
+ * unknown 那句刻意不写成"费用已经扣了" —— 此刻谁都不知道扣没扣, 写死一个说法, 猜错哪一边都在骗人。
+ */
+const OPEN_OUTCOME_HINT: Record<OpenOutcome, string | null> = {
+  charged: '这次的费用已经扣了, 直接点重试即可, 不会再扣一次',
+  unknown:
+    '这次的结果服务端有没有落账, 现在无法确认。重试会沿用同一流水号: 已经开出过就把那次的结果原样恢复, 没开出过才真的开一次, 两种情况都不会重复扣费。',
+  abandoned: null,
 }
 
 /**
@@ -175,11 +222,12 @@ function FailurePanel({ failure }: { failure: FailureView }): ReactElement {
           登录门的两种拒绝也带 retrySameOpeningId (保住同一个 openingId 是对的), 但请求根本没到开箱的处理器,
           一分钱没扣; 遮罩撤掉后这块横幅还留在页上, 不能让玩家以为被扣了钱。
         */}
-        {failure.retrySameOpeningId &&
-        failure.code !== NOT_LOGGED_IN &&
-        failure.code !== LOGIN_CHECK_UNAVAILABLE ? (
-          <p className="text-warning text-xs">这次的费用已经扣了, 直接点重试即可, 不会再扣一次</p>
-        ) : null}
+        {failure.openOutcome === null ||
+        OPEN_OUTCOME_HINT[failure.openOutcome] === null ||
+        failure.code === NOT_LOGGED_IN ||
+        failure.code === LOGIN_CHECK_UNAVAILABLE ? null : (
+          <p className="text-warning text-xs">{OPEN_OUTCOME_HINT[failure.openOutcome]}</p>
+        )}
       </Surface>
     </div>
   )
@@ -663,9 +711,13 @@ export function CasePage(): ReactElement {
   const stateQuery = useMockAction('case.state', {})
 
   /**
-   * 待重试的 openingId。失败且服务端说 retrySameOpeningId 时必须留着同一个 id 再发一次 ——
-   * 那种失败发生在扣费之后, 换新 id 重试等于再扣一次; 反之扣费前的失败必须换新 id (服务端构造该异常时
-   * 传的就是 false)。这一个字段就是这条规则的全部实现, 不要"顺手"在重试时无脑生成新 UUID。
+   * 待重试的 openingId。清掉它就等于宣布"上一笔已经了结, 下次点击开一笔新的" —— 因此只有服务端
+   * 明确裁定这个 id 不能再用 (OpenOutcome 的 abandoned) 才允许清。charged 与 unknown 都必须留着同一个 id:
+   * 前者失败在扣费之后, 换新 id 等于再扣一次; 后者根本没有裁定, 换新 id 是拿玩家的钱赌服务端没落账。
+   * 这一个字段就是这条规则的全部实现, 不要"顺手"在重试时无脑生成新 UUID。
+   *
+   * 它靠 React state 跨"关屏 -> 重开"存活: 关面板只隐藏 MC 的 Screen, SPA 与路由原样活着
+   * (见 WebUiClient.openScreen 的 forceReload=false 与 lib/panel-visibility.ts), CasePage 不会被卸载。
    */
   const [retryOpeningId, setRetryOpeningId] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
@@ -796,9 +848,9 @@ export function CasePage(): ReactElement {
       // 钱包与持有列表的权威都在服务端, 开完必须重查一次, 不在前端自己减余额。
       stateQuery.reload()
     } catch (error: unknown) {
-      const view = describeFailure(error)
+      const view = describeOpenFailure(error)
       setFailure(view)
-      if (!view.retrySameOpeningId) {
+      if (view.openOutcome === 'abandoned') {
         setRetryOpeningId(null)
       }
     } finally {
@@ -988,7 +1040,8 @@ export function CasePage(): ReactElement {
                 size="lg"
                 variant="brand"
               >
-                {/* 只有"上一次失败且服务端允许原样重试"才换文案: 请求进行中 retryOpeningId 也非空, 那时换字会让人以为已经失败过一次。 */}
+                {/* 只有"上一次失败且流水号还留着"才换文案: 请求进行中 retryOpeningId 也非空, 那时换字会让人以为已经失败过一次。
+                    括号里那句对 charged 与 unknown 同样成立 —— 服务端按 openingId 幂等, 沿用同一个 id 再发一次不会二次收费。 */}
                 {failure !== null && retryOpeningId !== null ? '重试 (不会重复扣费)' : '开箱'}
               </Button>
             </Hint>

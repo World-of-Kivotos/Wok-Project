@@ -5,12 +5,14 @@ import com.miningdim.power.client.PowerGeneratorClient;
 import com.miningdim.power.client.PowerMachineClient;
 import com.miningdim.power.client.PowerEndgameClient;
 import com.miningdim.power.data.PowerDataGeneration;
+import com.miningdim.power.generator.GeneratorFuelCoreItem;
 import com.miningdim.power.grid.EnergyNetworkManager;
 import com.miningdim.power.mineral.PowerMineralColors;
 import com.miningdim.power.mineral.PowerMineralRegistry;
 import com.miningdim.power.rubber.PowerRubberRegistry;
 import com.miningdim.power.storage.PowerCellGroupManager;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.event.AnvilUpdateEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.ModLoadingContext;
@@ -42,5 +44,13 @@ public final class PowerSystem implements Subsystem {
                         })));
         EnergyNetworkManager.register(forgeBus);
         PowerCellGroupManager.register(forgeBus);
+        forgeBus.addListener(PowerSystem::onAnvilUpdate);
+    }
+
+    /** 燃料芯不可修复、不可合并、不可经铁砧附魔 (power-03)。 */
+    private static void onAnvilUpdate(AnvilUpdateEvent event) {
+        if (event.getLeft().getItem() instanceof GeneratorFuelCoreItem) {
+            event.setCanceled(true);
+        }
     }
 }

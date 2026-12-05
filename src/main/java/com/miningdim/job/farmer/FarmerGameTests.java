@@ -22,7 +22,9 @@ import com.miningdim.job.farmer.block.FarmerBlocks;
 import com.miningdim.job.farmer.block.FarmerCropBlock;
 import com.miningdim.job.farmer.block.FarmerFarmlandBlock;
 import com.miningdim.job.farmer.item.FarmerItems;
+import com.miningdim.testutil.EntityBaseline;
 import com.miningdim.testutil.MockGameTestPlayers;
+import com.miningdim.testutil.OptionalModGate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -34,19 +36,26 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.IPlantable;
 import net.minecraftforge.common.PlantType;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.player.BonemealEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
@@ -56,6 +65,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -215,8 +225,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightTomatoRightClickUsesSupremeYield(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightTomatoRightClickUsesSupremeYield", "optional dependency absent")) {
             return;
         }
 
@@ -253,8 +263,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightHangingTomatoRightClickUsesSupremeYield(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightHangingTomatoRightClickUsesSupremeYield", "optional dependency absent")) {
             return;
         }
 
@@ -287,8 +297,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightAllCropsCanUseFarmerFarmland(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightAllCropsCanUseFarmerFarmland", "optional dependency absent")) {
             return;
         }
 
@@ -307,8 +317,8 @@ public final class FarmerGameTests {
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void farmersDelightAllMatureCropsUseSupremeYield(GameTestHelper helper) {
-        if (!ModList.get().isLoaded("farmersdelight")) {
-            helper.succeed();
+        if (OptionalModGate.skipIfAbsent(helper, "farmersdelight",
+                "farmersDelightAllMatureCropsUseSupremeYield", "optional dependency absent")) {
             return;
         }
 
@@ -610,25 +620,36 @@ public final class FarmerGameTests {
     /** 默认 randomTickSpeed (原版 gamerule 默认 3; 表B 成长间隔即按此默认折算)。 */
     private static final int DEFAULT_RANDOM_TICK_SPEED = 3;
 
+    /** 模拟整株成熟周期的样本数 (10 万株, 均值标准误 < 3 tick, 远小于本组断言的 1% 容差)。 */
+    private static final int MATURITY_SAMPLES = 100_000;
+
+    /** 一现实小时的游戏 tick 数 (3600 秒 × 20 tick; 把模拟出的成熟周期折成表1 的每小时产量)。 */
+    private static final double TICKS_PER_HOUR = 3600.0D * FarmerConstants.TICKS_PER_SECOND;
+
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void growthRateHitsTableBInterval(GameTestHelper helper) {
-        // 守恒律: 期望成熟 tick = maxAge / E × (4096 / randomTickSpeed) 必须恰等于该档 growthIntervalTicks (表B)。
-        // 五档逐一核对 (低 12000 / 中 9600 / 高 7200 / 极品 6000 / 超凡 4800 tick)。
+        // 表B 的成长间隔是"种下到首次成熟的平均等待", 故按 randomTick 的真实语义 (sampleStageAdvance + 成熟截断)
+        // 模拟整株周期再与该档 growthIntervalTicks 对表 (低 12000 / 中 9600 / 高 7200 / 极品 6000 / 超凡 4800)。
+        // 标定退回不计末步余数的名义式时, 三高档分别慢到约 7454 / 6327 / 5462 tick (+3.5% / +5.5% / +13.8%), 越界即挂。
+        double[] stagesPerTick = new double[FarmerTier.values().length];
+        double[] maturityTicks = new double[FarmerTier.values().length];
         for (FarmerTier tier : FarmerTier.values()) {
             double e = FarmerCropBlock.expectedStagesPerRandomTick(tier, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
-            double maturityTicks = maturityTicksFromExpectedStages(e);
+            double simulated = simulatedMaturityTicks(e, 0xC7060000L + tier.ordinal(), MATURITY_SAMPLES);
+            stagesPerTick[tier.ordinal()] = e;
+            maturityTicks[tier.ordinal()] = simulated;
             long target = tier.growthIntervalTicks();
-            // 偏差容差 1 tick (守恒律为精确恒等, 仅吸收 double 末位误差; 删多阶推进逻辑则塌缩到 ~9557 必越界)。
-            helper.assertTrue(Math.abs(maturityTicks - target) <= 1.0D,
-                    tier.id() + " expected maturity " + maturityTicks + " ticks must hit table B "
-                            + target + " ticks (within 1 tick)");
+            double relativeError = Math.abs(simulated - target) / target;
+            helper.assertTrue(relativeError < 0.01D,
+                    tier.id() + " simulated maturity " + simulated + " ticks must hit table B " + target
+                            + " ticks (relative error " + relativeError + " < 1%)");
         }
 
         // 三高档 (6/5/4min) 的每刻期望推进阶数必须 > 1 (多阶推进区), 且彼此严格不同 ——
         // 这正是旧"钳到 1.0 单阶推进"会塌缩掉的差异 (三档同退化为每刻恰一阶 -> 同 ~9557 tick)。
-        double eHigh = FarmerCropBlock.expectedStagesPerRandomTick(FarmerTier.HIGH, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
-        double ePremium = FarmerCropBlock.expectedStagesPerRandomTick(FarmerTier.PREMIUM, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
-        double eSupreme = FarmerCropBlock.expectedStagesPerRandomTick(FarmerTier.SUPREME, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
+        double eHigh = stagesPerTick[FarmerTier.HIGH.ordinal()];
+        double ePremium = stagesPerTick[FarmerTier.PREMIUM.ordinal()];
+        double eSupreme = stagesPerTick[FarmerTier.SUPREME.ordinal()];
         helper.assertTrue(eHigh > 1.0D, "HIGH advances >1 stage per random tick (got " + eHigh + ")");
         helper.assertTrue(ePremium > 1.0D, "PREMIUM advances >1 stage per random tick (got " + ePremium + ")");
         helper.assertTrue(eSupreme > 1.0D, "SUPREME advances >1 stage per random tick (got " + eSupreme + ")");
@@ -639,9 +660,9 @@ public final class FarmerGameTests {
                 "SUPREME stages/tick (" + eSupreme + ") strictly exceeds PREMIUM (" + ePremium + ") by >0.2");
 
         // 对应成熟 tick 必须显著不同 (高 7200 / 极品 6000 / 超凡 4800, 两两差 >= 1000 tick), 不再塌缩同 ~7.96min。
-        double matHigh = maturityTicksFromExpectedStages(eHigh);
-        double matPremium = maturityTicksFromExpectedStages(ePremium);
-        double matSupreme = maturityTicksFromExpectedStages(eSupreme);
+        double matHigh = maturityTicks[FarmerTier.HIGH.ordinal()];
+        double matPremium = maturityTicks[FarmerTier.PREMIUM.ordinal()];
+        double matSupreme = maturityTicks[FarmerTier.SUPREME.ordinal()];
         helper.assertTrue(matHigh - matPremium > 1000.0D,
                 "HIGH maturity " + matHigh + " strictly slower than PREMIUM " + matPremium + " by >1000 ticks");
         helper.assertTrue(matPremium - matSupreme > 1000.0D,
@@ -650,28 +671,45 @@ public final class FarmerGameTests {
     }
 
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void publishedWheatPerHourMatchesSimulatedGrowth(GameTestHelper helper) {
+        // 对外公布的吞吐 (tooltip / farmer crops / 面板均取 FarmerCropTable) 必须与实际成熟节奏一致:
+        // 超凡 90 麦/块/时 (表1)。名义式标定下超凡实测只有 79.09 麦/时, 缺口 12.1%, 此断言即挂。
+        for (FarmerTier tier : FarmerTier.values()) {
+            double e = FarmerCropBlock.expectedStagesPerRandomTick(tier, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
+            double maturityTicks = simulatedMaturityTicks(e, 0xF00D0000L + tier.ordinal(), MATURITY_SAMPLES);
+            double simulatedWheatPerHour = TICKS_PER_HOUR / maturityTicks * tier.yieldPerHarvest();
+            double published = FarmerCropTable.row(tier).farmerWheatPerHour();
+            double relativeError = Math.abs(simulatedWheatPerHour - published) / published;
+            helper.assertTrue(relativeError < 0.01D,
+                    tier.id() + " simulated " + simulatedWheatPerHour + " wheat/hour must match published "
+                            + published + " (relative error " + relativeError + " < 1%)");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void multiStageSamplerMeanEqualsExpectedStages(GameTestHelper helper) {
-        // 采样器实现 E 的证明 (drive randomTick 的真函数): 超凡 E ~ 1.99, 对 sampleStageAdvance 重复采样,
-        // 经验均值必须收敛到 E (容差 0.05)。旧"单刻最多推一阶"实现均值 <= 1.0, 距 1.99 远超容差 -> 此断言挂。
+        // 采样器实现 E 的证明 (drive randomTick 的真函数): 超凡按首次到达标定后 E ~ 2.198, 对 sampleStageAdvance
+        // 重复采样, 经验均值必须收敛到 E (容差 0.05)。旧"单刻最多推一阶"实现均值 <= 1.0, 远超容差 -> 此断言挂。
         double eSupreme = FarmerCropBlock.expectedStagesPerRandomTick(FarmerTier.SUPREME, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
         RandomSource rng = RandomSource.create(0xFA12E501L);
         int samples = 200_000;
         long totalStages = 0L;
-        int sawTwoStages = 0; // 必须出现"单刻推进 2 阶"的事件 (整数部分 1 + 概率多推一阶), 证明确实多阶。
+        int sawThreeStages = 0; // 必须出现"单刻推进 3 阶"的事件 (整数部分 2 + 概率多推一阶), 证明确实多阶。
         for (int i = 0; i < samples; i++) {
             int adv = FarmerCropBlock.sampleStageAdvance(eSupreme, rng);
-            helper.assertTrue(adv >= 1 && adv <= 2,
-                    "SUPREME per-tick advance in {1,2} (E~1.99), got " + adv);
+            helper.assertTrue(adv >= 2 && adv <= 3,
+                    "SUPREME per-tick advance in {2,3} (E~2.198), got " + adv);
             totalStages += adv;
-            if (adv == 2) {
-                sawTwoStages++;
+            if (adv == 3) {
+                sawThreeStages++;
             }
         }
         double mean = (double) totalStages / samples;
         helper.assertTrue(Math.abs(mean - eSupreme) < 0.05D,
                 "sampler empirical mean " + mean + " converges to E=" + eSupreme + " (within 0.05)");
-        helper.assertTrue(sawTwoStages > 0,
-                "SUPREME multi-stage path actually advances 2 stages in a single tick at least once");
+        helper.assertTrue(sawThreeStages > 0,
+                "SUPREME multi-stage path actually advances 3 stages in a single tick at least once");
 
         // 低档 (E < 1) 退化为零或一阶, 均值仍收敛到该档 E (< 1)。
         double eLow = FarmerCropBlock.expectedStagesPerRandomTick(FarmerTier.LOW, DEFAULT_RANDOM_TICK_SPEED, CROP_MAX_AGE);
@@ -690,12 +728,25 @@ public final class FarmerGameTests {
     }
 
     /**
-     * 由每刻期望推进阶数 E 反推期望成熟 tick: maxAge 阶 / (E 阶/刻) × (4096/randomTickSpeed) tick/刻。
-     * 与 {@link FarmerCropBlock#expectedStagesPerRandomTick} 同源参数, 仅用于测试核对表B 间隔。
+     * 按 randomTick 的真实语义蒙特卡洛模拟"种下到首次成熟"的平均等待 tick: 每刻用生产侧的
+     * {@link FarmerCropBlock#sampleStageAdvance} 取推进阶数, 并照抄 age 封顶 maxAge 的截断 (跨成熟的余数被丢弃),
+     * 数够到达 maxAge 用掉的随机刻次数。折算成游戏 tick 用 Wald 恒等式: 平均等待 = 平均随机刻次数 × 4096 /
+     * randomTickSpeed (随机刻间隔与推进量独立)。
+     *
+     * 不复用生产侧任何解析式 (原先的 maturityTicksFromExpectedStages 是标定式的代数反函数, 断言恒真, 与截断无关);
+     * 标定退回不计末步余数的名义式时, 这里数出的次数会如实变多。
      */
-    private static double maturityTicksFromExpectedStages(double expectedStagesPerRandomTick) {
-        double avgTicksBetweenRandomTicks = 4096.0D / DEFAULT_RANDOM_TICK_SPEED;
-        return CROP_MAX_AGE / expectedStagesPerRandomTick * avgTicksBetweenRandomTicks;
+    private static double simulatedMaturityTicks(double stagesPerRandomTick, long seed, int samples) {
+        RandomSource rng = RandomSource.create(seed);
+        long totalRandomTicks = 0L;
+        for (int i = 0; i < samples; i++) {
+            int age = 0;
+            while (age < CROP_MAX_AGE) {
+                age = Math.min(age + FarmerCropBlock.sampleStageAdvance(stagesPerRandomTick, rng), CROP_MAX_AGE);
+                totalRandomTicks++;
+            }
+        }
+        return (double) totalRandomTicks / samples * (4096.0D / DEFAULT_RANDOM_TICK_SPEED);
     }
 
     // ============================================================
@@ -1690,6 +1741,140 @@ public final class FarmerGameTests {
                     FarmerBlocks.farmland(tier).get().defaultBlockState().getPistonPushReaction();
             helper.assertTrue(reaction == net.minecraft.world.level.material.PushReaction.BLOCK,
                     tier.id() + " 耕地必须活塞不可推 (BLOCK), 实得 " + reaction);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // job-farmer-stacking-01: FD 番茄采摘先重置年龄后掉落, 音效按候选回退不抛异常
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void farmersDelightPickSoundCandidateFallback(GameTestHelper helper) {
+        if (!ModList.get().isLoaded("farmersdelight")) {
+            helper.assertTrue(FarmerSystem.farmersDelightPickSound() == null,
+                    "未加载 Farmer's Delight 时 farmersDelightPickSound 必须返回 null 而非抛异常");
+        }
+        ResourceLocation missingA = new ResourceLocation("farmersdelight", "nonexistent.pick_a");
+        ResourceLocation missingB = new ResourceLocation("farmersdelight", "nonexistent.pick_b");
+        ResourceLocation first = SoundEvents.CROP_BREAK.getLocation();
+        ResourceLocation second = SoundEvents.SWEET_BERRY_BUSH_PICK_BERRIES.getLocation();
+
+        SoundEvent fallback = FarmerSystem.resolveOptionalSound(missingA, second);
+        helper.assertTrue(fallback == SoundEvents.SWEET_BERRY_BUSH_PICK_BERRIES,
+                "首候选缺失时必须命中第二个已注册音效, 实得 " + fallback);
+        SoundEvent preferFirst = FarmerSystem.resolveOptionalSound(first, second);
+        helper.assertTrue(preferFirst == SoundEvents.CROP_BREAK,
+                "多个候选均已注册时必须优先返回第一个, 实得 " + preferFirst);
+        helper.assertTrue(FarmerSystem.resolveOptionalSound(missingA, missingB) == null,
+                "候选全部缺失时必须返回 null 而非抛异常");
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tomatoPickResetsAgeBeforeDroppingProduce(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        BlockPos soilRel = new BlockPos(1, 1, 1);
+        BlockPos cropRel = new BlockPos(1, 2, 1);
+        BlockPos cropAbs = helper.absolutePos(cropRel);
+        AABB box = new AABB(cropAbs).inflate(1.0D);
+        EntityBaseline<ItemEntity> baseline = EntityBaseline.capture(level, ItemEntity.class, box);
+        int[] ageAtFirstDrop = {-1};
+        Consumer<EntityJoinLevelEvent> observer = e -> {
+            if (e.getLevel() == level
+                    && e.getEntity() instanceof ItemEntity item
+                    && item.getItem().is(Items.BEETROOT)
+                    && ageAtFirstDrop[0] == -1
+                    && item.blockPosition().closerThan(cropAbs, 2.0D)) {
+                BlockState current = level.getBlockState(cropAbs);
+                ageAtFirstDrop[0] = current.hasProperty(BlockStateProperties.AGE_3)
+                        ? current.getValue(BlockStateProperties.AGE_3)
+                        : -2;
+            }
+        };
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, EntityJoinLevelEvent.class, observer);
+        try {
+            setFarmerLevel(player, JobXpCurve.MIN_LEVEL);
+            helper.setBlock(soilRel, FarmerBlocks.farmland(FarmerTier.LOW).get());
+            BlockState mature = Blocks.BEETROOTS.defaultBlockState().setValue(BlockStateProperties.AGE_3, 3);
+            helper.setBlock(cropRel, mature);
+
+            int yield = 1;
+            int nativeCount = 2;
+            long xpBefore = ExperienceServices.experienceService()
+                    .snapshot(player, FarmerExperience.TRACK_ID).totalXp();
+            FarmerSystem.completeTomatoPick(level, cropAbs, mature, player, yield, nativeCount,
+                    Items.BEETROOT, null, null);
+
+            helper.assertTrue(ageAtFirstDrop[0] == 0,
+                    "首个掉落物入世界瞬间作物 AGE_3 必须已重置为 0 (先重置后掉落), 实得 " + ageAtFirstDrop[0]);
+            helper.assertTrue(level.getBlockState(cropAbs).getValue(BlockStateProperties.AGE_3) == 0,
+                    "采摘结束后作物 AGE_3 必须为 0");
+            int dropped = 0;
+            for (ItemEntity ie : baseline.fresh(e -> e.getItem().is(Items.BEETROOT))) {
+                dropped += ie.getItem().getCount();
+            }
+            helper.assertTrue(dropped == nativeCount * yield,
+                    "掉落增量必须等于 nativeCount * yield (" + (nativeCount * yield) + "), 实得 " + dropped);
+            long xpAfter = ExperienceServices.experienceService()
+                    .snapshot(player, FarmerExperience.TRACK_ID).totalXp();
+            helper.assertTrue(xpAfter - xpBefore == (long) FarmerConstants.SINGLE_CROP_XP * yield,
+                    "农夫经验增量必须等于 SINGLE_CROP_XP * yield, 实得 " + (xpAfter - xpBefore));
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(observer);
+            baseline.discardFresh();
+            helper.setBlock(cropRel, Blocks.AIR);
+            helper.setBlock(soilRel, Blocks.AIR);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tomatoPickKeepsResetAgeWhenDropListenerFails(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        BlockPos soilRel = new BlockPos(1, 1, 1);
+        BlockPos cropRel = new BlockPos(1, 2, 1);
+        BlockPos cropAbs = helper.absolutePos(cropRel);
+        AABB box = new AABB(cropAbs).inflate(1.0D);
+        EntityBaseline<ItemEntity> baseline = EntityBaseline.capture(level, ItemEntity.class, box);
+        String sentinel = "simulated-tomato-drop-failure";
+        Consumer<EntityJoinLevelEvent> faultInjector = e -> {
+            if (e.getLevel() == level
+                    && e.getEntity() instanceof ItemEntity item
+                    && item.getItem().is(Items.APPLE)
+                    && item.blockPosition().closerThan(cropAbs, 2.0D)) {
+                throw new IllegalStateException(sentinel);
+            }
+        };
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, EntityJoinLevelEvent.class, faultInjector);
+        try {
+            helper.setBlock(soilRel, FarmerBlocks.farmland(FarmerTier.LOW).get());
+            BlockState mature = Blocks.BEETROOTS.defaultBlockState().setValue(BlockStateProperties.AGE_3, 3);
+            helper.setBlock(cropRel, mature);
+
+            boolean caught = false;
+            try {
+                FarmerSystem.completeTomatoPick(level, cropAbs, mature, player, 1, 1,
+                        Items.APPLE, null, null);
+            } catch (IllegalStateException ex) {
+                if (sentinel.equals(ex.getMessage())) {
+                    caught = true;
+                } else {
+                    throw ex;
+                }
+            }
+            helper.assertTrue(caught, "前置条件: 注入的掉落监听异常必须实际触发");
+            helper.assertTrue(level.getBlockState(cropAbs).getValue(BlockStateProperties.AGE_3) == 0,
+                    "掉落阶段抛异常后作物 AGE_3 仍必须已归零, 防止无限右键连刷");
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(faultInjector);
+            baseline.discardFresh();
+            helper.setBlock(cropRel, Blocks.AIR);
+            helper.setBlock(soilRel, Blocks.AIR);
+            MockGameTestPlayers.logout(player);
         }
         helper.succeed();
     }

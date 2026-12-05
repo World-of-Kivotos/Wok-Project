@@ -1064,6 +1064,47 @@ public final class CaseOpeningGameTests {
         }
     }
 
+    /** case-achv-title-07: 重放已有 RESERVED 行且余额不足时标记 REFUNDED 并抛带 INSUFFICIENT_FUNDS 的业务异常。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void replayReservedOpeningWithInsufficientFundsThrowsTypedBusinessErrorAndMarksRefunded(
+            GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService fake = new EconomyService(ledger, new AbuseGuard(), newStateResolver());
+        IEconomyService previous = swapEconomy(fake);
+        CaseDaoSqlite dao = CaseDb.on(ledger.connection());
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            long now = 1_700_000_000_000L;
+            UUID openingId = UUID.randomUUID();
+            CaseOpeningService svc = service(dao);
+            // 先完成一次空恢复审计，确保 open() 直接命中 replay -> resume(player, row) 路径。
+            svc.recoverFor(player);
+            dao.reserve(row(openingId, player.getUUID(), UUID.randomUUID(), now, CaseOpeningStatus.RESERVED));
+
+            WebUiBusinessException caught = null;
+            try {
+                svc.open(player, openingId, CaseCatalog.CASE_ID);
+            } catch (WebUiBusinessException ex) {
+                caught = ex;
+            }
+            helper.assertTrue(caught != null,
+                    "重放 RESERVED 余额不足必须抛 WebUiBusinessException 而非裸 IllegalStateException");
+            helper.assertTrue(com.miningdim.webui.server.WebUiErrorCodes.INSUFFICIENT_FUNDS.equals(caught.errorCode()),
+                    "errorCode 必须为 INSUFFICIENT_FUNDS, 实得 " + caught.errorCode());
+            helper.assertFalse(caught.retrySameOpeningId(),
+                    "余额不足已退款终态 retrySameOpeningId 必须为 false");
+            CaseOpeningRow after = dao.findOpening(openingId);
+            helper.assertTrue(after != null && after.status() == CaseOpeningStatus.REFUNDED,
+                    "余额不足后原 RESERVED 行必须已标记为 REFUNDED, 实得 "
+                            + (after == null ? "null" : after.status()));
+            helper.succeed();
+        } finally {
+            MockGameTestPlayers.logout(player);
+            CaseDb.close(dao);
+            restoreEconomy(previous);
+        }
+    }
+
     /**
      * 崩溃并恢复之后, 钱与资产必须满足守恒律。
      *

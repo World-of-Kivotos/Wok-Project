@@ -581,6 +581,179 @@ public final class PlateArmorGameTests {
         helper.succeed();
     }
 
+    /** job-engineer-04: 两件零电残损插板不得匹配原版 RepairItemRecipe (防刷满电满耐久)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void plateArmorRejectsCraftingTableRepairItemRecipe(GameTestHelper helper) {
+        ItemStack first = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+        ItemStack second = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+        first.setDamageValue(120);
+        second.setDamageValue(150);
+        com.miningdim.job.engineer.armor.PlateArmorPowerCell.consume(first, Integer.MAX_VALUE);
+        com.miningdim.job.engineer.armor.PlateArmorPowerCell.consume(second, Integer.MAX_VALUE);
+        helper.assertTrue(com.miningdim.job.engineer.armor.PlateArmorPowerCell.storedEnergy(first) == 0
+                        && com.miningdim.job.engineer.armor.PlateArmorPowerCell.storedEnergy(second) == 0,
+                "前提校验: 两件插板电量均应为 0");
+        helper.assertFalse(first.isRepairable(), "PlateArmorItem#isRepairable 必须返回 false");
+
+        net.minecraft.world.inventory.AbstractContainerMenu dummyMenu =
+                new net.minecraft.world.inventory.AbstractContainerMenu(null, 0) {
+                    @Override
+                    public ItemStack quickMoveStack(net.minecraft.world.entity.player.Player p, int i) {
+                        return ItemStack.EMPTY;
+                    }
+
+                    @Override
+                    public boolean stillValid(net.minecraft.world.entity.player.Player p) {
+                        return true;
+                    }
+                };
+        net.minecraft.world.inventory.TransientCraftingContainer grid =
+                new net.minecraft.world.inventory.TransientCraftingContainer(dummyMenu, 3, 3);
+        net.minecraft.world.item.crafting.RepairItemRecipe recipe =
+                new net.minecraft.world.item.crafting.RepairItemRecipe(
+                        new net.minecraft.resources.ResourceLocation("minecraft", "repair_item"),
+                        net.minecraft.world.item.crafting.CraftingBookCategory.EQUIPMENT);
+
+        grid.setItem(0, first);
+        grid.setItem(1, second);
+        helper.assertFalse(recipe.matches(grid, helper.getLevel()),
+                "两件零电残损插板放入 3x3 合成格时 RepairItemRecipe#matches 必须返回 false");
+
+        // 正向对照: 普通两件损耗钻石胸甲仍可匹配 RepairItemRecipe。
+        ItemStack plainA = new ItemStack(Items.DIAMOND_CHESTPLATE);
+        ItemStack plainB = new ItemStack(Items.DIAMOND_CHESTPLATE);
+        plainA.setDamageValue(50);
+        plainB.setDamageValue(60);
+        grid.setItem(0, plainA);
+        grid.setItem(1, plainB);
+        helper.assertTrue(recipe.matches(grid, helper.getLevel()),
+                "对照校验: 普通损耗钻石胸甲应继续匹配 RepairItemRecipe");
+        helper.succeed();
+    }
+
+    /** job-engineer-05: 零电插板在 fePerAbsorbedDamage > 0 时不得被 TaCZ 子弹账本入账或磨损 (规格 3.6)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void zeroEnergyPlateArmorSkipsTaczWearLedgerCaptureAndSettle(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            helper.assertTrue(com.miningdim.job.engineer.armor.PlateArmorConfig.fePerAbsorbedDamage() > 0,
+                    "前提校验: 默认 fePerAbsorbedDamage 应 > 0");
+            ItemStack drained = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+            drained.setDamageValue(10);
+            com.miningdim.job.engineer.armor.PlateArmorPowerCell.consume(drained, Integer.MAX_VALUE);
+            helper.assertTrue(com.miningdim.job.engineer.armor.PlateArmorPowerCell.storedEnergy(drained) == 0,
+                    "前提校验: 插板电量应已耗尽为 0");
+
+            PlateArmorTaczWearLedger ledger = new PlateArmorTaczWearLedger();
+            UUID bulletId = UUID.randomUUID();
+            player.setItemSlot(EquipmentSlot.CHEST, drained);
+            ledger.capture(bulletId, player);
+            helper.assertTrue(ledger.pendingCount() == 0,
+                    "零电插板 capture 不得入账 pending, 实得 " + ledger.pendingCount());
+            helper.assertFalse(ledger.settle(bulletId, player, 40.0D),
+                    "零电插板 settle(40) 必须返回 false");
+            helper.assertTrue(drained.getDamageValue() == 10,
+                    "零电插板被 40 伤子弹命中后 damageValue 必须保持 10 不变, 实得 " + drained.getDamageValue());
+
+            // 覆盖清理校验: 同 bulletId 先入账满电甲, 换上零电甲重 capture 必须移除旧 pending。
+            ItemStack charged = new ItemStack(ModEngineerItems.plateArmor(PlateArmorVariant.HEXGRID).get());
+            UUID bullet2 = UUID.randomUUID();
+            player.setItemSlot(EquipmentSlot.CHEST, charged);
+            ledger.capture(bullet2, player);
+            helper.assertTrue(ledger.pendingCount() == 1, "满电插板 capture 应入账 pending");
+            player.setItemSlot(EquipmentSlot.CHEST, drained);
+            ledger.capture(bullet2, player);
+            helper.assertTrue(ledger.pendingCount() == 0 && !ledger.settle(bullet2, player, 40.0D),
+                    "重 capture 遇零电插板必须移除同键旧 pending");
+            helper.assertTrue(charged.getDamageValue() == 0 && drained.getDamageValue() == 10,
+                    "移除旧 pending 后两件插板耐久均不得变化");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** hot-reload-config-datapack-02: 板甲 18 元矩阵含越界值或长度不足时整表回落默认, 且兼容 TOML 整数 0。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void plateArmorMatrixWholeListValidationFallsBackToDefaultAndAcceptsIntZero(GameTestHelper helper) {
+        net.minecraftforge.common.ForgeConfigSpec.Builder builder =
+                new net.minecraftforge.common.ForgeConfigSpec.Builder();
+        com.miningdim.job.engineer.armor.PlateArmorConfig plateCfg =
+                com.miningdim.job.engineer.armor.PlateArmorConfig.define(builder);
+        net.minecraftforge.common.ForgeConfigSpec spec = builder.build();
+
+        com.electronwill.nightconfig.core.CommentedConfig mem =
+                com.electronwill.nightconfig.core.CommentedConfig.inMemory();
+        spec.correct(mem);
+
+        // 含 1.0 的 18 元列表与 17 元列表必须整表回落 18 元默认, 不可被 defineList 裁成 17 项。
+        java.util.List<Double> badRate = new java.util.ArrayList<>(18);
+        for (int i = 0; i < 18; i++) {
+            badRate.add(i == 5 ? 1.0D : 0.25D);
+        }
+        mem.set("plateArmor.ballisticProtectionR", badRate);
+
+        java.util.List<Double> shortList = new java.util.ArrayList<>(17);
+        for (int i = 0; i < 17; i++) {
+            shortList.add(0.30D);
+        }
+        mem.set("plateArmor.generalProtectionG", shortList);
+
+        // 合法 18 元列表含 TOML 整数 0 (Integer) 必须保留而不被误判回落。
+        java.util.List<Number> validWithIntZero = new java.util.ArrayList<>(18);
+        for (int i = 0; i < 18; i++) {
+            validWithIntZero.add(i == 0 ? Integer.valueOf(0) : 0.12D);
+        }
+        mem.set("plateArmor.armorPiercingBufferQ", validWithIntZero);
+
+        spec.correct(mem);
+        spec.setConfig(mem);
+        plateCfg.validateMatrices();
+
+        java.util.List<?> correctedR = mem.get("plateArmor.ballisticProtectionR");
+        java.util.List<?> correctedG = mem.get("plateArmor.generalProtectionG");
+        java.util.List<?> keptQ = mem.get("plateArmor.armorPiercingBufferQ");
+        helper.assertTrue(correctedR.size() == 18 && close(((Number) correctedR.get(0)).doubleValue(), 0.45D),
+                "含 1.0 的 R 矩阵必须整表回落 18 元默认, 实得 size=" + correctedR.size());
+        helper.assertTrue(correctedG.size() == 18 && close(((Number) correctedG.get(0)).doubleValue(), 0.35D),
+                "17 元 G 矩阵必须整表回落 18 元默认, 实得 size=" + correctedG.size());
+        helper.assertTrue(keptQ.size() == 18
+                        && close(((Number) keptQ.get(0)).doubleValue(), 0.0D)
+                        && close(((Number) keptQ.get(1)).doubleValue(), 0.12D),
+                "含整数 0 的合法 18 元 Q 矩阵必须通过校验并保留");
+        helper.assertTrue(spec.isCorrect(mem), "纠正后的配置必须满足 spec.isCorrect");
+        helper.assertTrue(close(plateCfg.ballisticProtection(
+                        com.miningdim.job.engineer.armor.PlateArmorTier.I,
+                        com.miningdim.job.engineer.armor.PlateArmorWeight.LIGHT), 0.45D),
+                "回落后读取 I-LIGHT R 应返默认 0.45 不抛异常");
+        helper.succeed();
+    }
+
+    /** hot-reload-config-datapack-02: 婚姻 4 个 5 元列表缺项或含越界值时整表回落默认, 不删元素错位。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marriageFiveElementListsWholeListValidationFallsBackToDefault(GameTestHelper helper) {
+        net.minecraftforge.common.ForgeConfigSpec spec = com.miningdim.config.MiningServerConfig.SPEC;
+        com.electronwill.nightconfig.core.CommentedConfig mem =
+                com.electronwill.nightconfig.core.CommentedConfig.inMemory();
+        spec.correct(mem);
+
+        mem.set("marriage.backpackUnlockDays", new java.util.ArrayList<>(java.util.List.of(0, 3, 7, 14)));
+        mem.set("marriage.backpackSlots", new java.util.ArrayList<>(java.util.List.of(9, 18, 27, 45, 99)));
+        mem.set("marriage.teleportChargeSeconds", new java.util.ArrayList<>(java.util.List.of(0, 7, 6, 5, 4)));
+        mem.set("marriage.teleportCooldownSeconds", new java.util.ArrayList<>(java.util.List.of(-1, 240, 180, 120, 60)));
+
+        spec.correct(mem);
+        helper.assertTrue(java.util.List.of(0, 3, 7, 14, 30).equals(mem.get("marriage.backpackUnlockDays")),
+                "缺项 backpackUnlockDays 应整表回落默认 5 元, 实得 " + mem.get("marriage.backpackUnlockDays"));
+        helper.assertTrue(java.util.List.of(9, 18, 27, 45, 54).equals(mem.get("marriage.backpackSlots")),
+                "越界 backpackSlots 应整表回落默认 5 元, 实得 " + mem.get("marriage.backpackSlots"));
+        helper.assertTrue(java.util.List.of(8, 7, 6, 5, 4).equals(mem.get("marriage.teleportChargeSeconds")),
+                "越界 teleportChargeSeconds 应整表回落默认 5 元, 实得 " + mem.get("marriage.teleportChargeSeconds"));
+        helper.assertTrue(java.util.List.of(300, 240, 180, 120, 60).equals(mem.get("marriage.teleportCooldownSeconds")),
+                "越界 teleportCooldownSeconds 应整表回落默认 5 元, 实得 " + mem.get("marriage.teleportCooldownSeconds"));
+        helper.succeed();
+    }
+
     private static boolean close(double actual, double expected) {
         return Math.abs(actual - expected) < EPS;
     }

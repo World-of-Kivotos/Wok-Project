@@ -47,9 +47,14 @@ public final class RetiredRegionGc {
     /** 单轮最多清除的区块数。 */
     static final int CHUNKS_PER_PASS = 16;
 
-    /** 一块 region 的区块数 (16x16)。 */
+    /** 默认/旧档 region 的区块数 (16x16 = 256; 实际回收一律按 {@link #totalChunks} 读退役条目记录尺寸)。 */
     static final int CHUNKS_PER_REGION =
             (MiningConstants.REGION_SIZE_X / 16) * (MiningConstants.REGION_SIZE_Z / 16);
+
+    /** 该退役 region 按记录方块尺寸计算的总区块数。 */
+    static int totalChunks(MiningSavedData.RetiredRegion region) {
+        return (region.sizeX() / 16) * (region.sizeZ() / 16);
+    }
 
     private final ServerLevel miningLevel;
     private final MiningSavedData savedData;
@@ -85,10 +90,11 @@ public final class RetiredRegionGc {
         }
         MiningSavedData.RetiredRegion region = pending.get(0);
 
+        int totalChunks = totalChunks(region);
         int cursor = region.clearedChunks();
         int cleared = 0;
         int skipped = 0;
-        while (cursor < CHUNKS_PER_REGION && cleared < CHUNKS_PER_PASS) {
+        while (cursor < totalChunks && cleared < CHUNKS_PER_PASS) {
             ChunkPos pos = chunkAt(region, cursor);
             if (isBusy(pos)) {
                 // 加载中或仍被票持有: 跳过但<b>不推进游标</b>, 下一轮从这里重试。
@@ -103,13 +109,13 @@ public final class RetiredRegionGc {
         if (cursor != region.clearedChunks()) {
             savedData.advanceRetiredCursor(region, cursor);
         }
-        if (cursor >= CHUNKS_PER_REGION) {
+        if (cursor >= totalChunks) {
             savedData.dropRetiredRegion(region);
-            LOGGER.info("[miningdim] retired region ({}, {}) fully reclaimed: {} chunks cleared from disk",
-                    region.originX(), region.originZ(), CHUNKS_PER_REGION);
+            LOGGER.info("[miningdim] retired region ({}, {}) size={}x{} fully reclaimed: {} chunks cleared from disk",
+                    region.originX(), region.originZ(), region.sizeX(), region.sizeZ(), totalChunks);
         } else if (cleared > 0) {
             LOGGER.debug("[miningdim] retired region ({}, {}) reclaim progress {}/{}",
-                    region.originX(), region.originZ(), cursor, CHUNKS_PER_REGION);
+                    region.originX(), region.originZ(), cursor, totalChunks);
         } else if (skipped > 0) {
             LOGGER.debug("[miningdim] retired region ({}, {}) stalled at chunk {} (still loaded or ticketed)",
                     region.originX(), region.originZ(), cursor);
@@ -122,7 +128,7 @@ public final class RetiredRegionGc {
      * 位置对不上, 表现是漏清一部分而另一部分白清两遍。
      */
     ChunkPos chunkAt(MiningSavedData.RetiredRegion region, int index) {
-        int chunksPerRow = MiningConstants.REGION_SIZE_X / 16;
+        int chunksPerRow = region.sizeX() / 16;
         int baseChunkX = region.originX() >> 4;
         int baseChunkZ = region.originZ() >> 4;
         return new ChunkPos(baseChunkX + (index % chunksPerRow), baseChunkZ + (index / chunksPerRow));

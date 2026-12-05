@@ -762,6 +762,14 @@ public final class ChampionGameTests {
         helper.succeed();
     }
 
+    /** champion-02 (D7): logger 未开启 DEBUG 时 shouldTrace(Logger, LivingEntity) 必须短路, 不触发 getNearestPlayer。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void shouldTraceShortCircuitsWhenDebugDisabled(GameTestHelper helper) {
+        helper.assertFalse(ChampionDiagnostics.shouldTrace(org.slf4j.helpers.NOPLogger.NOP_LOGGER, null),
+                "DEBUG 关闭时必须在访问 mob.level()/getNearestPlayer 之前短路返回 false");
+        helper.succeed();
+    }
+
     // ---- helpers ----
 
     private static void assertRejected(GameTestHelper helper, StarRank rank,

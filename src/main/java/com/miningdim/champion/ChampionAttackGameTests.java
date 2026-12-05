@@ -10,7 +10,10 @@ import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -39,6 +42,9 @@ public final class ChampionAttackGameTests {
     private static final String EMPTY = "empty";
     private static final String BATCH = "champion_attack";
     private static final double EPS = 1e-6D;
+    /** 等过 ServerPlayer.spawnInvulnerableTime (60 tick) 再驱动图腾用例; 多留几 tick 容错。 */
+    private static final long SPAWN_INVULNERABLE_WAIT_TICKS = 65L;
+    private static final int TOTEM_TEST_TIMEOUT_TICKS = 200;
 
     // ============================================================
     // 即时伤害单点合并 + 红线 3 (重炮/嗜血放大普通分量 + 穿甲真伤合计 ≤40%)
@@ -357,5 +363,131 @@ public final class ChampionAttackGameTests {
         helper.assertFalse(player.isAlive(), "lethal DoT makes player no longer alive (real death)");
 
         helper.succeed();
+    }
+
+    /**
+     * C-75: 致死 DoT 触发原版不死图腾后, 不得再补一记 genericKill 把玩家杀死。
+     *
+     * 必须等过 {@code ServerPlayer.spawnInvulnerableTime} (登录后 60 tick, ServerPlayer.java:174,701 —— 该窗内
+     * 非 bypasses_invulnerability 的伤害一律 return false): 否则致死份 magic 根本进不了入伤链, 图腾永不触发,
+     * 用例会退化成只验兜底 genericKill 而与本簇无关。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH,
+            timeoutTicks = TOTEM_TEST_TIMEOUT_TICKS)
+    public static void lethalDotConsumesTotemAndStopsInsteadOfForceKilling(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        player.getAbilities().invulnerable = false; // 同上: mock 玩家创造无敌会让 magic 致死份 hurt 直接 return false。
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+
+        boolean[] deathFired = {false};
+        Object deathProbe = new Object() {
+            @SubscribeEvent
+            public void onTotemGuardedDotDeath(LivingDeathEvent event) {
+                if (event.getEntity() == player) {
+                    deathFired[0] = true;
+                }
+            }
+        };
+        MinecraftForge.EVENT_BUS.register(deathProbe);
+
+        helper.runAfterDelay(SPAWN_INVULNERABLE_WAIT_TICKS, () -> {
+            try {
+                // 致死 DoT 先走 magic: 原版 LivingEntity.hurt 把血扣到 0 后进 checkTotemDeathProtection, 图腾被
+                // shrink(1) 并 setHealth(1)。此时"仍存活且血量为正"是【死亡被合法抵消】而非【伤害被吞】; 旧实现
+                // 却据此补一记 genericKill, 该源在 bypasses_invulnerability 标签内, 第二次判定直接拒绝图腾救命,
+                // 玩家白烧保命道具仍死。删 countHeldTotems 早退守卫则下面三条断言全挂。
+                player.setHealth(5.0F);
+                ChampionDotTickHandler.applyDotDamage(player, 8.0D);
+
+                helper.assertTrue(player.getOffhandItem().isEmpty(),
+                        "totem consumed by vanilla death protection, got " + player.getOffhandItem());
+                helper.assertTrue(player.isAlive(),
+                        "totem save keeps player alive: no genericKill follow-up shot");
+                helper.assertTrue(Math.abs(player.getHealth() - 1.0F) < 1e-4F,
+                        "vanilla totem revives to exactly 1 HP, got " + player.getHealth());
+                helper.assertFalse(deathFired[0],
+                        "totem-guarded lethal DoT fires no LivingDeathEvent (must not force death through "
+                                + "bypasses_invulnerability)");
+
+                // 图腾已耗尽: 下一秒同样致死的 DoT 必须照常杀死玩家 —— 守卫只认"本次真消耗了图腾", 不是给持过
+                // 图腾的玩家永久免死 (图腾复活附带的吸收盾由 lethalAmount 的 absorption 项覆盖)。
+                player.setHealth(4.0F);
+                ChampionDotTickHandler.applyDotDamage(player, 9.0D);
+                helper.assertFalse(player.isAlive(), "with the totem spent, the next lethal DoT kills as before");
+                helper.assertTrue(deathFired[0], "the totem-less lethal DoT does fire LivingDeathEvent");
+            } finally {
+                MinecraftForge.EVENT_BUS.unregister(deathProbe);
+            }
+            helper.succeed();
+        });
+    }
+
+    /**
+     * champion-01 (紧接 FR-07): 不死图腾救命时不派发 LivingDeathEvent，必须在早退前调用
+     * {@link ChampionEffectRegistries#clearDot(UUID)} 清除 DOT 与 DOT_SOURCES (不动 CONTROL/RETALIATION)，
+     * 防止下 1 秒 1 HP 玩家被残留 DoT 再次烧死。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH,
+            timeoutTicks = 160)
+    public static void lethalDotTotemSaveClearsDotSourcesAndPreservesControlRetaliation(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        UUID playerId = player.getUUID();
+        player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+
+        helper.runAfterDelay(SPAWN_INVULNERABLE_WAIT_TICKS, () -> {
+            ChampionDotTickHandler tickHandler = new ChampionDotTickHandler();
+            boolean registered = false;
+            boolean scheduledFollowUp = false;
+            try {
+                long nowTick = helper.getLevel().getServer().overworld().getGameTime();
+                ChampionEffectRegistries.clearAll(playerId);
+                ChampionEffectRegistries.dotSourcesFor(playerId)
+                        .refresh(UUID.randomUUID(), AffixDef.BURNING, AffixQuality.LEGENDARY, nowTick);
+                ChampionEffectRegistries.dotFor(playerId).record("test-champ/BURNING", 6.0D);
+                ChampionEffectRegistries.controlFor(playerId).admit(nowTick, 20L);
+                ChampionEffectRegistries.retaliationFor(playerId, player.getMaxHealth());
+                helper.assertTrue(ChampionEffectRegistries.hasDot(playerId), "前提校验: 玩家应登记活跃 DoT 源");
+
+                player.setHealth(5.0F);
+                ChampionDotTickHandler.applyDotDamage(player, 8.0D);
+
+                helper.assertTrue(player.getOffhandItem().isEmpty(),
+                        "致死 DoT 触发后副手不死图腾必须被消耗");
+                helper.assertTrue(player.isAlive() && Math.abs(player.getHealth() - 1.0F) < 1e-4F,
+                        "图腾救命后玩家应存活且为 1 HP, 实得 alive=" + player.isAlive() + ", hp=" + player.getHealth());
+                helper.assertFalse(ChampionEffectRegistries.hasDot(playerId),
+                        "图腾救命后必须清除 DOT 与 DOT_SOURCES (hasDot 应为 false)");
+                helper.assertTrue(ChampionEffectRegistries.hasControl(playerId),
+                        "clearDot 不得误删 CONTROL 聚合器");
+                helper.assertTrue(ChampionEffectRegistries.hasRetaliation(playerId),
+                        "clearDot 不得误删 RETALIATION 聚合器");
+
+                // 推进 25 tick (> 1s DoT 结算周期): 玩家在真实 ChampionDotTickHandler 驱动下必须继续存活且无残留 DoT。
+                MinecraftForge.EVENT_BUS.register(tickHandler);
+                registered = true;
+                helper.runAfterDelay(25, () -> {
+                    try {
+                        helper.assertTrue(player.isAlive(),
+                                "图腾救命后再推 25 tick 玩家必须仍存活 (无残留 DoT 二次烧死)");
+                        helper.assertFalse(ChampionEffectRegistries.hasDot(playerId),
+                                "图腾救命后 25 tick 内 hasDot 必须保持为 false");
+                    } finally {
+                        MinecraftForge.EVENT_BUS.unregister(tickHandler);
+                        ChampionEffectRegistries.clearAll(playerId);
+                        MockGameTestPlayers.logout(player);
+                    }
+                    helper.succeed();
+                });
+                scheduledFollowUp = true;
+            } finally {
+                if (!scheduledFollowUp) {
+                    if (registered) {
+                        MinecraftForge.EVENT_BUS.unregister(tickHandler);
+                    }
+                    ChampionEffectRegistries.clearAll(playerId);
+                    MockGameTestPlayers.logout(player);
+                }
+            }
+        });
     }
 }

@@ -21,6 +21,7 @@ import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -976,6 +977,469 @@ public final class MarriageGameTests {
         blockEntity.put("Items", items);
         box.getOrCreateTag().put("BlockEntityTag", blockEntity);
         return box;
+    }
+
+    // ============================================================
+    // quest-marriage-03: 共享背包复用 generic_54.png 且 1..6 行槽位坐标与原版 ChestMenu 逐像素一致
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackSlotPositionsMatchVanillaChestMenuForAllRowCounts(GameTestHelper helper) {
+        helper.assertTrue(
+                new net.minecraft.resources.ResourceLocation("minecraft", "textures/gui/container/generic_54.png")
+                        .equals(MarriageBackpackMenu.BG),
+                "BG 必须指向原版 generic_54.png, 实得 " + MarriageBackpackMenu.BG);
+
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            MarriageState state = new MarriageState(990_003L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            MarriageBackpackContainer container = new MarriageBackpackContainer(state, registry);
+            MarriageBackpackSessions sessions = new MarriageBackpackSessions();
+            com.miningdim.menu.MenuValidity alwaysValid = com.miningdim.menu.MenuValidity.ofRemote(p -> true);
+
+            for (int rows = 1; rows <= 6; rows++) {
+                int visibleSlots = rows * 9;
+                MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                        rows, player.getInventory(), container, visibleSlots, sessions, alwaysValid, player.getUUID());
+                net.minecraft.world.inventory.ChestMenu vanilla = switch (rows) {
+                    case 1 -> net.minecraft.world.inventory.ChestMenu.oneRow(rows, player.getInventory());
+                    case 2 -> net.minecraft.world.inventory.ChestMenu.twoRows(rows, player.getInventory());
+                    case 3 -> net.minecraft.world.inventory.ChestMenu.threeRows(rows, player.getInventory());
+                    case 4 -> net.minecraft.world.inventory.ChestMenu.fourRows(rows, player.getInventory());
+                    case 5 -> net.minecraft.world.inventory.ChestMenu.fiveRows(rows, player.getInventory());
+                    default -> net.minecraft.world.inventory.ChestMenu.sixRows(rows, player.getInventory());
+                };
+                helper.assertTrue(menu.slots.size() == vanilla.slots.size(),
+                        rows + " 行槽总数应与 ChestMenu 一致: " + menu.slots.size() + " vs " + vanilla.slots.size());
+                for (int i = 0; i < vanilla.slots.size(); i++) {
+                    var actual = menu.slots.get(i);
+                    var expected = vanilla.slots.get(i);
+                    helper.assertTrue(actual.x == expected.x && actual.y == expected.y,
+                            rows + " 行槽 #" + i + " 坐标应为 (" + expected.x + "," + expected.y + "), 实得 ("
+                                    + actual.x + "," + actual.y + ")");
+                }
+            }
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackClientAndServerConstructorsKeepSymmetricSlotCoordinatesAndRowCount(GameTestHelper helper) {
+        helper.assertTrue(MarriageBackpackMenu.rowCount(0) == 1
+                        && MarriageBackpackMenu.rowCount(1) == 1
+                        && MarriageBackpackMenu.rowCount(9) == 1
+                        && MarriageBackpackMenu.rowCount(10) == 2
+                        && MarriageBackpackMenu.rowCount(45) == 5
+                        && MarriageBackpackMenu.rowCount(54) == 6
+                        && MarriageBackpackMenu.rowCount(72) == 6,
+                "rowCount 必须将 0..54+ 钳在 1..6 行");
+
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        net.minecraft.network.FriendlyByteBuf buf =
+                new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        try {
+            MarriageState state = new MarriageState(990_004L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            int visibleSlots = 27;
+            MarriageBackpackMenu serverMenu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), visibleSlots,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            buf.writeLong(state.marriageId());
+            buf.writeVarInt(visibleSlots);
+            MarriageBackpackMenu clientMenu = new MarriageBackpackMenu(1, player.getInventory(), buf);
+            helper.assertTrue(clientMenu.slots.size() == serverMenu.slots.size()
+                            && clientMenu.marriageId() == state.marriageId(),
+                    "客户端与服务端构造器槽数与 marriageId 必须对称");
+            for (int i = 0; i < serverMenu.slots.size(); i++) {
+                var s = serverMenu.slots.get(i);
+                var c = clientMenu.slots.get(i);
+                helper.assertTrue(s.x == c.x && s.y == c.y,
+                        "槽 #" + i + " 两端坐标不一致: server=(" + s.x + "," + s.y + ") client=(" + c.x + "," + c.y + ")");
+            }
+        } finally {
+            buf.release();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // quest-marriage-05: 共享背包取放瞬时快照差分审计日志 (miningdim/marriage-audit)
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditLogsPickupDepositMergeDeltaAndIgnoresBlockedItem(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_051L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), 9,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            String id = String.valueOf(state.marriageId());
+            String actor = player.getUUID().toString();
+
+            menu.setCarried(new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 10));
+            menu.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=10"),
+                    "首次放入 10 铁应记 1 条精确 DEPOSIT, 实得 " + lines);
+
+            // 同物合并 (Slot#safeInsert 就地 grow(5)): 必须记增量 5, 不是总量 15 也不是 0。
+            lines.clear();
+            menu.setCarried(new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 5));
+            menu.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=5"),
+                    "同物合并 5 铁应记精确增量 count=5, 实得 " + lines);
+
+            // 黑名单钻石被拒: 不得产生审计日志。
+            lines.clear();
+            menu.setCarried(new ItemStack(net.minecraft.world.item.Items.DIAMOND, 3));
+            menu.clicked(1, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            helper.assertTrue(lines.isEmpty(), "黑名单物品被拒不得记审计日志, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditLogsQuickMoveFullAndPartialWithdrawCounts(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_052L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            state.sharedInv().set(0, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 12));
+            player.getInventory().clearContent();
+            for (int i = 0; i < 36; i++) {
+                player.getInventory().setItem(i, new ItemStack(net.minecraft.world.item.Items.STONE, 64));
+            }
+            // 仅留 4 个铁锭可并入空间 (60 + 4 = 64)。
+            player.getInventory().setItem(9, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 60));
+
+            MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), 9,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            String id = String.valueOf(state.marriageId());
+            String actor = player.getUUID().toString();
+
+            menu.quickMoveStack(player, 0);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=4"),
+                    "部分 Shift 取出 4 铁 (余 8) 必须记 count=4 而非剩余量, 实得 " + lines);
+
+            lines.clear();
+            player.getInventory().setItem(10, ItemStack.EMPTY);
+            menu.quickMoveStack(player, 0);
+            helper.assertTrue(lines.size() == 1
+                            && lines.get(0).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=8"),
+                    "全量 Shift 取出余下 8 铁必须记 count=8 而非 EMPTY/0, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditLogsSwapAsWithdrawOldAndDepositNew(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_053L, player.getUUID(), UUID.randomUUID(),
+                    overworld.getGameTime());
+            state.sharedInv().set(0, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 6));
+            player.getInventory().clearContent();
+            player.getInventory().setItem(0, new ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 4));
+
+            MarriageBackpackMenu menu = new MarriageBackpackMenu(
+                    1, player.getInventory(), new MarriageBackpackContainer(state, registry), 9,
+                    new MarriageBackpackSessions(), com.miningdim.menu.MenuValidity.ofRemote(p -> true),
+                    player.getUUID());
+            String id = String.valueOf(state.marriageId());
+            String actor = player.getUUID().toString();
+
+            menu.clicked(0, 0, net.minecraft.world.inventory.ClickType.SWAP, player);
+            helper.assertTrue(lines.size() == 2
+                            && lines.get(0).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:iron_ingot count=6")
+                            && lines.get(1).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + actor + " slot=0 item=minecraft:gold_ingot count=4"),
+                    "SWAP 异物交换必须同时记旧物 WITHDRAW 与新物 DEPOSIT, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void backpackAuditAttributesDualOpenSpousesWithoutCrossContamination(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer a = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer b = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        List<String> lines = new java.util.ArrayList<>();
+        AutoCloseable capture = captureMarriageAuditLogs(lines);
+        try {
+            MarriageState state = new MarriageState(990_054L, a.getUUID(), b.getUUID(),
+                    overworld.getGameTime());
+            MarriageBackpackContainer shared = new MarriageBackpackContainer(state, registry);
+            MarriageBackpackSessions sessions = new MarriageBackpackSessions();
+            com.miningdim.menu.MenuValidity alwaysValid = com.miningdim.menu.MenuValidity.ofRemote(p -> true);
+            MarriageBackpackMenu menuA = new MarriageBackpackMenu(1, a.getInventory(), shared, 9, sessions, alwaysValid, a.getUUID());
+            MarriageBackpackMenu menuB = new MarriageBackpackMenu(2, b.getInventory(), shared, 9, sessions, alwaysValid, b.getUUID());
+            String id = String.valueOf(state.marriageId());
+
+            menuA.setCarried(new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 7));
+            menuA.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, a);
+
+            menuB.setCarried(new ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 3));
+            menuB.clicked(1, 0, net.minecraft.world.inventory.ClickType.PICKUP, b);
+
+            // A 右键取走 slot 1 一半 (ceil(3/2) = 2 个金锭)。
+            menuA.setCarried(ItemStack.EMPTY);
+            menuA.clicked(1, 1, net.minecraft.world.inventory.ClickType.PICKUP, a);
+
+            helper.assertTrue(lines.size() == 3
+                            && lines.get(0).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + a.getUUID() + " slot=0 item=minecraft:iron_ingot count=7")
+                            && lines.get(1).equals("[marriage-audit] action=DEPOSIT marriageId=" + id
+                                    + " actor=" + b.getUUID() + " slot=1 item=minecraft:gold_ingot count=3")
+                            && lines.get(2).equals("[marriage-audit] action=WITHDRAW marriageId=" + id
+                                    + " actor=" + a.getUUID() + " slot=1 item=minecraft:gold_ingot count=2"),
+                    "夫妻双开交替存取必须各自精确归属 actor 且不重复记录对方操作, 实得 " + lines);
+        } finally {
+            closeQuietly(capture);
+            MockGameTestPlayers.logout(a);
+            MockGameTestPlayers.logout(b);
+        }
+        helper.succeed();
+    }
+
+    /** quest-marriage-04: 纯数据 RingResonanceState 驱动对应配偶婚戒 isFoil 与距离粒子间隔 (不触碰客户端类)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void ringResonanceStateDrivesWeddingRingFoilAndDistanceIntervals(GameTestHelper helper) {
+        UUID holder = UUID.randomUUID();
+        UUID spouseA = UUID.randomUUID();
+        UUID spouseB = UUID.randomUUID();
+        ItemStack ringA = RingItem.createWedding(
+                com.miningdim.registry.ModItems.WEDDING_RING.get(), holder, "H", spouseA, "A", 1L, 0L, null);
+        ItemStack ringB = RingItem.createWedding(
+                com.miningdim.registry.ModItems.WEDDING_RING.get(), holder, "H", spouseB, "B", 2L, 0L, null);
+        ItemStack engagement = RingItem.createEngagement(com.miningdim.registry.ModItems.ENGAGEMENT_RING.get());
+        try {
+            RingResonanceState.clear();
+            helper.assertFalse(ringA.hasFoil(), "未共鸣时婚戒不应发光");
+            helper.assertFalse(engagement.hasFoil(), "订婚戒指不应发光");
+
+            RingResonanceState.update(spouseA);
+            helper.assertTrue(ringA.hasFoil(), "与 spouseA 共鸣时对应婚戒应显示微光");
+            helper.assertFalse(ringB.hasFoil(), "与 spouseA 共鸣时另一配偶婚戒不得误发光");
+            helper.assertFalse(engagement.hasFoil(), "订婚戒指在共鸣期间仍不得发光");
+
+            RingResonanceState.clear();
+            helper.assertFalse(ringA.hasFoil(), "clear 后婚戒微光必须熄灭");
+
+            int close = RingResonanceState.particleIntervalTicks(5.0D);
+            int mid = RingResonanceState.particleIntervalTicks(14.0D);
+            int far = RingResonanceState.particleIntervalTicks(30.0D);
+            int edge = RingResonanceState.particleIntervalTicks(48.0D);
+            helper.assertTrue(close > 0 && close < mid && mid < far && far < edge,
+                    "伴侣越近粒子间隔必须越短: " + close + "/" + mid + "/" + far + "/" + edge);
+            helper.assertTrue(RingResonanceState.particleIntervalTicks(48.1D) == 0,
+                    "超出 48 格共鸣上限必须返回 0 (熄灭)");
+            helper.assertTrue(RingResonanceState.particleIntervalTicks(Double.NaN) == 0,
+                    "非法 NaN 距离必须返回 0");
+        } finally {
+            RingResonanceState.clear();
+        }
+        helper.succeed();
+    }
+
+    /** quest-marriage-06: 离婚时离线一方重登调用 reconcileMarriagePointer 后主副手旧婚戒与孤立婚戒均换回订婚戒指。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void reconcileMarriagePointerRecyclesOfflineSpouseAndOrphanWeddingRings(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        UUID aId = UUID.randomUUID();
+        ServerPlayer b = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        MarriageState active = null;
+        try {
+            MarriageState st = registry.createMarriage(aId, b.getUUID(), overworld.getGameTime());
+            long oldId = st.marriageId();
+            IMiningPlayerData bData = MiningCapabilities.get(b).orElseThrow();
+            bData.setMarriageId(oldId);
+            bData.setSpouseUUID(aId);
+
+            b.getInventory().clearContent();
+            ItemStack mainRing = RingItem.createWedding(
+                    com.miningdim.registry.ModItems.WEDDING_RING.get(), b.getUUID(), "B", aId, "A", oldId, 0L, null);
+            ItemStack offRing = RingItem.createWedding(
+                    com.miningdim.registry.ModItems.WEDDING_RING.get(), b.getUUID(), "B", aId, "A", oldId, 0L, null);
+            ItemStack orphanRing = RingItem.createWedding(
+                    com.miningdim.registry.ModItems.WEDDING_RING.get(), b.getUUID(), "B", UUID.randomUUID(), "Old",
+                    888_777_666L, 0L, null);
+            b.getInventory().items.set(0, mainRing);
+            b.getInventory().offhand.set(0, offRing);
+            b.getInventory().items.set(1, orphanRing);
+
+            // 直接 dissolve 模拟 B 离线期间关系被解除。
+            registry.dissolve(oldId);
+            MarriageSystem.reconcileMarriagePointer(b);
+
+            helper.assertTrue(bData.marriageId() == IMiningPlayerData.NO_MARRIAGE && bData.spouseUUID() == null,
+                    "reconcileMarriagePointer 后应清空 capability 婚姻指针");
+            helper.assertTrue(b.getInventory().items.get(0).is(com.miningdim.registry.ModItems.ENGAGEMENT_RING.get()),
+                    "主背包旧婚戒必须换回空白订婚戒指, 实得 " + b.getInventory().items.get(0));
+            helper.assertTrue(b.getInventory().offhand.get(0).is(com.miningdim.registry.ModItems.ENGAGEMENT_RING.get()),
+                    "副手旧婚戒必须换回空白订婚戒指, 实得 " + b.getInventory().offhand.get(0));
+            helper.assertTrue(b.getInventory().items.get(1).is(com.miningdim.registry.ModItems.ENGAGEMENT_RING.get()),
+                    "孤立旧婚戒 (marriageId 不在 Registry) 必须一并换回空白订婚戒指");
+
+            // 存续中婚姻的婚戒不得被误回收。
+            active = registry.createMarriage(UUID.randomUUID(), b.getUUID(), overworld.getGameTime());
+            bData.setMarriageId(active.marriageId());
+            ItemStack liveRing = RingItem.createWedding(
+                    com.miningdim.registry.ModItems.WEDDING_RING.get(), b.getUUID(), "B",
+                    active.partnerA(), "Live", active.marriageId(), 0L, null);
+            b.getInventory().items.set(2, liveRing);
+            MarriageSystem.reconcileMarriagePointer(b);
+            helper.assertTrue(b.getInventory().items.get(2).is(com.miningdim.registry.ModItems.WEDDING_RING.get()),
+                    "存续中婚姻的婚戒不得被误回收");
+        } finally {
+            if (active != null) {
+                registry.dissolve(active.marriageId());
+            }
+            b.getInventory().clearContent();
+            MockGameTestPlayers.logout(b);
+        }
+        helper.succeed();
+    }
+
+    /** quest-marriage-07: 配偶不得通过 PICKUP 合并/互换或 SWAP 把物品放进另一方名下的非空槽。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void spouseCannotMergeOrSwapIntoOtherSpouseClaimedBackpackSlot(GameTestHelper helper) {
+        ServerLevel overworld = helper.getLevel().getServer().overworld();
+        MarriageRegistry registry = MarriageRegistry.get(overworld);
+        ServerPlayer a = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer b = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            MarriageState state = new MarriageState(990_077L, a.getUUID(), b.getUUID(), overworld.getGameTime());
+            MarriageBackpackContainer shared = new MarriageBackpackContainer(state, registry);
+            MarriageBackpackSessions sessions = new MarriageBackpackSessions();
+            com.miningdim.menu.MenuValidity alwaysValid = com.miningdim.menu.MenuValidity.ofRemote(p -> true);
+            MarriageBackpackMenu menuA = new MarriageBackpackMenu(1, a.getInventory(), shared, 9, sessions, alwaysValid, a.getUUID());
+            MarriageBackpackMenu menuB = new MarriageBackpackMenu(2, b.getInventory(), shared, 9, sessions, alwaysValid, b.getUUID());
+
+            // A 在槽 0 存入 32 圆石, 归属记为 A。
+            menuA.setCarried(new ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 32));
+            menuA.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, a);
+            helper.assertTrue(state.sharedInv().get(0).getCount() == 32
+                            && a.getUUID().equals(state.depositorOf(0)),
+                    "前提校验: 槽 0 应有 32 圆石且归属 A");
+
+            // B 持 40 圆石 (40+32>64) 对槽 0 左键 PICKUP (尝试部分合并到 64): 被 mayPlace 拒绝, 槽 0 保持 32 且归属 A。
+            menuB.setCarried(new ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 40));
+            menuB.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, b);
+            helper.assertTrue(state.sharedInv().get(0).getCount() == 32
+                            && state.sharedInv().get(0).is(net.minecraft.world.item.Items.COBBLESTONE)
+                            && a.getUUID().equals(state.depositorOf(0)),
+                    "B 持 40 圆石点击 A 的槽不得增加槽内数量或改变归属, 实得 count=" + state.sharedInv().get(0).getCount());
+            helper.assertTrue(menuB.getCarried().getCount() == 40, "B 手中 40 圆石应保持不变");
+
+            // B 持 4 泥土尝试异物互换 PICKUP: 必须拒绝。
+            menuB.setCarried(new ItemStack(net.minecraft.world.item.Items.DIRT, 4));
+            menuB.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, b);
+            helper.assertTrue(state.sharedInv().get(0).is(net.minecraft.world.item.Items.COBBLESTONE)
+                            && state.sharedInv().get(0).getCount() == 32
+                            && a.getUUID().equals(state.depositorOf(0)),
+                    "B 持异物点击 A 的槽不得互换放入");
+
+            // B 快捷栏 SWAP 槽 0: 必须拒绝。
+            menuB.setCarried(ItemStack.EMPTY);
+            b.getInventory().setItem(0, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT, 4));
+            menuB.clicked(0, 0, net.minecraft.world.inventory.ClickType.SWAP, b);
+            helper.assertTrue(state.sharedInv().get(0).is(net.minecraft.world.item.Items.COBBLESTONE)
+                            && state.sharedInv().get(0).getCount() == 32
+                            && a.getUUID().equals(state.depositorOf(0)),
+                    "B 快捷栏 SWAP 不得把物品换进 A 的槽");
+
+            // B 持 16 圆石 (16+32<=64) 对槽 0 左键 PICKUP: mayPlace=false 落到原版取出分支, 槽 0 清空而非涨到 48。
+            menuB.setCarried(new ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 16));
+            menuB.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, b);
+            helper.assertTrue(state.sharedInv().get(0).isEmpty() && state.depositorOf(0) == null
+                            && menuB.getCarried().getCount() == 48,
+                    "B 持 16 圆石点击 A 的 32 圆石槽应落入取出分支而非合并归 A, 实得 slot="
+                            + state.sharedInv().get(0).getCount() + " carried=" + menuB.getCarried().getCount());
+
+            // A 重新存入 32 圆石后再持 16 圆石点击合并: 照常放行至 48 且归属 A。
+            menuA.setCarried(new ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 32));
+            menuA.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, a);
+            menuA.setCarried(new ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 16));
+            menuA.clicked(0, 0, net.minecraft.world.inventory.ClickType.PICKUP, a);
+            helper.assertTrue(state.sharedInv().get(0).getCount() == 48
+                            && a.getUUID().equals(state.depositorOf(0)),
+                    "A 自己合并进本人名下槽应正常累加至 48, 实得 " + state.sharedInv().get(0).getCount());
+        } finally {
+            MockGameTestPlayers.logout(a);
+            MockGameTestPlayers.logout(b);
+        }
+        helper.succeed();
+    }
+
+    private static AutoCloseable captureMarriageAuditLogs(List<String> sink) {
+        var coreLogger = (org.apache.logging.log4j.core.Logger)
+                org.apache.logging.log4j.LogManager.getLogger("miningdim/marriage-audit");
+        var appender = new org.apache.logging.log4j.core.appender.AbstractAppender(
+                "marriage-audit-test-" + UUID.randomUUID(), null, null, true,
+                org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY) {
+            @Override
+            public void append(org.apache.logging.log4j.core.LogEvent event) {
+                sink.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        coreLogger.addAppender(appender);
+        return () -> {
+            coreLogger.removeAppender(appender);
+            appender.stop();
+        };
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            throw new IllegalStateException("failed to detach marriage audit test appender", e);
+        }
     }
 
     // ============================================================

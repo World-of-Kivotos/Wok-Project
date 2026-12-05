@@ -553,4 +553,157 @@ public final class MarketBridgeGameTests {
         Map<UUID, PlayerAbuseState> states = new HashMap<>();
         return id -> states.computeIfAbsent(id, k -> new PlayerAbuseState());
     }
+
+    /** webui-frontend-02: expectedItemId 与实时槽位不符或槽位已空时拒回 SLOT_CHANGED 且库存/表不变; 匹配时成功。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marketPlaceRejectsStaleExpectedItemIdAndAcceptsMatchingItem(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEcon = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.openInMemory();
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            EconomyServices.economyService().grant(seller, Currency.CREDIT, 100_000L);
+            seller.getInventory().setItem(0, new ItemStack(Items.IRON_INGOT, 4));
+            long balanceBefore = EconomyServices.economyService().creditBalance(seller);
+
+            JsonObject stalePayload = new JsonObject();
+            stalePayload.addProperty("slot", 0);
+            stalePayload.addProperty("count", 2);
+            stalePayload.addProperty("unitPrice", 500L);
+            stalePayload.addProperty("expectedItemId", "minecraft:diamond");
+            WebUiBusinessException rejected = null;
+            try {
+                MarketActions.PLACE.handle(seller, stalePayload);
+            } catch (WebUiBusinessException ex) {
+                rejected = ex;
+            }
+            helper.assertTrue(rejected != null && WebUiErrorCodes.SLOT_CHANGED.equals(rejected.errorCode()),
+                    "槽位为铁锭却传 expectedItemId=diamond 必须拒回 SLOT_CHANGED, 实得 "
+                            + (rejected == null ? "成功" : rejected.errorCode()));
+            helper.assertTrue(seller.getInventory().getItem(0).is(Items.IRON_INGOT)
+                            && seller.getInventory().getItem(0).getCount() == 4,
+                    "SLOT_CHANGED 拒绝后槽位物品与数量不得变化");
+            helper.assertTrue(dao.listingsBySeller(seller.getUUID(), "ACTIVE").isEmpty(),
+                    "SLOT_CHANGED 拒绝后不得写入挂单表");
+            helper.assertTrue(EconomyServices.economyService().creditBalance(seller) == balanceBefore,
+                    "SLOT_CHANGED 拒绝后不得扣费");
+
+            JsonObject matchPayload = new JsonObject();
+            matchPayload.addProperty("slot", 0);
+            matchPayload.addProperty("count", 2);
+            matchPayload.addProperty("unitPrice", 10L);
+            matchPayload.addProperty("expectedItemId", "minecraft:iron_ingot");
+            JsonObject placed = handle(MarketActions.PLACE, seller, matchPayload);
+            helper.assertTrue(placed.get("listingId").getAsLong() > 0L
+                            && seller.getInventory().getItem(0).getCount() == 2
+                            && dao.listingsBySeller(seller.getUUID(), "ACTIVE").size() == 1,
+                    "expectedItemId 匹配时必须正常挂单并扣减 2 个铁锭");
+        } finally {
+            MockGameTestPlayers.logout(seller);
+            restoreMarket(prevMarket);
+            restoreEconomy(prevEcon);
+        }
+        helper.succeed();
+    }
+
+    /** net-trust-04: 同一卖家 150 条 ACTIVE 挂单经 market.mine 分页返回 20/10 条且 total=150，不超 32767 字符上限。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marketMinePaginatesLargeSellerInventoryWithinResponseLimit(GameTestHelper helper) {
+        MarketDaoSqlite dao = MarketDb.openInMemory();
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            byte[] nbt = MarketEngine.serializeStack(new ItemStack(Items.COBBLESTONE, 1));
+            long baseTs = 1_700_000_000_000L;
+            for (int i = 0; i < 150; i++) {
+                dao.insertListing(seller.getUUID(), seller.getName().getString(),
+                        "minecraft:cobblestone", nbt, 1, 10L + i, MarketConstants.CURRENCY_CREDIT, baseTs);
+            }
+
+            JsonObject req0 = new JsonObject();
+            req0.addProperty("page", 0);
+            req0.addProperty("pageSize", 20);
+            String raw0 = MarketActions.MINE.handle(seller, req0);
+            helper.assertTrue(raw0.length() <= FriendlyByteBuf.MAX_STRING_LENGTH,
+                    "分页回执必须控制在 32767 字符内, 实得 " + raw0.length());
+            JsonObject page0 = JsonParser.parseString(raw0).getAsJsonObject();
+            JsonArray rows0 = page0.getAsJsonArray("listings");
+            helper.assertTrue(rows0.size() == 20
+                            && page0.get("page").getAsInt() == 0
+                            && page0.get("pageSize").getAsInt() == 20
+                            && page0.get("total").getAsInt() == 150,
+                    "第 0 页应返回 20 条且 total=150, 实得 size=" + rows0.size() + " total=" + page0.get("total"));
+
+            JsonObject reqLast = new JsonObject();
+            reqLast.addProperty("page", 7);
+            reqLast.addProperty("pageSize", 20);
+            JsonObject pageLast = handle(MarketActions.MINE, seller, reqLast);
+            JsonArray rowsLast = pageLast.getAsJsonArray("listings");
+            helper.assertTrue(rowsLast.size() == 10
+                            && pageLast.get("page").getAsInt() == 7
+                            && pageLast.get("total").getAsInt() == 150,
+                    "末页 (page=7, size=20) 应返回 10 条且 total=150, 实得 " + rowsLast.size());
+
+            Set<Long> page0Ids = new HashSet<>();
+            for (JsonElement e : rows0) {
+                page0Ids.add(e.getAsJsonObject().get("id").getAsLong());
+            }
+            for (JsonElement e : rowsLast) {
+                helper.assertFalse(page0Ids.contains(e.getAsJsonObject().get("id").getAsLong()),
+                        "同时间戳挂单按 id DESC 稳定排序，首页与末页不得重叠");
+            }
+
+            JsonObject defaultPage = handle(MarketActions.MINE, seller, new JsonObject());
+            helper.assertTrue(defaultPage.getAsJsonArray("listings").size() == 20
+                            && defaultPage.get("total").getAsInt() == 150,
+                    "缺省 payload 应按默认 page=0, pageSize=20 返回 20 条");
+
+            JsonObject overflowReq = new JsonObject();
+            overflowReq.addProperty("page", 200_000_000);
+            overflowReq.addProperty("pageSize", 20);
+            JsonObject overflowPage = handle(MarketActions.MINE, seller, overflowReq);
+            helper.assertTrue(overflowPage.getAsJsonArray("listings").isEmpty()
+                            && overflowPage.get("total").getAsInt() == 150,
+                    "超大 page 偏移溢出时应安全返回空列表与真实 total=150");
+        } finally {
+            MockGameTestPlayers.logout(seller);
+            restoreMarket(prevMarket);
+        }
+        helper.succeed();
+    }
+
+    /** economy-market-09: 挂单手续费四舍五入为 0 (1 CP 挂 1 泥土) 时跳过 tryCharge, 成功创建 ACTIVE 挂单且余额不变。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void marketPlaceWithZeroRoundedListFeeSucceedsWithoutCharge(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        IEconomyService prevEcon = swapEconomy(new EconomyService(ledger, new AbuseGuard(), newStateResolver()));
+        MarketDaoSqlite dao = MarketDb.openInMemory();
+        MarketEngine engine = new MarketEngine(dao, helper.getLevel().getServer());
+        MarketEngine prevMarket = swapMarket(engine);
+        ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            seller.getInventory().setItem(0, new ItemStack(Items.DIRT, 1));
+            long balanceBefore = EconomyServices.economyService().creditBalance(seller);
+            helper.assertTrue(balanceBefore == 0L, "零余额卖家也应能挂出 listFee=0 的低价单");
+
+            MarketEngine.PlaceResult placed = engine.place(seller, 0, 1, 1L, MarketConstants.CURRENCY_CREDIT);
+            helper.assertTrue(placed.listFee() == 0L,
+                    "1 CP 挂 1 泥土手续费应四舍五入为 0, 实得 " + placed.listFee());
+            helper.assertTrue(placed.listingId() > 0L, "应生成有效挂单 id");
+            helper.assertTrue(EconomyServices.economyService().creditBalance(seller) == balanceBefore,
+                    "listFee=0 时余额不得变化");
+            helper.assertTrue(seller.getInventory().getItem(0).isEmpty(), "泥土应已从背包转入托管");
+            com.miningdim.market.store.ListingRow row = dao.findListing(placed.listingId());
+            helper.assertTrue(row != null && "ACTIVE".equals(row.status()),
+                    "挂单状态应为 ACTIVE, 实得 " + (row == null ? "null" : row.status()));
+        } finally {
+            MockGameTestPlayers.logout(seller);
+            restoreMarket(prevMarket);
+            restoreEconomy(prevEcon);
+        }
+        helper.succeed();
+    }
 }

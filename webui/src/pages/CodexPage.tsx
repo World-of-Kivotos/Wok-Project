@@ -409,6 +409,13 @@ export function CodexPage(): ReactElement {
         )
   const uniformPercent = uniformStars.length === 0 ? 0 : 100 / uniformStars.length
 
+  const visibleTopTabs = isMockActive()
+    ? TOP_TABS
+    : TOP_TABS.filter((tab) => tab.id !== 'inspect')
+  const visibleTopTabIds = isMockActive()
+    ? TOP_TAB_IDS
+    : TOP_TAB_IDS.filter((id) => id !== 'inspect')
+
   return (
     <section className="flex flex-col gap-4">
       {/* 页名由 TabletShell 的 h1 统一渲染, 页面内不再重复 —— 重复两遍且里层更大, 打开必现, 读起来像渲染 bug。 */}
@@ -418,10 +425,10 @@ export function CodexPage(): ReactElement {
       </p>
 
       <TabBar
-        tabs={TOP_TABS}
+        tabs={visibleTopTabs}
         activeId={activeTab}
         onChange={(id) => {
-          if (includes(TOP_TAB_IDS, id)) {
+          if (includes(visibleTopTabIds, id)) {
             setActiveTab(id)
           }
         }}
@@ -536,7 +543,7 @@ export function CodexPage(): ReactElement {
         </div>
       ) : null}
 
-      {activeTab === 'inspect' ? (
+      {activeTab === 'inspect' && isMockActive() ? (
         <div className="flex flex-col gap-3">
           {isMockActive() ? (
             <div className="flex flex-wrap gap-2">

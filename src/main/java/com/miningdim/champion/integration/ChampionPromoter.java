@@ -110,6 +110,7 @@ public final class ChampionPromoter implements ChampionSpawnSeam.Promoter {
         StarRank rank = StarRank.ofStar(star);
         double effectiveHp = ChampionHpConversion.convertedEffectiveHp(rank, affixes);
         champ.promote(star, affixes, effectiveHp);
+        ChampionProximityScanner.track(mob);
         applyBaseHealth(mob, rank, effectiveHp);
         // 诊断 (真服首验): 每次盖章打一行 (低频不门控) —— 自然刷/命令召的冠军星级/词条/有效血/换算三因子一目了然。
         // sizeEligible 便于真服核对: 非白名单实体身上出现体型词条 = 命令强制附加 (自然刷不该出, 见 AffixRoller 剔除)。

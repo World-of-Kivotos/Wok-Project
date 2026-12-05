@@ -68,9 +68,10 @@ public final class ChampionSystem implements Subsystem {
         modBus.addListener(champions::onRegisterCapabilities);
         forgeBus.addGenericListener(Entity.class, champions::onAttachCapabilities);
 
-        // 生命周期清理 + 效果聚合器反泄漏清理订阅者。
+        // 生命周期清理 + 效果聚合器反泄漏清理订阅者 + 已加载冠军追踪器。
         forgeBus.register(this);
         forgeBus.register(new ChampionEffectRegistries.CleanupHandler());
+        forgeBus.register(new ChampionProximityScanner());
 
         // 升格 seam: 压力子系统 spawnMob 成功后经 ChampionSpawnSeam.promote 回调本 promoter 升格 (自研, 无 Champions)。
         ChampionSpawnSeam.bind(new ChampionPromoter());

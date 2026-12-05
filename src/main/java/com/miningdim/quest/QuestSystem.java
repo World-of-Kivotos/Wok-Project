@@ -3,7 +3,7 @@ package com.miningdim.quest;
 import com.miningdim.core.Subsystem;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModList;
@@ -58,8 +58,9 @@ public final class QuestSystem implements Subsystem {
     }
 
     @SubscribeEvent
-    public void onServerStopping(ServerStoppingEvent event) {
-        // 解绑而不是留着: 单机连开两个世界时, 残留的服务会让第二个世界读到上一个世界的池子实例。
+    public void onServerStopped(ServerStoppedEvent event) {
+        // 解绑而不是留着: 单机连开两个世界时, 残留的服务会让第二个世界读到上一个世界的池子实例;
+        // 挂 ServerStoppedEvent 确保崩服路径也清理且不早于关服登出事件 (server-lifecycle-statics-05)。
         QuestServices.reset();
         // 在途矿洞行程是进程内瞬时状态, 跨存档留着只会让下一个世界读到假行程。
         QuestMiningVisits.reset();

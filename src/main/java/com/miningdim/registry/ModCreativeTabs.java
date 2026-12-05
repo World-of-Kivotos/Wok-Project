@@ -32,8 +32,7 @@ public final class ModCreativeTabs {
                         output.accept(ModBlocks.ENTRANCE_EASY.get());
                         output.accept(ModBlocks.ENTRANCE_MEDIUM.get());
                         output.accept(ModBlocks.ENTRANCE_HARD.get());
-                        output.accept(ModBlocks.MINING_PORTAL.get());
-                        output.accept(ModBlocks.FAKE_ORE.get());
+                        // MINING_PORTAL 与 FAKE_ORE 保留注册以兼容旧存档与成就图标，但不展示在创造栏 (resources-lang-07)。
                     })
                     .build());
 

@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "miningdim:munitions_bench",
+    "miningdim:munitions_bench_medium",
+    "miningdim:munitions_bench_high",
+    "miningdim:munitions_bench_superior",
+    "miningdim:munitions_bench_transcendent",
+    "miningdim:munitions_bench_radiant"
+  ]
+}

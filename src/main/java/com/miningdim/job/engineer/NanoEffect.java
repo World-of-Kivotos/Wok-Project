@@ -28,6 +28,11 @@ public enum NanoEffect {
         return id;
     }
 
+    /** 对应语言文件的特效名称键 ({@code effect.miningdim.nano.<id>})。 */
+    public String translationKey() {
+        return "effect.miningdim.nano." + id;
+    }
+
     /** 按 id 反查; 未知 id 返回 null (NBT 读回兜底, 调用方据此跳过未知特效, 不崩)。 */
     public static NanoEffect byId(String id) {
         for (NanoEffect e : values()) {

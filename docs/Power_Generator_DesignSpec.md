@@ -188,7 +188,7 @@
 | `state` | `IDLE`、`RUNNING`、`SCRAM` 或 `MELTDOWN`。 |
 | `storedFe` | 当前内置缓冲 FE，范围受该档 `bufferCapacity` 约束。 |
 | `temperature` | 当前控制器温度。 |
-| `reactionTickRemainder` | 20 tick 燃料耐久节奏的余数，防止卸载或重启重置耐久周期。 |
+| `reactionTickRemainder` | 20 tick 燃料耐久节奏的余数，防止卸载、重启或手动取放燃料芯重置耐久周期（仅在满 20 tick 扣耐久/耗尽清槽或旧档 NBT 重置时归零）。 |
 | `fuelCore` | 单件燃料芯的完整物品 NBT，包含其耐久状态；不存在即表示无芯。 |
 | `fuseState` | `ABSENT`、`INSTALLED` 或 `TRIPPED`。`TRIPPED` 表示保险已消耗而必须换新。 |
 | `nichromeFuse` | 已安装镍铬保险丝的完整物品 NBT；`TRIPPED` 与 `ABSENT` 时不存在。 |

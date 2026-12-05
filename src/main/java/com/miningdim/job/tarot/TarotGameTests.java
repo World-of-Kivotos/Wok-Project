@@ -15,6 +15,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.effect.MobEffects;
@@ -31,6 +32,7 @@ import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -592,34 +594,44 @@ public final class TarotGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void maxHealthBoundedAndRemovable(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
         MaxHealthModifierManager mgr = new MaxHealthModifierManager();
-        double base = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        java.util.UUID s1 = java.util.UUID.randomUUID();
+        try {
+            // job-brewer-06 起 MaxHealthModifierManager 遵循跨职业全局帽 (base * 1.0); 临时抬高 baseValue 至 120
+            // 以继续隔离验证单源 capUp=40 与 +100 后减向 floorDown=40 (原版 mock 玩家默认 base=20 会先撞总帽)。
+            maxHpAttr.setBaseValue(120.0D);
+            double base = maxHpAttr.getValue();
+            java.util.UUID s1 = java.util.UUID.randomUUID();
 
-        // 增 +200 但 capUp=40 (教皇): 实际只 +40。
-        mgr.apply(player, s1, 200.0D, 40.0D, 0.0D);
-        double afterGain = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(afterGain - (base + 40.0D)) < 0.001,
-                "max health gain capped at +40 (Hierophant), got delta " + (afterGain - base));
-        helper.assertTrue(mgr.hasModifier(player), "modifier present after apply");
+            // 增 +200 但 capUp=40 (教皇): 实际只 +40。
+            mgr.apply(player, s1, 200.0D, 40.0D, 0.0D);
+            double afterGain = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(afterGain - (base + 40.0D)) < 0.001,
+                    "max health gain capped at +40 (Hierophant), got delta " + (afterGain - base));
+            helper.assertTrue(mgr.hasModifier(player), "modifier present after apply");
 
-        // 移除该来源: maxHealth 回基线 (无泄漏)。
-        mgr.remove(player, s1);
-        double afterRemove = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(afterRemove - base) < 0.001,
-                "max health back to baseline after remove (no leak), got " + afterRemove);
-        helper.assertFalse(mgr.hasModifier(player), "modifier gone after remove");
+            // 移除该来源: maxHealth 回基线 (无泄漏)。
+            mgr.remove(player, s1);
+            double afterRemove = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(afterRemove - base) < 0.001,
+                    "max health back to baseline after remove (no leak), got " + afterRemove);
+            helper.assertFalse(mgr.hasModifier(player), "modifier gone after remove");
 
-        // 减最大生命下限 40 (世界逆位): 先 +100 升到 base+100, 再减 -1000 floor=40 -> 不低于 40。
-        java.util.UUID s2 = java.util.UUID.randomUUID();
-        java.util.UUID s3 = java.util.UUID.randomUUID();
-        mgr.apply(player, s2, 100.0D, 1000.0D, 0.0D); // base+100
-        double high = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(high - (base + 100.0D)) < 0.001, "raised to base+100 for floor test");
-        mgr.apply(player, s3, -1000.0D, 0.0D, 40.0D); // 减到下限 40 (不破)
-        double floored = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(floored >= 40.0D - 0.001, "max health reduction floored at 40, got " + floored);
-        mgr.remove(player);
+            // 减最大生命下限 40 (世界逆位): 先 +100 升到 base+100, 再减 -1000 floor=40 -> 不低于 40。
+            java.util.UUID s2 = java.util.UUID.randomUUID();
+            java.util.UUID s3 = java.util.UUID.randomUUID();
+            mgr.apply(player, s2, 100.0D, 1000.0D, 0.0D); // base+100
+            double high = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(high - (base + 100.0D)) < 0.001, "raised to base+100 for floor test");
+            mgr.apply(player, s3, -1000.0D, 0.0D, 40.0D); // 减到下限 40 (不破)
+            double floored = maxHpAttr.getValue();
+            helper.assertTrue(floored >= 40.0D - 0.001, "max health reduction floored at 40, got " + floored);
+        } finally {
+            mgr.remove(player);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
         helper.succeed();
     }
 
@@ -630,35 +642,45 @@ public final class TarotGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void maxHealthMultiSourceAggregates(GameTestHelper helper) {
         ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
         MaxHealthModifierManager mgr = new MaxHealthModifierManager();
-        double base = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        java.util.UUID pope = java.util.UUID.randomUUID();
-        java.util.UUID world = java.util.UUID.randomUUID();
+        try {
+            // 按公服 80 血基线运行 (job-brewer-06 全局帽 = 80 * 1.0 = 80, 不干扰 +40 多来源聚合断言)。
+            maxHpAttr.setBaseValue(80.0D);
+            double base = maxHpAttr.getValue();
+            java.util.UUID pope = java.util.UUID.randomUUID();
+            java.util.UUID world = java.util.UUID.randomUUID();
 
-        // 教皇 +40 (cap 120) 与一个 -40 来源 (floor 0, 不触底) 同时生效: 聚合 0, 但两来源各自独立记账 (不互相覆盖)。
-        mgr.apply(player, pope, 40.0D, 120.0D, 0.0D);
-        helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001, "after pope +40, aggregate=+40");
-        mgr.apply(player, world, -40.0D, 0.0D, 0.0D);
-        helper.assertTrue(Math.abs(mgr.aggregateDelta(player)) < 0.001, "pope +40 and -40 source net aggregate 0");
-        double bothActive = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(bothActive - base) < 0.001,
-                "two sources net to baseline (sources do not overwrite), got " + bothActive);
+            // 教皇 +40 (cap 120) 与一个 -40 来源 (floor 0, 不触底) 同时生效: 聚合 0, 但两来源各自独立记账 (不互相覆盖)。
+            mgr.apply(player, pope, 40.0D, 120.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001, "after pope +40, aggregate=+40");
+            mgr.apply(player, world, -40.0D, 0.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player)) < 0.001, "pope +40 and -40 source net aggregate 0");
+            double bothActive = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(bothActive - base) < 0.001,
+                    "two sources net to baseline (sources do not overwrite), got " + bothActive);
 
-        // -40 那一份到期回退: 只剩教皇 +40 (后施加的没抹掉先施加的; 交叉到期只退本份)。
-        mgr.remove(player, world);
-        double afterWorldExpire = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(Math.abs(afterWorldExpire - (base + 40.0D)) < 0.001,
-                "removing the -40 source leaves pope +40 intact, got " + afterWorldExpire);
+            // -40 那一份到期回退: 只剩教皇 +40 (后施加的没抹掉先施加的; 交叉到期只退本份)。
+            mgr.remove(player, world);
+            double afterWorldExpire = maxHpAttr.getValue();
+            helper.assertTrue(Math.abs(afterWorldExpire - (base + 40.0D)) < 0.001,
+                    "removing the -40 source leaves pope +40 intact, got " + afterWorldExpire);
 
-        // 减向下限: 聚合后不低于 floorDown。当前 base+40=60, 再加 -1000 floor=40 -> 只减到 40 (减 20)。
-        java.util.UUID world2 = java.util.UUID.randomUUID();
-        mgr.apply(player, world2, -1000.0D, 0.0D, 40.0D);
-        double floored = player.getAttribute(Attributes.MAX_HEALTH).getValue();
-        helper.assertTrue(floored >= 40.0D - 0.001 && floored <= 40.0D + 0.001,
-                "aggregate floored at 40 (60 - capped reduction), got " + floored);
+            // 减向下限: 聚合后不低于 floorDown。当前 base+40=120, 再加 -1000 floor=40 -> 只减到 40。
+            java.util.UUID world2 = java.util.UUID.randomUUID();
+            mgr.apply(player, world2, -1000.0D, 0.0D, 40.0D);
+            double floored = maxHpAttr.getValue();
+            helper.assertTrue(floored >= 40.0D - 0.001 && floored <= 40.0D + 0.001,
+                    "aggregate floored at 40 (120 - capped reduction), got " + floored);
 
-        mgr.remove(player);
-        helper.assertFalse(mgr.hasModifier(player), "full clear removes aggregate modifier");
+            mgr.remove(player);
+            helper.assertFalse(mgr.hasModifier(player), "full clear removes aggregate modifier");
+        } finally {
+            mgr.remove(player);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
         helper.succeed();
     }
 
@@ -1866,6 +1888,682 @@ public final class TarotGameTests {
         } catch (IllegalStateException rejected) {
             return true;
         }
+    }
+
+    // ============================================================
+    // job-tarot-02: 塔罗致死扣血必须走 killOrSetHealth 触发 LivingDeathEvent 与复活契约
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void lethalFoolReversedSelfTrueDamageFiresLivingDeathOnce(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        java.util.UUID id = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr =
+                player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH);
+        double prevBaseMaxHp = maxHpAttr == null ? 20.0D : maxHpAttr.getBaseValue();
+        int[] uncanceledDeaths = {0};
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingDeathEvent> probe = e -> {
+            if (e.getEntity() == player && !e.isCanceled()) {
+                uncanceledDeaths[0]++;
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                true,
+                net.minecraftforge.event.entity.living.LivingDeathEvent.class,
+                probe);
+        try {
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(50.0D);
+            }
+            player.setHealth(50.0F);
+            TarotCardData fool = loadCard(TarotArcana.FOOL);
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyCard(level, player, fool, TarotQuality.R, false);
+
+            helper.assertTrue(uncanceledDeaths[0] == 1,
+                    "50 血打出愚者逆位 R (自伤 70) 必须恰好触发 1 次未取消 LivingDeathEvent, 实得 " + uncanceledDeaths[0]);
+            helper.assertTrue(player.isDeadOrDying() && player.getHealth() <= 0.0F,
+                    "自伤致死后玩家必须进入死亡态, health=" + player.getHealth());
+            helper.assertTrue(TarotRuntime.scheduler().pendingCountFor(id) == 0,
+                    "自伤真死后不得继续排程愚者逆位后续 self_heal_over_time, 实得 "
+                            + TarotRuntime.scheduler().pendingCountFor(id));
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(prevBaseMaxHp);
+            }
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void lethalSelfTrueDamageAndLedgerSavedByDeathContract(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        java.util.UUID id = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr =
+                player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH);
+        double prevBaseMaxHp = maxHpAttr == null ? 20.0D : maxHpAttr.getBaseValue();
+        int[] canceledDeaths = {0};
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingDeathEvent> probe = e -> {
+            if (e.getEntity() == player && e.isCanceled()) {
+                canceledDeaths[0]++;
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                true,
+                net.minecraftforge.event.entity.living.LivingDeathEvent.class,
+                probe);
+        try {
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(50.0D);
+            }
+            player.setHealth(50.0F);
+            long now = player.getServer().getTickCount();
+            TarotCombatState.openContractRaw(id, now + 1200L, 25.0D);
+
+            TarotCardData fool = loadCard(TarotArcana.FOOL);
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyCard(level, player, fool, TarotQuality.R, false);
+
+            helper.assertTrue(canceledDeaths[0] == 1,
+                    "持复活契约打出愚者逆位 R 必须经 LivingDeathEvent 被取消 1 次, 实得 " + canceledDeaths[0]);
+            helper.assertTrue(player.isAlive() && Math.abs(player.getHealth() - 25.0F) < 1e-4F,
+                    "复活契约必须将血量恢复至 25.0, 实得 " + player.getHealth());
+            helper.assertTrue(TarotCombatState.consumeDeathContract(id, player.getServer().getTickCount()) < 0.0D,
+                    "复活契约应已被一次性消耗");
+            helper.assertTrue(TarotRuntime.scheduler().pendingCountFor(id) > 0,
+                    "被复活契约救命后应继续执行愚者逆位后续排程 op");
+
+            // settleLedger 致死被契约救命: 保留 newHealth > 0.0F 判据, 不得额外白拿 surviveHeal (+40)。
+            TarotRuntime.scheduler().cancelFor(id);
+            player.setHealth(10.0F);
+            long t2 = player.getServer().getTickCount();
+            TarotCombatState.openLedger(player, 200, 1.0D, 40.0D);
+            TarotCombatState.recordLedgerDamage(id, 30.0D, t2);
+            TarotCombatState.openContractRaw(id, t2 + 1200L, 18.0D);
+            engine.settleLedgerForTest(player);
+            helper.assertTrue(canceledDeaths[0] == 2,
+                    "settleLedger 致死也必须经 LivingDeathEvent 触发复活契约, 实得 " + canceledDeaths[0]);
+            helper.assertTrue(Math.abs(player.getHealth() - 18.0F) < 1e-4F,
+                    "settleLedger 被契约救命后血量应等于契约回血 18.0 (不得叠加 surviveHeal 40), 实得 " + player.getHealth());
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            if (maxHpAttr != null) {
+                maxHpAttr.setBaseValue(prevBaseMaxHp);
+            }
+            TarotCombatState.clearAll(id);
+            TarotRuntime.scheduler().cancelFor(id);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void damageShareAndLoversBondLethalTriggerLivingDeathEvent(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer victim = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer teammate = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer bondA = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        ServerPlayer bondB = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        int[] teammateDeaths = {0};
+        int[] bondBDeaths = {0};
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingDeathEvent> probe = e -> {
+            if (e.isCanceled()) {
+                return;
+            }
+            if (e.getEntity() == teammate) {
+                teammateDeaths[0]++;
+            } else if (e.getEntity() == bondB) {
+                bondBDeaths[0]++;
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+                true,
+                net.minecraftforge.event.entity.living.LivingDeathEvent.class,
+                probe);
+        boolean scheduled = false;
+        try {
+            // Part A: 队友伤害分摊致死 -> 必须触发 LivingDeathEvent。
+            TarotCombatState.clearAll(victim.getUUID());
+            TarotCombatState.clearAll(teammate.getUUID());
+            victim.setHealth(victim.getMaxHealth());
+            teammate.setHealth(2.0F);
+            TarotCombatState.openDamageShare(victim, java.util.Set.of(victim.getUUID(), teammate.getUUID()), 200, 0.5D);
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+                    new net.minecraftforge.event.entity.living.LivingHurtEvent(
+                            victim, level.damageSources().magic(), 10.0F));
+            boolean shareOk = teammateDeaths[0] == 1 && teammate.isDeadOrDying();
+
+            // Part B: 恋人绑定延迟连死 -> delay=1 tick 后 partner 必须触发 LivingDeathEvent。
+            TarotCombatState.clearAll(bondA.getUUID());
+            TarotCombatState.clearAll(bondB.getUUID());
+            bondA.setPos(victim.getX(), victim.getY(), victim.getZ());
+            bondB.setPos(victim.getX() + 1.0D, victim.getY(), victim.getZ());
+            bondA.setHealth(bondA.getMaxHealth());
+            bondB.setHealth(bondB.getMaxHealth());
+            TarotCombatState.openLifeBond(bondA, bondB, 200, 32.0D, 1);
+            TarotEffectEngine.killOrSetHealth(bondA, 0.0F, bondA.damageSources().magic());
+
+            helper.runAfterDelay(2, () -> {
+                try {
+                    helper.assertTrue(shareOk,
+                            "伤害分摊打死队友必须触发 1 次 LivingDeathEvent 且队友进入死亡态, 实得 count="
+                                    + teammateDeaths[0] + ", dead=" + teammate.isDeadOrDying());
+                    helper.assertTrue(bondBDeaths[0] == 1 && bondB.isDeadOrDying(),
+                            "恋人绑定延迟连死必须触发 1 次 LivingDeathEvent 且伴侣进入死亡态, 实得 count="
+                                    + bondBDeaths[0] + ", dead=" + bondB.isDeadOrDying());
+                } finally {
+                    net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+                    TarotCombatState.clearAll(victim.getUUID());
+                    TarotCombatState.clearAll(teammate.getUUID());
+                    TarotCombatState.clearAll(bondA.getUUID());
+                    TarotCombatState.clearAll(bondB.getUUID());
+                    TarotRuntime.scheduler().cancelFor(bondA.getUUID());
+                    TarotRuntime.scheduler().cancelFor(bondB.getUUID());
+                    MockGameTestPlayers.logout(victim);
+                    MockGameTestPlayers.logout(teammate);
+                    MockGameTestPlayers.logout(bondA);
+                    MockGameTestPlayers.logout(bondB);
+                }
+                helper.succeed();
+            });
+            scheduled = true;
+        } finally {
+            if (!scheduled) {
+                net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+                TarotCombatState.clearAll(victim.getUUID());
+                TarotCombatState.clearAll(teammate.getUUID());
+                TarotCombatState.clearAll(bondA.getUUID());
+                TarotCombatState.clearAll(bondB.getUUID());
+                TarotRuntime.scheduler().cancelFor(bondA.getUUID());
+                TarotRuntime.scheduler().cancelFor(bondB.getUUID());
+                MockGameTestPlayers.logout(victim);
+                MockGameTestPlayers.logout(teammate);
+                MockGameTestPlayers.logout(bondA);
+                MockGameTestPlayers.logout(bondB);
+            }
+        }
+    }
+
+    // ============================================================
+    // job-tarot-05: 7 处主动对敌牌伤统一归属施法者 (indirectMagic) 且不触发吸血
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tarotActiveEnemyDamageRecordsChampionContributionForAllSevenOps(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer caster = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        double cx = origin.getX() + 0.5D;
+        double cy = origin.getY();
+        double cz = origin.getZ() + 0.5D;
+        net.minecraft.world.phys.AABB cleanupBox = new net.minecraft.world.phys.AABB(origin).inflate(5.0D);
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.item.ItemEntity> itemBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.item.ItemEntity.class, cleanupBox);
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.ExperienceOrb> xpBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.ExperienceOrb.class, cleanupBox);
+
+        net.minecraft.world.entity.monster.Zombie champA = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie champB = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie dummy = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie execTargetA = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        net.minecraft.world.entity.monster.Zombie execTargetB = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        for (net.minecraft.world.entity.monster.Zombie z : List.of(champA, champB, dummy, execTargetA, execTargetB)) {
+            z.setNoAi(true);
+            z.setSilent(true);
+            z.setBaby(false);
+        }
+
+        List<net.minecraft.world.damagesource.DamageSource> capturedSources = new ArrayList<>();
+        java.util.Set<java.util.UUID> trackedTargets = java.util.Set.of(
+                champA.getUUID(), champB.getUUID(), dummy.getUUID(), execTargetA.getUUID(), execTargetB.getUUID());
+        java.util.function.Consumer<net.minecraftforge.event.entity.living.LivingHurtEvent> probe = e -> {
+            if (trackedTargets.contains(e.getEntity().getUUID())) {
+                capturedSources.add(e.getSource());
+            }
+        };
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                net.minecraftforge.eventbus.api.EventPriority.HIGHEST,
+                false,
+                net.minecraftforge.event.entity.living.LivingHurtEvent.class,
+                probe);
+        try {
+            TarotCombatState.clearAll(caster.getUUID());
+            caster.setPos(cx, cy, cz);
+            caster.setYRot(0.0F);
+            caster.setXRot(0.0F);
+            caster.setYHeadRot(0.0F);
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+
+            // 1) aoeEnemyDamage -> 6 星精英计入 ContributionTracker
+            champA.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            level.addFreshEntity(champA);
+            com.miningdim.champion.integration.ChampionPromoter.applyChampion(champA, 6, java.util.Map.of());
+            com.miningdim.champion.reward.ContributionTracker.discard(champA.getUUID());
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_DAMAGE, "", 0, 0, 12.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeEnemyDamage", capturedSources, caster);
+            List<com.miningdim.champion.reward.DamageContribution> contribA =
+                    com.miningdim.champion.reward.ContributionTracker.peek(champA.getUUID(), id -> true);
+            helper.assertTrue(contribA.stream().anyMatch(c -> c.playerId().equals(caster.getUUID()) && c.effectiveDamage() > 0.0D),
+                    "6 星精英吃 aoeEnemyDamage 后 ContributionTracker 必须记有施法者贡献, 实得 " + contribA);
+            champA.discard();
+
+            // 2) aoeEnemyRandomDamage (第 7 处主动敌伤) -> 6 星精英计入 ContributionTracker
+            champB.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            level.addFreshEntity(champB);
+            com.miningdim.champion.integration.ChampionPromoter.applyChampion(champB, 6, java.util.Map.of());
+            com.miningdim.champion.reward.ContributionTracker.discard(champB.getUUID());
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_RANDOM_DAMAGE, "", 0, 0, 12.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeEnemyRandomDamage", capturedSources, caster);
+            List<com.miningdim.champion.reward.DamageContribution> contribB =
+                    com.miningdim.champion.reward.ContributionTracker.peek(champB.getUUID(), id -> true);
+            helper.assertTrue(contribB.stream().anyMatch(c -> c.playerId().equals(caster.getUUID()) && c.effectiveDamage() > 0.0D),
+                    "6 星精英吃 aoeEnemyRandomDamage 后 ContributionTracker 必须记有施法者贡献, 实得 " + contribB);
+            champB.discard();
+
+            // 3..7) 其余 5 处主动敌伤 (含 execute 与 pierce 两分支) 全部校验归属 caster 且为 INDIRECT_MAGIC
+            dummy.moveTo(cx, cy, cz + 1.8D, 0.0F, 0.0F);
+            level.addFreshEntity(dummy);
+
+            dummy.setHealth(15.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_MISSING_HEALTH_DAMAGE, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.2D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeEnemyMissingHealthDamage", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_EXECUTE_BELOW_PCT, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.1D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeExecuteBelowPct(pierce)", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.ENEMY_TARGET_DAMAGE, "", 0, 0, 2.0D, 6.0D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 1.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "targetDamage(pierce)", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.TARGET_TOWER_STRIKE, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "towerStrike", capturedSources, caster);
+
+            dummy.setHealth(20.0F);
+            dummy.invulnerableTime = 0;
+            capturedSources.clear();
+            engine.tickAoeEnemyDamageForTest(caster, 2.0D, 2.5D);
+            assertAttributedTarotHit(helper, "tickAoeEnemyDamage", capturedSources, caster);
+            dummy.discard();
+
+            execTargetA.moveTo(cx, cy, cz + 1.8D, 0.0F, 0.0F);
+            execTargetA.setHealth(1.0F);
+            level.addFreshEntity(execTargetA);
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_EXECUTE_BELOW_PCT, "", 0, 0, 2.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.5D, 0.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "aoeExecuteBelowPct(execute)", capturedSources, caster);
+            execTargetA.discard();
+
+            execTargetB.moveTo(cx, cy, cz + 1.8D, 0.0F, 0.0F);
+            execTargetB.setHealth(1.0F);
+            level.addFreshEntity(execTargetB);
+            capturedSources.clear();
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.ENEMY_TARGET_DAMAGE, "", 0, 0, 2.0D, 6.0D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 5.0D, 0, List.of(), false));
+            assertAttributedTarotHit(helper, "targetDamage(execute)", capturedSources, caster);
+            execTargetB.discard();
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            for (net.minecraft.world.entity.monster.Zombie z : List.of(champA, champB, dummy, execTargetA, execTargetB)) {
+                com.miningdim.champion.bloodpool.BloodPoolRegistry.remove(z.getUUID());
+                com.miningdim.champion.reward.ContributionTracker.discard(z.getUUID());
+                if (!z.isRemoved()) {
+                    z.discard();
+                }
+            }
+            itemBaseline.discardFresh();
+            xpBaseline.discardFresh();
+            TarotCombatState.clearAll(caster.getUUID());
+            MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
+    private static void assertAttributedTarotHit(GameTestHelper helper, String label,
+                                                 List<net.minecraft.world.damagesource.DamageSource> sources,
+                                                 ServerPlayer caster) {
+        helper.assertTrue(sources.size() == 1, label + " 应命中目标 1 次, 实得 " + sources.size());
+        net.minecraft.world.damagesource.DamageSource src = sources.get(0);
+        helper.assertTrue(src.getEntity() == caster && src.getDirectEntity() == caster
+                        && src.is(net.minecraft.world.damagesource.DamageTypes.INDIRECT_MAGIC),
+                label + " 伤害源必须为归属 caster 的 INDIRECT_MAGIC, 实得 type="
+                        + src.getMsgId() + ", entity=" + src.getEntity() + ", direct=" + src.getDirectEntity());
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tarotEnemyDamageKillSetsKillCreditAndDropsExperienceOrbs(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer caster = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        double cx = origin.getX() + 0.5D;
+        double cy = origin.getY();
+        double cz = origin.getZ() + 0.5D;
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(origin).inflate(4.0D);
+        net.minecraft.world.level.GameRules.BooleanValue doMobLoot =
+                level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_DOMOBLOOT);
+        boolean prevDoMobLoot = doMobLoot.get();
+        doMobLoot.set(true, level.getServer());
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.ExperienceOrb> xpBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.ExperienceOrb.class, box);
+        com.miningdim.testutil.EntityBaseline<net.minecraft.world.entity.item.ItemEntity> itemBaseline =
+                com.miningdim.testutil.EntityBaseline.capture(level, net.minecraft.world.entity.item.ItemEntity.class, box);
+        net.minecraft.world.entity.monster.Zombie zombie = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        try {
+            caster.setPos(cx, cy, cz);
+            zombie.setNoAi(true);
+            zombie.setSilent(true);
+            zombie.setBaby(false);
+            zombie.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            zombie.setHealth(2.0F);
+            level.addFreshEntity(zombie);
+
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_DAMAGE, "", 0, 0, 10.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+
+            helper.assertFalse(zombie.isAlive(), "aoeEnemyDamage 应击杀 2 血僵尸");
+            helper.assertTrue(zombie.getKillCredit() == caster,
+                    "塔罗牌伤击杀后 getKillCredit 必须指向施法者, 实得 " + zombie.getKillCredit());
+            int totalXp = xpBaseline.fresh().stream()
+                    .mapToInt(net.minecraft.world.entity.ExperienceOrb::getValue).sum();
+            helper.assertTrue(totalXp > 0, "塔罗牌伤击杀普通僵尸必须掉落经验球, 实得 totalXp=" + totalXp);
+        } finally {
+            doMobLoot.set(prevDoMobLoot, level.getServer());
+            if (!zombie.isRemoved()) {
+                zombie.discard();
+            }
+            xpBaseline.discardFresh();
+            itemBaseline.discardFresh();
+            TarotCombatState.clearAll(caster.getUUID());
+            MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void tarotEnemyDamageDoesNotTriggerLifestealWindow(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer caster = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos origin = helper.absolutePos(new BlockPos(0, 2, 0));
+        double cx = origin.getX() + 0.5D;
+        double cy = origin.getY();
+        double cz = origin.getZ() + 0.5D;
+        net.minecraft.world.entity.monster.Zombie zombie = new net.minecraft.world.entity.monster.Zombie(EntityType.ZOMBIE, level);
+        try {
+            TarotCombatState.clearAll(caster.getUUID());
+            caster.setPos(cx, cy, cz);
+            caster.setHealth(10.0F);
+            TarotCombatState.openLifesteal(caster, 200, 0.5D);
+
+            zombie.setNoAi(true);
+            zombie.setSilent(true);
+            zombie.setBaby(false);
+            zombie.moveTo(cx, cy, cz + 1.5D, 0.0F, 0.0F);
+            zombie.setHealth(20.0F);
+            level.addFreshEntity(zombie);
+
+            TarotEffectEngine engine = new TarotEffectEngine(new MaxHealthModifierManager(), TarotRuntime.scheduler());
+            engine.applyOpForTest(level, caster, new TarotEffectOp(
+                    TarotEffectKind.AOE_ENEMY_DAMAGE, "", 0, 0, 6.0D, 2.5D, 0,
+                    0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0, List.of(), false));
+            helper.assertTrue(zombie.getHealth() < 20.0F, "前提校验: 塔罗牌伤应对僵尸生效");
+            helper.assertTrue(Math.abs(caster.getHealth() - 10.0F) < 1e-4F,
+                    "塔罗主动牌伤不得触发吸血窗回血, 实得 health=" + caster.getHealth());
+
+            // 对照: 普通玩家攻击在同一吸血窗内必须照常吸血。
+            zombie.invulnerableTime = 0;
+            zombie.hurt(level.damageSources().playerAttack(caster), 6.0F);
+            helper.assertTrue(caster.getHealth() > 10.0F,
+                    "对照校验: 吸血窗对普通 playerAttack 必须正常回血, 实得 health=" + caster.getHealth());
+        } finally {
+            if (!zombie.isRemoved()) {
+                zombie.discard();
+            }
+            TarotCombatState.clearAll(caster.getUUID());
+            MockGameTestPlayers.logout(caster);
+        }
+        helper.succeed();
+    }
+
+    // ============================================================
+    // job-brewer-06: 塔罗 MaxHealthModifierManager 双向遵守跨职业全局帽并在移除时通知回补
+    // ============================================================
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void maxHealthApplyClampsToSharedGlobalCapUsingAttributeBase(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        UUID playerId = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
+        UUID fakeGinModifierUuid = UUID.randomUUID();
+        String simSourceId = "test_gin_" + playerId;
+        MaxHealthModifierManager mgr = new MaxHealthModifierManager();
+        try {
+            maxHpAttr.setBaseValue(80.0D);
+            // 同步挂一条 +40 瞬态属性修饰: 若实现误用含修饰的 baseValue(inst)=120 而非 getBaseValue()=80, 会错算出帽 120。
+            maxHpAttr.addTransientModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(
+                    fakeGinModifierUuid, "test.sim.gin", 40.0D,
+                    net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.ADDITION));
+            com.miningdim.combat.PlayerBonusMaxHealthCap.registerSource(
+                    simSourceId, p -> p.getUUID().equals(playerId) ? 40.0D : 0.0D);
+
+            UUID empress = UUID.randomUUID();
+            UUID hierophant = UUID.randomUUID();
+            mgr.apply(player, empress, 50.0D, 50.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "已有金酒 +40 (base=80, 帽=80) 时女皇 +50 必须被钳至 +40, 实得 " + mgr.aggregateDelta(player));
+
+            mgr.apply(player, hierophant, 60.0D, 60.0D, 0.0D);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "总帽已满时教皇 +60 必须被钳至 0 (塔罗总计维持 +40), 实得 " + mgr.aggregateDelta(player));
+            helper.assertTrue(Math.abs(maxHpAttr.getValue() - 160.0D) < 0.001D,
+                    "base 80 + 金酒 40 + 塔罗 40 必须等于 160 (不超过 base * 2.0), 实得 " + maxHpAttr.getValue());
+
+            // 负向来源边界 1: 撤掉塔罗后先挂 -20 再挂 +50 -> 按 positiveAggregate=0 钳至 +40, 移除 -20 后不穿帽。
+            mgr.remove(player);
+            UUID debuff = UUID.randomUUID();
+            UUID buff = UUID.randomUUID();
+            mgr.apply(player, debuff, -20.0D, 0.0D, 20.0D);
+            mgr.apply(player, buff, 50.0D, 50.0D, 0.0D);
+            mgr.remove(player, debuff);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "负向来源移除后塔罗总加成不得击穿全局帽 (期望 40), 实得 " + mgr.aggregateDelta(player));
+
+            // 负向来源边界 2: 已有正 +40 后再挂 -20 (净 +20) 并试图再挂 +50 -> 仍按正向之和 40 钳至 0, 负到期不穿帽。
+            UUID debuff2 = UUID.randomUUID();
+            UUID buff2 = UUID.randomUUID();
+            mgr.apply(player, debuff2, -20.0D, 0.0D, 20.0D);
+            mgr.apply(player, buff2, 50.0D, 50.0D, 0.0D);
+            mgr.remove(player, debuff2);
+            helper.assertTrue(Math.abs(mgr.aggregateDelta(player) - 40.0D) < 0.001D,
+                    "正+40/负-20/再正+50 于负向移除后仍不得击穿全局帽 (期望 40), 实得 " + mgr.aggregateDelta(player));
+        } finally {
+            com.miningdim.combat.PlayerBonusMaxHealthCap.unregisterSource(simSourceId);
+            mgr.remove(player);
+            if (maxHpAttr.getModifier(fakeGinModifierUuid) != null) {
+                maxHpAttr.removeModifier(fakeGinModifierUuid);
+            }
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void maxHealthRemoveNotifiesCrossJobCapListeners(GameTestHelper helper) {
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        UUID playerId = player.getUUID();
+        net.minecraft.world.entity.ai.attributes.AttributeInstance maxHpAttr = player.getAttribute(Attributes.MAX_HEALTH);
+        double prevBase = maxHpAttr.getBaseValue();
+        String listenerId = "test_listener_" + playerId;
+        int[] notified = {0};
+        MaxHealthModifierManager mgr = new MaxHealthModifierManager();
+        try {
+            maxHpAttr.setBaseValue(80.0D);
+            com.miningdim.combat.PlayerBonusMaxHealthCap.registerChangeListener(listenerId, (changed, sp) -> {
+                if (sp.getUUID().equals(playerId)
+                        && com.miningdim.combat.PlayerBonusMaxHealthCap.SOURCE_TAROT.equals(changed)) {
+                    notified[0]++;
+                }
+            });
+
+            UUID s1 = UUID.randomUUID();
+            mgr.apply(player, s1, 60.0D, 60.0D, 0.0D);
+            helper.assertTrue(notified[0] == 0, "apply 不应误触发移除回补通知");
+            mgr.remove(player, s1);
+            helper.assertTrue(notified[0] == 1,
+                    "单源 remove 后必须触发 1 次 SOURCE_TAROT 变更通知, 实得 " + notified[0]);
+
+            // 全清路径: 有修饰时触发 1 次, 已空时不再重复触发。
+            UUID s2 = UUID.randomUUID();
+            mgr.apply(player, s2, 30.0D, 30.0D, 0.0D);
+            mgr.remove(player);
+            helper.assertTrue(notified[0] == 2, "全清 remove 后应再触发 1 次通知, 实得 " + notified[0]);
+            mgr.remove(player);
+            helper.assertTrue(notified[0] == 2, "空态 remove 不得重复触发通知, 实得 " + notified[0]);
+        } finally {
+            com.miningdim.combat.PlayerBonusMaxHealthCap.unregisterChangeListener(listenerId);
+            mgr.remove(player);
+            maxHpAttr.setBaseValue(prevBase);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /** server-lifecycle-statics-04: 停服清理仅清每存档运行态, 保留 TarotRuntime 进程级绑定供单人二次进档复用。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "tarot_lifecycle_statics")
+    public static void onServerStoppingPreservesTarotRuntimeBinding(GameTestHelper helper) {
+        TarotCooldownManager prevCooldown = TarotRuntime.cooldown();
+        TarotCastManager prevCast = TarotRuntime.castManager();
+        ScheduledEffectManager prevScheduler = TarotRuntime.scheduler();
+        MaxHealthModifierManager prevMaxHp = TarotRuntime.maxHealth();
+        com.miningdim.job.tarot.card.TarotCardLoader prevLoader = TarotRuntime.cardLoader();
+        TarotEffectEngine prevEngine = TarotRuntime.effectEngine();
+        com.miningdim.job.tarot.pack.PackGachaService prevGacha = TarotRuntime.gacha();
+        com.miningdim.job.tarot.craft.TarotCraftService prevCraft = TarotRuntime.craft();
+        try {
+            new TarotSystem().onServerStopping(
+                    new net.minecraftforge.event.server.ServerStoppingEvent(helper.getLevel().getServer()));
+            helper.assertTrue(TarotRuntime.cardLoader() == prevLoader,
+                    "onServerStopping 后 TarotRuntime.cardLoader() 必须保持原进程级绑定");
+        } finally {
+            TarotRuntime.init(prevCooldown, prevCast, prevScheduler, prevMaxHp,
+                    prevLoader, prevEngine, prevGacha, prevCraft);
+        }
+        helper.succeed();
+    }
+
+    /** stub-sweep-04: 校验 22 张大阿卡纳竖版卡面贴图资源均打包完整 (不引用客户端 Screen 类)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void allTwentyTwoTarotCardFaceTexturesExist(GameTestHelper helper) {
+        for (int id = 0; id < TarotArcana.COUNT; id++) {
+            String path = String.format("/assets/miningdim/textures/gui/tarot/cards/%02d.png", id);
+            helper.assertTrue(TarotArcana.class.getResource(path) != null,
+                    "缺少塔罗卡面贴图资源: " + path);
+        }
+        helper.succeed();
+    }
+
+    /** job-tarot-10: 创建卡牌写入指纹；缺指纹旧牌与指纹失配热重载牌经 inventoryTick 自动刷新；匹配时保持 F073 零反序列化跳过；client appendHoverText 不校验指纹。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void cardTooltipCacheRefreshesWhenFingerprintMissingOrMismatched(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            long liveFp = TarotRuntime.cardLoader().dataFingerprint();
+            helper.assertTrue(liveFp != 0L, "服务端重载后 TarotCardLoader.dataFingerprint() 应非零");
+
+            ItemStack stack = TarotCardItem.create(
+                    TarotRegistry.TAROT_CARD.get(), 0, TarotQuality.R, true, player.getUUID());
+            CompoundTag tag = stack.getOrCreateTag();
+            helper.assertTrue(tag.getLong("EffectTooltipFingerprint") == liveFp,
+                    "create() 必须把当前数据包指纹写入 NBT");
+
+            // 1. 兼容旧档: 缺 EffectTooltipFingerprint 且缓存为旧文本 -> inventoryTick 自动重写并补齐指纹。
+            net.minecraft.nbt.ListTag legacyList = new net.minecraft.nbt.ListTag();
+            legacyList.add(net.minecraft.nbt.StringTag.valueOf("{\"text\":\"legacy-stale\"}"));
+            tag.put("EffectTooltip", legacyList);
+            tag.putInt("EffectTooltipVersion", 1);
+            tag.remove("EffectTooltipFingerprint");
+            stack.inventoryTick(level, player, 0, false);
+            helper.assertTrue(tag.getLong("EffectTooltipFingerprint") == liveFp,
+                    "缺指纹旧牌 inventoryTick 后应补写当前指纹");
+            helper.assertFalse("{\"text\":\"legacy-stale\"}".equals(
+                    tag.getList("EffectTooltip", net.minecraft.nbt.Tag.TAG_STRING).getString(0)),
+                    "缺指纹旧牌的旧缓存文案必须被刷新");
+
+            // 2. 数据包热重载: 指纹失配 -> inventoryTick 自动重写并更新指纹。
+            net.minecraft.nbt.ListTag staleList = new net.minecraft.nbt.ListTag();
+            staleList.add(net.minecraft.nbt.StringTag.valueOf("{\"text\":\"reloaded-stale\"}"));
+            tag.put("EffectTooltip", staleList);
+            tag.putLong("EffectTooltipFingerprint", liveFp ^ 0x55AA55AAL);
+            stack.inventoryTick(level, player, 0, false);
+            helper.assertTrue(tag.getLong("EffectTooltipFingerprint") == liveFp,
+                    "指纹失配的卡牌 inventoryTick 后应更新为当前指纹");
+            helper.assertFalse("{\"text\":\"reloaded-stale\"}".equals(
+                    tag.getList("EffectTooltip", net.minecraft.nbt.Tag.TAG_STRING).getString(0)),
+                    "指纹失配的旧缓存文案必须被刷新");
+
+            // 3. 稳态匹配: 指纹一致时 inventoryTick 直接跳过 (保留 F073 零反序列化热路径)。
+            net.minecraft.nbt.ListTag steadyList = new net.minecraft.nbt.ListTag();
+            steadyList.add(net.minecraft.nbt.StringTag.valueOf("{\"text\":\"cached-steady\"}"));
+            tag.put("EffectTooltip", steadyList);
+            stack.inventoryTick(level, player, 0, false);
+            helper.assertTrue("{\"text\":\"cached-steady\"}".equals(
+                    tag.getList("EffectTooltip", net.minecraft.nbt.Tag.TAG_STRING).getString(0)),
+                    "指纹一致时 inventoryTick 不应重复重写缓存");
+
+            // 4. 专用服务器客户端兜底: appendHoverText 不校验指纹 (客户端 loader 指纹为 0)。
+            tag.putLong("EffectTooltipFingerprint", liveFp ^ 1L);
+            List<net.minecraft.network.chat.Component> tooltip = new ArrayList<>();
+            TarotRegistry.TAROT_CARD.get().appendHoverText(
+                    stack, null, tooltip, net.minecraft.world.item.TooltipFlag.NORMAL);
+            boolean sawCached = tooltip.stream().anyMatch(c -> "cached-steady".equals(c.getString()));
+            helper.assertTrue(sawCached, "appendHoverText 必须保留服务端同步的 NBT 缓存而不校验客户端指纹");
+        } finally {
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
     }
 
 }

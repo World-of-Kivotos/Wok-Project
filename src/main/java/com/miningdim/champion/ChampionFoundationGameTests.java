@@ -412,4 +412,28 @@ public final class ChampionFoundationGameTests {
         }
         helper.succeed();
     }
+
+    /** server-lifecycle-statics-04: 停服清理仅清每存档静态账本, 保留 ChampionSpawnSeam 进程级绑定。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "champion_lifecycle_statics")
+    public static void onServerStoppingPreservesChampionSpawnSeamBinding(GameTestHelper helper) {
+        boolean wasBound = ChampionSpawnSeam.isBound();
+        try {
+            if (!wasBound) {
+                ChampionSpawnSeam.bind(new ChampionPromoter());
+            }
+            new ChampionSystem().onServerStopping(
+                    new net.minecraftforge.event.server.ServerStoppingEvent(helper.getLevel().getServer()));
+            helper.assertTrue(ChampionSpawnSeam.isBound(),
+                    "onServerStopping 后 ChampionSpawnSeam.isBound() 必须仍为 true");
+        } finally {
+            if (wasBound) {
+                if (!ChampionSpawnSeam.isBound()) {
+                    ChampionSpawnSeam.bind(new ChampionPromoter());
+                }
+            } else {
+                ChampionSpawnSeam.unbind();
+            }
+        }
+        helper.succeed();
+    }
 }

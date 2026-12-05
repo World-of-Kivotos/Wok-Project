@@ -150,6 +150,56 @@ public final class MarketDaoSqlite implements MarketDao {
     }
 
     @Override
+    public List<ListingRow> listingsBySellerPage(UUID seller, String statusOrNull, int offset, int limit) {
+        boolean hasStatus = statusOrNull != null && !statusOrNull.isEmpty();
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, seller_uuid, seller_name, item_id, item_nbt, count, unit_price, currency, created_at, status "
+                        + "FROM listings WHERE seller_uuid = ?");
+        if (hasStatus) {
+            sql.append(" AND status = ?");
+        }
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?");
+        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            int p = 1;
+            ps.setString(p++, seller.toString());
+            if (hasStatus) {
+                ps.setString(p++, statusOrNull);
+            }
+            ps.setInt(p++, limit);
+            ps.setInt(p, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<ListingRow> out = new ArrayList<>();
+                while (rs.next()) {
+                    out.add(mapListing(rs));
+                }
+                return out;
+            }
+        } catch (SQLException e) {
+            throw new MarketStoreException("listingsBySellerPage failed", e);
+        }
+    }
+
+    @Override
+    public int countListingsBySeller(UUID seller, String statusOrNull) {
+        boolean hasStatus = statusOrNull != null && !statusOrNull.isEmpty();
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM listings WHERE seller_uuid = ?");
+        if (hasStatus) {
+            sql.append(" AND status = ?");
+        }
+        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+            ps.setString(1, seller.toString());
+            if (hasStatus) {
+                ps.setString(2, statusOrNull);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new MarketStoreException("countListingsBySeller failed", e);
+        }
+    }
+
+    @Override
     public boolean markSold(long id) {
         // 条件 UPDATE: 仅 ACTIVE 行可转 SOLD; 受影响行 = 0 表示已被并发抢/非 ACTIVE (供 B rollback+退款)。
         final String sql = "UPDATE listings SET status = 'SOLD' WHERE id = ? AND status = 'ACTIVE'";

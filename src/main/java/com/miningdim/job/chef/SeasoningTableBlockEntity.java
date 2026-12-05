@@ -150,6 +150,25 @@ public final class SeasoningTableBlockEntity extends BlockEntity implements Menu
         super(ChefBlockEntities.SEASONING_TABLE.get(), pos, state);
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        BlockPos primaryPos = worldPosition;
+        serverLevel.getServer().execute(() -> {
+            if (isRemoved() || level != serverLevel || !serverLevel.isLoaded(primaryPos)) {
+                return;
+            }
+            BlockState current = serverLevel.getBlockState(primaryPos);
+            if (current.getBlock() instanceof SeasoningTableBlock table
+                    && !current.getValue(SeasoningTableBlock.SECONDARY)) {
+                table.repairSecondaryOnLoad(serverLevel, primaryPos, current);
+            }
+        });
+    }
+
     public ItemStackHandler inputSlots() {
         return inputSlots;
     }
@@ -408,12 +427,8 @@ public final class SeasoningTableBlockEntity extends BlockEntity implements Menu
         // 一次小游戏只做一份 (Chef_Job_DesignSpec 7.5 反挂机), 盖章份数与 XP/经济 sink 严格 1:1 (见 produceSingleDish)。
         produceSingleDish(inputSlots, operator, operatorUUID, achieved, effects);
 
-        // 消耗一份调料 (有则扣)。
-        ItemStack seasoning = inputSlots.getStackInSlot(SeasoningMenu.SLOT_SEASONING);
-        if (!seasoning.isEmpty()) {
-            seasoning.shrink(1);
-            inputSlots.setStackInSlot(SeasoningMenu.SLOT_SEASONING, seasoning);
-        }
+        // 消耗一份调料 (有则扣, 带容器余料则返还空容器)。
+        consumeSeasoningWithRemainder(inputSlots, operator);
 
         // 谁做谁得经验 (按达成品质; 经共享 LevelingService 每日衰减软上限入账, 厨师不自实现衰减)。
         ChefXpHandler.award(operator, achieved);
@@ -449,6 +464,30 @@ public final class SeasoningTableBlockEntity extends BlockEntity implements Menu
         slots.setStackInSlot(SeasoningMenu.SLOT_INPUT, input);
         if (!operator.getInventory().add(result)) {
             operator.drop(result, false);
+        }
+    }
+
+    /**
+     * 消耗一份有效调料并返还容器余料 (如蜂蜜瓶 -> 玻璃瓶、番茄酱 -> 碗)。
+     * 仅消耗 {@link SeasoningTag#isSeasoning} 物品，避免上一次返还留在调料槽里的空容器在下一道菜被误扣。
+     * 扣完后槽位为空则将容器直接放回调料槽；槽内仍有剩余调料则交给操作者背包，背包满则掉落在操作者脚下。
+     */
+    static void consumeSeasoningWithRemainder(ItemStackHandler slots, ServerPlayer operator) {
+        ItemStack seasoning = slots.getStackInSlot(SeasoningMenu.SLOT_SEASONING);
+        if (seasoning.isEmpty() || !SeasoningTag.isSeasoning(seasoning)) {
+            return;
+        }
+        ItemStack remainder = seasoning.hasCraftingRemainingItem()
+                ? seasoning.getCraftingRemainingItem()
+                : ItemStack.EMPTY;
+        seasoning.shrink(1);
+        if (seasoning.isEmpty() && !remainder.isEmpty()) {
+            slots.setStackInSlot(SeasoningMenu.SLOT_SEASONING, remainder);
+            return;
+        }
+        slots.setStackInSlot(SeasoningMenu.SLOT_SEASONING, seasoning.isEmpty() ? ItemStack.EMPTY : seasoning);
+        if (!remainder.isEmpty() && !operator.getInventory().add(remainder)) {
+            operator.drop(remainder, false);
         }
     }
 

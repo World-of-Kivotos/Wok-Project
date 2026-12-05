@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraftforge.energy.IEnergyStorage;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -91,6 +92,9 @@ public final class PowerCellBlock extends Block implements EntityBlock {
         if (player.isShiftKeyDown()) {
             chargeHeldItem(cell, player.getItemInHand(hand));
             return InteractionResult.CONSUME;
+        }
+        if (serverPlayer instanceof FakePlayer) {
+            return InteractionResult.PASS;
         }
         NetworkHooks.openScreen(serverPlayer, cell, buffer -> buffer.writeBlockPos(pos));
         return InteractionResult.CONSUME;

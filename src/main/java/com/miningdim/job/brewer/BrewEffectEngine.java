@@ -147,7 +147,8 @@ public final class BrewEffectEngine {
     /** 喝闪耀酒固化永久层: 按年份加层 (封顶 5) 并据新层重挂该酒类永久特殊。月光满层另固化良性词条。 */
     private static void applyBrilliantLayer(ServerPlayer player, WineType type, double vintage) {
         if (!BrewerRuntime.isReady()) {
-            return; // 运行期未装配 (极端时序): 不固化, 临时效果已发不受影响。
+            throw new IllegalStateException(
+                    "BrewerRuntime not initialized when applying brilliant wine layer for " + type);
         }
         BrewBuffStore store = BrewBuffStore.get(player.server.overworld());
         int before = store.layers(player.getUUID(), type);

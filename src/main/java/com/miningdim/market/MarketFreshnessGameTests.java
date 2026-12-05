@@ -363,9 +363,11 @@ public final class MarketFreshnessGameTests {
     @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
     public static void tradablePreviewAndPlaceAgreeOnFreshness(GameTestHelper helper) {
         FreshnessConfig.Mode previousMode = FreshnessConfig.MODE.get();
+        int previousMinimum = FreshnessConfig.MARKET_MIN_REMAINING_HOURS.get();
         Fixture fx = Fixture.open(helper);
         FreshnessConfig.MODE.set(FreshnessConfig.Mode.ON);
         try {
+            FreshnessConfig.MARKET_MIN_REMAINING_HOURS.set(6);
             ServerPlayer seller = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
             long now = fx.engine.nowMinute();
             EconomyServices.economyService().grant(seller, Currency.CREDIT, 1_000L);
@@ -387,8 +389,18 @@ public final class MarketFreshnessGameTests {
                     "剩 10 小时仍然能挂 (只是提示), 实得 " + warnPreview.get("reasonCode"));
             helper.assertTrue(warnPreview.get("freshWarning").getAsBoolean(),
                     "预判也要给出「可能来不及卖出」的提示");
+            FreshnessConfig.MARKET_MIN_REMAINING_HOURS.set(12);
+            JsonObject stricter = handle(MarketActions.TRADABLE, seller, slotPayload(1));
+            helper.assertTrue(!stricter.get("tradable").getAsBoolean()
+                            && stricter.get("reason").getAsString().contains("12 小时"),
+                    "提高门槛后，预览应拒绝同一件食物并显示 12 小时");
+            WebUiBusinessException refused = expectRejection(helper, fx.engine, seller, 1);
+            helper.assertTrue(WebUiErrorCodes.FRESHNESS_TOO_SHORT.equals(refused.errorCode())
+                            && "12".equals(refused.params().get("minimumHours")),
+                    "实际上架也应按 12 小时拒绝并返回门槛");
             helper.succeed();
         } finally {
+            FreshnessConfig.MARKET_MIN_REMAINING_HOURS.set(previousMinimum);
             fx.close();
             FreshnessConfig.MODE.set(previousMode);
         }

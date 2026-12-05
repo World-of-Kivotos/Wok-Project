@@ -56,8 +56,9 @@ public final class TrapDisguiseConverter {
     /**
      * 扫本区块全部 trap_ore 换伪装矿并登记。每 section 先 palette 预检; 命中 section 内逐格换皮 + 登记。
      * 有实际转换才 {@code setUnsaved(true)} (伪装落盘, 下次加载预检即跳过, 保证幂等且不重复随机化)。
+     * 包级可见供同包 GameTest 直调验证。
      */
-    private void convertChunk(ServerLevel level, ChunkAccess chunk, Difficulty difficulty) {
+    void convertChunk(ServerLevel level, ChunkAccess chunk, Difficulty difficulty) {
         TrapOreBlock trapOreBlock = (TrapOreBlock) ModBlocks.TRAP_ORE.get();
         LevelChunkSection[] sections = chunk.getSections();
         TrapRegistry registry = TrapRegistry.get(level);

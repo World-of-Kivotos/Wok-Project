@@ -51,8 +51,9 @@ public final class AgentEnhancedReward {
      */
     public static long extraCreditRaw(int agentLevel, int star) {
         requireStar(star);
+        long basePerStar = AgentBountyConfig.enhancedCreditPerStar();
         double multiplier = AgentSkillTable.enhancedRewardMultiplier(agentLevel);
-        double raw = (double) star * CREDIT_BASE_PER_STAR * multiplier;
+        double raw = (double) star * basePerStar * multiplier;
         return (long) Math.floor(raw);
     }
 

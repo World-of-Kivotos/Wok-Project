@@ -8,6 +8,7 @@ import com.miningdim.job.engineer.NanoEffect;
 import com.miningdim.job.engineer.NanoNbt;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -32,7 +33,9 @@ public final class NanoReactorHandler {
 
     @SubscribeEvent
     public void onLivingDeath(LivingDeathEvent event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
+        // 与 NanoShieldHandler / PlasmaShieldHandler / 原版图腾对齐: 放行 /kill 与虚空伤害，避免管理员指令失效或白烧 CD/耐久。
+        if (!(event.getEntity() instanceof ServerPlayer player)
+                || event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
             return;
         }
         // 至少一件穿戴中护甲带图腾效果才触发。

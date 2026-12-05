@@ -1,5 +1,6 @@
 package com.miningdim.job.brewer;
 
+import com.miningdim.combat.PlayerBonusMaxHealthCap;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
@@ -90,12 +91,7 @@ public final class GinMaxHealthManager {
      * @return 金酒本次实际可施加的额外最大生命 (>=0)
      */
     public static double clampToGlobalCap(double desired, double otherBonus, double base) {
-        double globalCap = base * BrewerConfig.GLOBAL_BONUS_MAX_HEALTH_CAP_PCT.get();
-        double remaining = globalCap - Math.max(0.0D, otherBonus);
-        if (remaining <= 0.0D) {
-            return 0.0D;
-        }
-        return Math.max(0.0D, Math.min(desired, remaining));
+        return PlayerBonusMaxHealthCap.clampRemaining(desired, base, otherBonus, 0.0D);
     }
 
     private static void removeFrom(AttributeInstance inst) {

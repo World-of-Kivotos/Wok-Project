@@ -317,8 +317,8 @@ public final class ChampionSizeHandler {
         state.premonitionLanding = landing;
         state.premonitionEndTick = nowTick + PREMONITION_TICKS;
         emitPremonitionParticles(level, landing);
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("size-guard premon {} stuck -> landing=[{},{},{}] in={}t",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("size-guard premon {} stuck -> landing=[{},{},{}] in={}t",
                     mob.getType().getDescriptionId(),
                     landing.getX(), landing.getY(), landing.getZ(), PREMONITION_TICKS);
         }
@@ -407,8 +407,8 @@ public final class ChampionSizeHandler {
         state.guardCdEndTick = nowTick + GUARD_CD_TICKS;
         state.consecutiveBlockedScans = 0;
         state.lastTouchedTick = nowTick;
-        if (ChampionDiagnostics.shouldTrace(mob)) {
-            LOGGER.info("size-guard blink {} to [{},{},{}]", mob.getType().getDescriptionId(),
+        if (ChampionDiagnostics.shouldTrace(LOGGER, mob)) {
+            LOGGER.debug("size-guard blink {} to [{},{},{}]", mob.getType().getDescriptionId(),
                     String.format("%.1f", lx), String.format("%.1f", ly), String.format("%.1f", lz));
         }
     }

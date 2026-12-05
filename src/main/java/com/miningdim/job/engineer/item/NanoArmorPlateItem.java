@@ -1,5 +1,7 @@
 package com.miningdim.job.engineer.item;
 
+import com.miningdim.job.engineer.NanoEffect;
+import com.miningdim.job.engineer.NanoEffectTooltipFormatter;
 import com.miningdim.job.engineer.NanoNbt;
 import com.miningdim.job.engineer.NanoRepair;
 import com.miningdim.job.engineer.NanoTier;
@@ -15,6 +17,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -65,12 +68,25 @@ public final class NanoArmorPlateItem extends Item {
         plate.shrink(1);
         serverPlayer.awardStat(Stats.ITEM_USED.get(this));
         serverPlayer.containerMenu.broadcastChanges();
+        EnumSet<NanoEffect> effects = NanoNbt.effects(target);
         if (result.durabilityRestored() > 0) {
-            serverPlayer.displayClientMessage(Component.translatable(
-                    "message.miningdim.engineer.repair.done", target.getHoverName(), result.durabilityRestored()), true);
+            if (!effects.isEmpty()) {
+                serverPlayer.displayClientMessage(Component.translatable(
+                        "message.miningdim.engineer.repair.done_with_effect",
+                        target.getHoverName(),
+                        result.durabilityRestored(),
+                        NanoEffectTooltipFormatter.formatEffectNames(effects)), true);
+            } else {
+                serverPlayer.displayClientMessage(Component.translatable(
+                        "message.miningdim.engineer.repair.done",
+                        target.getHoverName(),
+                        result.durabilityRestored()), true);
+            }
         } else {
             serverPlayer.displayClientMessage(Component.translatable(
-                    "message.miningdim.engineer.repair.rerolled", target.getHoverName()), true);
+                    "message.miningdim.engineer.repair.rerolled",
+                    target.getHoverName(),
+                    NanoEffectTooltipFormatter.formatEffectNames(effects)), true);
         }
         return InteractionResultHolder.success(plate);
     }

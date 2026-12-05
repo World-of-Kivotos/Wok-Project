@@ -96,9 +96,18 @@ public final class GunsmithAssemblyMenu extends AbstractMiningMenu {
     }
 
     @Override
+    public boolean stillValid(Player player) {
+        if (!super.stillValid(player)) {
+            return false;
+        }
+        return !(player instanceof ServerPlayer serverPlayer) || blockEntity.canAccess(serverPlayer);
+    }
+
+    @Override
     public boolean clickMenuButton(Player player, int id) {
         return id == BUTTON_START_ASSEMBLY
                 && player instanceof ServerPlayer serverPlayer
+                && blockEntity.canAccess(serverPlayer)
                 && blockEntity.tryStartAssembly(serverPlayer);
     }
 

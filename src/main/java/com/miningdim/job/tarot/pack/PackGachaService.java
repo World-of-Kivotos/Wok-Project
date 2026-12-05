@@ -62,10 +62,11 @@ public final class PackGachaService {
      * 计派生包个数 (几何收敛)。委派至显式参数重载 {@link #openAdvanced(ServerPlayer, RandomSource, int, double, double, int)}。
      */
     public OpenResult openAdvanced(ServerPlayer player, RandomSource rng) {
+        TarotConfig.ValidatedSnapshot snap = TarotConfig.snapshot();
         return openAdvanced(player, rng,
-                TarotConfig.ADVANCED_DRAW_COUNT.get(),
+                snap.advancedDrawCount(),
                 TarotConfig.ADVANCED_SSR_CHANCE.get(),
-                TarotConfig.ADVANCED_DERIVED_CHANCE.get(),
+                snap.advancedDerivedChance(),
                 TarotConfig.PITY_SSR_PACKS.get());
     }
 
@@ -132,12 +133,16 @@ public final class PackGachaService {
 
     /**
      * 给牌或转碎片 (spec 第七章重复牌转碎片, F079 复核修正口径): 玩家在持久化账本里对同 cardId+quality 的净额
-     * 是否 > 0, 或背包 (含副手) 已持有同 cardId+quality, 或本包已发过同 cardId, 三者任一命中都不发重复牌, 改记
-     * {@link TarotConfig#DUPLICATE_SHARD_REFUND} 张碎片返还; 否则发牌并记入本包已发集合与账本净额。
+     * 是否 > 0, 或背包 (含副手) 已持有同 cardId+quality, 或本包已发过同 cardId+quality, 三者任一命中都不发
+     * 重复牌, 改记 {@link TarotConfig#DUPLICATE_SHARD_REFUND} 张碎片返还; 否则发牌并记入本包已发集合与账本净额。
      *
-     * 品质独立: R 已持不挡同 cardId 的 SSR 首次判重 (账本 key 含 quality)。playerOwnsCard 保留不删 —— 它是
-     * op /give 等绕过账本发放的牌的兜底: 玩家手里确实有同 cardId+quality 的牌, 即便账本从没记过 (未经
-     * PackGachaService/TarotShardExchange/TarotCraftMenu 发放), 命中它这一分支时顺带 markCollected 补录。
+     * 重复分支只发碎片不发真牌, 不得递增账本净额, 否则每次重复都会把净额永久虚高 +1、打出唯一真牌后仍被永久
+     * 判重锁死 (job-tarot-01)。唯一例外是 op /give 等绕过账本发放的牌: 账本尚未记录 ({@code !inLedger}) 且
+     * 背包确实持有 ({@code playerOwnsCard}) 时仅补录一次, 后续重复不再递增。
+     *
+     * 品质独立: R 已持不挡同 cardId 的 SSR 首次判重; {@code grantedThisPack} 与
+     * {@link TarotPackSavedData} 保持同一 {@code cardId * 8 + quality.ordinal()} 键口径 (共 5 档, ordinal &lt; 8),
+     * 避免高级包同包抽到同 cardId 不同品质被误判重复。
      *
      * @return 本次因重复转出的碎片数 (0 = 发了真牌)
      */
@@ -145,15 +150,18 @@ public final class PackGachaService {
                                      TarotQuality quality, boolean upright,
                                      List<ItemStack> out, Set<Integer> grantedThisPack) {
         UUID id = player.getUUID();
-        boolean duplicate = savedData.hasCollected(id, cardId, quality)
-                || playerOwnsCard(player, cardId, quality)
-                || grantedThisPack.contains(cardId);
+        int packKey = cardId * 8 + quality.ordinal();
+        boolean inLedger = savedData.hasCollected(id, cardId, quality);
+        boolean ownsCard = !inLedger && playerOwnsCard(player, cardId, quality);
+        boolean duplicate = inLedger || ownsCard || grantedThisPack.contains(packKey);
         if (duplicate) {
-            savedData.markCollected(id, cardId, quality);
+            if (ownsCard) {
+                savedData.markCollected(id, cardId, quality);
+            }
             return TarotConfig.DUPLICATE_SHARD_REFUND.get();
         }
         out.add(makeCard(player, cardId, quality, upright));
-        grantedThisPack.add(cardId);
+        grantedThisPack.add(packKey);
         savedData.markCollected(id, cardId, quality);
         return 0;
     }

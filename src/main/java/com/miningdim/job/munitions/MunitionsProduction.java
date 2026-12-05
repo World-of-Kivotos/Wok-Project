@@ -95,14 +95,14 @@ public final class MunitionsProduction {
      * 所有人都只会造大口径, 小口径彻底死掉。
      *
      * @param level 军火商等级 (决定提炼是否解锁, 进而决定基础批发数)
-     * @return 该等级下每批料的电费 (FE)
+     * @return 该等级下每批料的电费 (FE); {@code fePerRifleEquivalentRound == 0} 时返回 0 (关闭电力闸门)
      */
     public static int feCostPerBatch(int level) {
         int baseRounds = MunitionsLevels.isRefineUnlocked(level)
                 ? MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get()
                 : MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get();
-        return Math.max(1, saturatedProduct(baseRounds,
-                MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.get()));
+        return saturatedProduct(baseRounds,
+                MunitionsConfig.FE_PER_RIFLE_EQUIVALENT_ROUND.get());
     }
 
     /**
@@ -175,9 +175,9 @@ public final class MunitionsProduction {
             return Result.NONE; // 料不足一批: 不产 (先查后扣, 杜绝白产)。
         }
 
-        // 门 4: 电力能撑的最大批数。电不足不是停产而是减产 —— 这正是"电不够就一颗一颗慢慢造"。
+        // 门 4: 电力能撑的最大批数 (feCostPerBatch == 0 表示配置关闭电力闸门, 不限批且不除零)。
         int feCostPerBatch = feCostPerBatch(level);
-        long maxBatchesByPower = (long) availableFe / feCostPerBatch;
+        long maxBatchesByPower = feCostPerBatch == 0 ? Long.MAX_VALUE : (long) availableFe / feCostPerBatch;
 
         // 四门取最小, 折算到 "整批"。先把时间门/缓冲门换成 "允许的最大批数" (向下取整)。
         long maxBatchesByTime = theoryCaliberRounds / perBatchRounds;

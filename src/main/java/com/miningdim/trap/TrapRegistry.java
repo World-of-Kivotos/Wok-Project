@@ -11,6 +11,7 @@ import net.minecraft.world.level.saveddata.SavedData;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -135,6 +136,35 @@ public final class TrapRegistry extends SavedData {
     public boolean isRevealed(UUID player, BlockPos pos) {
         Set<Long> set = revealed.get(player);
         return set != null && set.contains(pos.asLong());
+    }
+
+    /** 玩家登出时清理其纯内存揭示缓存 (不触发 setDirty)。 */
+    public void forgetPlayer(UUID player) {
+        if (player != null) {
+            revealed.remove(player);
+        }
+    }
+
+    /** 清空落入指定 chunk 的全部玩家揭示缓存 (实例重置时调, 不触发 setDirty); 返回被清条目数。 */
+    public int clearRevealedInChunk(ChunkPos chunkPos) {
+        long target = chunkPos.toLong();
+        int removed = 0;
+        Iterator<Map.Entry<UUID, Set<Long>>> it = revealed.entrySet().iterator();
+        while (it.hasNext()) {
+            Set<Long> positions = it.next().getValue();
+            Iterator<Long> pit = positions.iterator();
+            while (pit.hasNext()) {
+                long packed = pit.next();
+                if (ChunkPos.asLong(BlockPos.getX(packed) >> 4, BlockPos.getZ(packed) >> 4) == target) {
+                    pit.remove();
+                    removed++;
+                }
+            }
+            if (positions.isEmpty()) {
+                it.remove();
+            }
+        }
+        return removed;
     }
 
     // ---- 序列化 (仅陷阱身份; 揭示态不落盘) ----

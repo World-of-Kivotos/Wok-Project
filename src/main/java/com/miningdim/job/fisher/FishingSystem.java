@@ -52,8 +52,8 @@ public final class FishingSystem implements Subsystem {
         OreFishingItems.register(modBus);
         OreSoupEffects.register(modBus, forgeBus);
         ModLoadingContext.get().registerConfig(ModConfig.Type.SERVER, OreFishingConfig.SPEC, "miningdim-fishing.toml");
-        modBus.addListener((ModConfigEvent.Loading event) -> validateConfig(event.getConfig()));
-        modBus.addListener((ModConfigEvent.Reloading event) -> validateConfig(event.getConfig()));
+        modBus.addListener((ModConfigEvent.Loading event) -> onConfigLoading(event.getConfig()));
+        modBus.addListener((ModConfigEvent.Reloading event) -> onConfigReloading(event.getConfig()));
         modBus.addListener(this::onCommonSetup);
         modBus.addListener(this::onCreativeTab);
         forgeBus.register(this);
@@ -64,9 +64,15 @@ public final class FishingSystem implements Subsystem {
         event.enqueueWork(FishingJournalNetwork::register);
     }
 
-    private void validateConfig(ModConfig config) {
+    private void onConfigLoading(ModConfig config) {
         if (config.getSpec() == OreFishingConfig.SPEC) {
             OreFishingConfig.validate();
+        }
+    }
+
+    private void onConfigReloading(ModConfig config) {
+        if (config.getSpec() == OreFishingConfig.SPEC) {
+            OreFishingConfig.reload();
         }
     }
 

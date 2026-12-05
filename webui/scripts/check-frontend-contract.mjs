@@ -697,6 +697,297 @@ runCheck(
 )
 
 // ============================================================
+// 13. [C-85] 开箱结果未知时必须留住 openingId, 只有服务端明确裁定才清
+// ============================================================
+//
+// 这条守卫钉的是一个**没有任何编译器能发现**的方向错误: 关屏 -5 / 超时 -2 / 看门狗 -102 这三种失败
+// 都不带业务信封, 而"没有业务信封"曾被当成"服务端没受理, 可以换新流水号"。真相相反 —— 请求早已发到
+// 服务端且可能已经落账, 换新流水号的下一次点击就是第二笔收费 + 第二件资产。
+// 判据是可执行的: 把 classifyOpenOutcome 的兜底改回 abandoned, 或把 catch 的判据改回布尔取反, 本条必挂。
+
+runCheck(
+  'C85-case-unknown-outcome-keeps-opening-id',
+  'CasePage.tsx: 无业务裁定的 case.open 失败裁为 unknown 并留住 openingId, 只有 abandoned 才清',
+  () => {
+    const caseText = requireFile('pages/CasePage.tsx')
+
+    const classifyBody = extractFunctionBody(caseText, 'classifyOpenOutcome')
+    assert.ok(
+      classifyBody,
+      'CasePage.tsx 里找不到 function classifyOpenOutcome (裁定被改名或内联了? 请同步本守卫, 不要放宽断言)',
+    )
+    // 兜底必须落在 unknown 一侧: 函数体最后一条 return 就是它。
+    assert.match(
+      classifyBody,
+      /return 'unknown'\s*\n\s*}$/,
+      "classifyOpenOutcome 的兜底 return 必须是 'unknown' (C-85: 没有业务信封 != 服务端没落账)",
+    )
+    // charged / abandoned 只能由业务信封裁出, 故这两个字面量都必须与 error.business 出现在同一条语句里。
+    const verdictLine = /error\.business\.retrySameOpeningId \? 'charged' : 'abandoned'/
+    assert.match(
+      classifyBody,
+      verdictLine,
+      "classifyOpenOutcome 里 'charged'/'abandoned' 必须直接由 error.business.retrySameOpeningId 裁出 (C-85)",
+    )
+    assert.equal(
+      findOccurrences(classifyBody, "'unknown'").length,
+      1,
+      "classifyOpenOutcome 里 'unknown' 只应出现在兜底那一处 (C-85: 多一处即说明兜底被分支化了)",
+    )
+
+    // 旧判据 (view.retrySameOpeningId) 不得回潮: 去注释后全文只剩 classifyOpenOutcome 里读业务字段那一处。
+    const retryFieldHits = findOccurrences(caseText, 'retrySameOpeningId')
+    assert.deepEqual(
+      retryFieldHits.length,
+      1,
+      `CasePage.tsx 里 retrySameOpeningId 应只在 classifyOpenOutcome 内出现 1 次, 实得 ${String(
+        retryFieldHits.length,
+      )} 处 (行 ${retryFieldHits.join(', ')}) —— 多出来的那处多半是把布尔判据又接回了失败分支 (C-85)`,
+    )
+
+    // 失败分支清流水号必须以 abandoned 为唯一判据。
+    assert.match(
+      caseText,
+      /view\.openOutcome === 'abandoned'\s*\)\s*\{\s*setRetryOpeningId\(null\)/,
+      "case.open 的 catch 必须只在 view.openOutcome === 'abandoned' 时 setRetryOpeningId(null) (C-85)",
+    )
+    // 全文只允许两处清空: 开箱成功一处、abandoned 一处。多出来的第三处就是新开的漏洞。
+    const clearHits = findOccurrences(caseText, 'setRetryOpeningId(null)')
+    assert.deepEqual(
+      clearHits.length,
+      2,
+      `setRetryOpeningId(null) 应恰好 2 处 (成功后 1 处 + abandoned 1 处), 实得 ${String(
+        clearHits.length,
+      )} 处 (行 ${clearHits.join(', ')}) (C-85)`,
+    )
+    return `classifyOpenOutcome 兜底为 unknown; setRetryOpeningId(null) 恰好落在行 ${clearHits.join(', ')}`
+  },
+)
+
+// ============================================================
+// 14. [webui-frontend-01] 市场浏览页必须接线 market.categoryItems 懒加载、可编辑搜索与 PAGE_SIZE=20
+// ============================================================
+
+runCheck(
+  'webui-frontend-01-market-category-items',
+  'BrowsePage.tsx 必须引用 market.categoryItems 懒加载叶子、去掉只读 onRequestEdit 且 actions.ts 已登记',
+  () => {
+    const actionsText = requireFile('lib/actions.ts')
+    assert.ok(
+      actionsText.includes("'market.categoryItems'"),
+      "lib/actions.ts 的 SERVER_ACTIONS 必须登记 'market.categoryItems'",
+    )
+    const browseText = requireFile('pages/market/BrowsePage.tsx')
+    const hits = findOccurrences(browseText, "'market.categoryItems'")
+    assert.ok(
+      hits.length >= 1,
+      "pages/market/BrowsePage.tsx 必须调用 'market.categoryItems' 懒加载分类骨架叶子",
+    )
+    assert.equal(
+      findOccurrences(browseText, 'onRequestEdit').length,
+      0,
+      'pages/market/BrowsePage.tsx 搜索框不得再传 onRequestEdit 锁死只读',
+    )
+    assert.match(
+      browseText,
+      /const\s+PAGE_SIZE\s*=\s*20\b/,
+      'pages/market/BrowsePage.tsx 的 PAGE_SIZE 应为 20',
+    )
+    return `BrowsePage.tsx 命中 'market.categoryItems' ${String(hits.length)} 次 (行 ${hits.join(', ')}), onRequestEdit 0 次, PAGE_SIZE=20`
+  },
+)
+
+// ============================================================
+// 15. [webui-frontend-05] pages/** 至少一处引用 economy.priceTable
+// ============================================================
+
+runCheck(
+  'webui-frontend-05-economy-price-table-wired',
+  'pages/** 下至少一处调用 economy.priceTable 展示高价矿收购价',
+  () => {
+    const pagesDir = path.join(SRC_ROOT, 'pages')
+    const matchedFiles = []
+    for (const file of allFiles) {
+      if (!file.startsWith(pagesDir + path.sep)) {
+        continue
+      }
+      const hits = findOccurrences(contents.get(file), "'economy.priceTable'")
+      if (hits.length > 0) {
+        matchedFiles.push(`${toRel(file)} (行 ${hits.join(', ')})`)
+      }
+    }
+    assert.ok(
+      matchedFiles.length >= 1,
+      "pages/** 下没有任何文件引用 'economy.priceTable' (高价矿收购价入口缺失)",
+    )
+    return `命中 ${String(matchedFiles.length)} 处: ${matchedFiles.join('; ')}`
+  },
+)
+
+// ============================================================
+// 16. [webui-frontend-10] SERVER_ACTIONS 与 Java WebUiServerDispatcher 注册表零差对齐
+// ============================================================
+
+function walkJavaProdFiles(dir) {
+  const out = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === 'testutil') {
+        continue
+      }
+      out.push(...walkJavaProdFiles(full))
+      continue
+    }
+    if (entry.name.endsWith('.java') && !entry.name.endsWith('GameTests.java')) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+const JAVA_SRC_ROOT = path.resolve(SCRIPT_DIR, '..', '..', 'src', 'main', 'java')
+
+runCheck(
+  'webui-frontend-10-server-actions-parity',
+  'lib/actions.ts 的 SERVER_ACTIONS 与 Java 生产 WebUiServerDispatcher.register 注册表完全一致',
+  () => {
+    const actionsText = requireFile('lib/actions.ts')
+    const arrayMatch = actionsText.match(/export\s+const\s+SERVER_ACTIONS\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)
+    assert.ok(arrayMatch, 'lib/actions.ts 中找不到 export const SERVER_ACTIONS = [...] as const')
+    const tsList = [...arrayMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1])
+    const tsSet = new Set(tsList)
+    assert.equal(tsSet.size, tsList.length, 'lib/actions.ts 的 SERVER_ACTIONS 存在重复项')
+
+    const javaFiles = walkJavaProdFiles(JAVA_SRC_ROOT)
+    assert.ok(javaFiles.length > 0, `Java 源码目录下无文件: ${JAVA_SRC_ROOT}`)
+
+    const constMap = new Map()
+    const strippedByFile = new Map()
+    for (const file of javaFiles) {
+      const stripped = stripComments(readFileSync(file, 'utf8'))
+      strippedByFile.set(file, stripped)
+      const className = path.basename(file, '.java')
+      const constRe =
+        /(?:public\s+|private\s+|protected\s+)?static\s+final\s+String\s+([A-Z0-9_]+)\s*=\s*"([^"]+)"\s*;/g
+      let match
+      while ((match = constRe.exec(stripped)) !== null) {
+        constMap.set(`${className}.${match[1]}`, match[2])
+      }
+    }
+
+    const javaSet = new Set()
+    const unresolved = []
+    for (const file of javaFiles) {
+      const stripped = strippedByFile.get(file)
+      const className = path.basename(file, '.java')
+      const regRe = /WebUiServerDispatcher\.register\s*\(\s*([^,\s]+)\s*,/g
+      let match
+      while ((match = regRe.exec(stripped)) !== null) {
+        const arg = match[1]
+        if (arg.startsWith('"') && arg.endsWith('"')) {
+          javaSet.add(arg.slice(1, -1))
+        } else if (arg.includes('.')) {
+          const resolved = constMap.get(arg)
+          if (resolved !== undefined) {
+            javaSet.add(resolved)
+          } else {
+            unresolved.push(`${className}:${arg}`)
+          }
+        } else {
+          const resolved = constMap.get(`${className}.${arg}`)
+          if (resolved !== undefined) {
+            javaSet.add(resolved)
+          } else {
+            unresolved.push(`${className}:${arg}`)
+          }
+        }
+      }
+    }
+
+    const districtNamesFile = path.join(
+      JAVA_SRC_ROOT,
+      'com',
+      'miningdim',
+      'district',
+      'core',
+      'DistrictActionNames.java',
+    )
+    const districtStripped = strippedByFile.get(districtNamesFile)
+    assert.ok(districtStripped !== undefined, '找不到 DistrictActionNames.java')
+    for (const m of districtStripped.matchAll(/static\s+final\s+String\s+[A-Z0-9_]+\s*=\s*"([^"]+)"\s*;/g)) {
+      javaSet.add(m[1])
+    }
+
+    assert.equal(
+      unresolved.length,
+      0,
+      `存在无法静态解析的 WebUiServerDispatcher.register 参数: ${unresolved.join(', ')}`,
+    )
+    const onlyInTs = [...tsSet].filter((a) => !javaSet.has(a)).sort()
+    const onlyInJava = [...javaSet].filter((a) => !tsSet.has(a)).sort()
+    assert.equal(
+      onlyInTs.length === 0 && onlyInJava.length === 0,
+      true,
+      `SERVER_ACTIONS 与 Java 注册表不一致: 仅前端=[${onlyInTs.join(', ')}] 仅后端=[${onlyInJava.join(', ')}]`,
+    )
+    return `SERVER_ACTIONS 与 Java 注册表完全一致 (${String(tsSet.size)} == ${String(javaSet.size)})`
+  },
+)
+
+// ============================================================
+// 17. [webui-frontend-10] HubPanelId / HUB_PANEL_META 与 Java HubWebUiActions.PANEL_IDS 键集相等
+// ============================================================
+
+runCheck(
+  'webui-frontend-10-hub-panel-ids-parity',
+  'lib/panels.ts 的 HUB_PANEL_META 键集与 Java HubWebUiActions.PANEL_IDS 完全一致',
+  () => {
+    const panelsText = requireFile('lib/panels.ts')
+    const metaMatch = panelsText.match(
+      /export\s+const\s+HUB_PANEL_META\s*:\s*Record<HubPanelId,\s*HubPanelMeta>\s*=\s*\{([\s\S]*?)\n\}/,
+    )
+    assert.ok(metaMatch, 'lib/panels.ts 中找不到 export const HUB_PANEL_META')
+    const tsKeys = [...metaMatch[1].matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*:\s*\{/gm)].map((m) => m[1])
+    const tsSet = new Set(tsKeys)
+    assert.equal(tsSet.size, tsKeys.length, 'lib/panels.ts 的 HUB_PANEL_META 存在重复键')
+
+    const typesText = requireFile('lib/types.ts')
+    const unionMatch = typesText.match(/export\s+type\s+HubPanelId\s*=([\s\S]*?)(?:\n\n|\nexport\s)/)
+    assert.ok(unionMatch, 'lib/types.ts 中找不到 export type HubPanelId')
+    const typeKeys = new Set([...unionMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]))
+
+    const hubJavaFile = path.join(
+      JAVA_SRC_ROOT,
+      'com',
+      'miningdim',
+      'webui',
+      'server',
+      'HubWebUiActions.java',
+    )
+    const hubJava = stripComments(readFileSync(hubJavaFile, 'utf8'))
+    const javaMatch = hubJava.match(/PANEL_IDS\s*=\s*List\.of\s*\(([\s\S]*?)\)/)
+    assert.ok(javaMatch, 'HubWebUiActions.java 中找不到 PANEL_IDS = List.of(...)')
+    const javaKeys = [...javaMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])
+    const javaSet = new Set(javaKeys)
+
+    const onlyInMeta = [...tsSet].filter((k) => !javaSet.has(k)).sort()
+    const onlyInJava = [...javaSet].filter((k) => !tsSet.has(k)).sort()
+    const onlyInType = [...typeKeys].filter((k) => !javaSet.has(k)).sort()
+    const missingInType = [...javaSet].filter((k) => !typeKeys.has(k)).sort()
+    assert.equal(
+      onlyInMeta.length === 0 &&
+        onlyInJava.length === 0 &&
+        onlyInType.length === 0 &&
+        missingInType.length === 0,
+      true,
+      `面板 ID 漂移: meta多=[${onlyInMeta.join(', ')}] java多=[${onlyInJava.join(', ')}] type多=[${onlyInType.join(', ')}] type缺=[${missingInType.join(', ')}]`,
+    )
+    return `HUB_PANEL_META / HubPanelId / HubWebUiActions.PANEL_IDS 三方一致 (${String(javaSet.size)} 键)`
+  },
+)
+
+// ============================================================
 // 汇总输出
 // ============================================================
 

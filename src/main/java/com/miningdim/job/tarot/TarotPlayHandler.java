@@ -8,6 +8,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.items.ItemHandlerHelper;
 
 import java.util.UUID;
@@ -29,6 +30,9 @@ public final class TarotPlayHandler {
      * @return true 已打出 (效果应用 + 消耗 + 经验); false 被某道闸门拒绝 (无副作用)。
      */
     public static boolean tryPlay(ServerLevel level, ServerPlayer player, ItemStack stack, InteractionHand hand) {
+        if (player instanceof FakePlayer) {
+            return false;
+        }
         // 牌效表未加载完成 (重载前/失败): 拒绝并提示, 不抛 (玩家侧友好), 装配问题由 loader 重载边界报。
         if (!TarotRuntime.cardLoader().isLoaded()) {
             player.displayClientMessage(Component.translatable("message.miningdim.tarot.not_ready"), true);

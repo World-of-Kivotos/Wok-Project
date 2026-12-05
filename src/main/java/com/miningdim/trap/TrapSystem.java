@@ -5,7 +5,9 @@ import com.miningdim.core.MiningServices;
 import com.miningdim.core.Subsystem;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.LogicalSide;
@@ -46,7 +48,10 @@ public final class TrapSystem implements Subsystem {
     /** 反应窗口延迟任务队列: 到 dueTick 时在主线程执行 (动态陷阱预警后落地)。瞬态, 不持久化。 */
     private final List<DelayedTask> delayedTasks = new ArrayList<>();
 
-    /** 上次 danger 评估的 server game time, 用于按 dangerEvalIntervalTicks 降频 (DG-4)。 */
+    /**
+     * 上次 danger 评估的 server game time, 用于按 dangerEvalIntervalTicks 降频 (DG-4)。
+     * Long.MIN_VALUE 是"本进程从未评估过"的哨兵, 读取处必须显式判等后再相减 (见 {@link #onLevelTick})。
+     */
     private long lastEvalTick = Long.MIN_VALUE;
 
     @Override
@@ -104,7 +109,11 @@ public final class TrapSystem implements Subsystem {
         return EMPTY_PLACEMENT;
     }
 
-    /** 实例释放/重置时清运行期状态 (静态陷阱已无缓存表可清; 动态引擎节流状态照清)。 */
+    /**
+     * 实例释放/重置时清运行期状态 (静态陷阱已无缓存表可清; 动态引擎节流状态照清)。
+     * 故意不碰 {@link #lastEvalTick}: 它是整个矿山维度共用的降频时钟 (DG-4), 与单个实例无关;
+     * 若随实例重置回写哨兵, 频繁重置就能把全局评估周期压成每 tick 一次。
+     */
     public void invalidate(long instanceId) {
         dynamicEngine.onInstanceReleased(instanceId);
     }
@@ -116,6 +125,14 @@ public final class TrapSystem implements Subsystem {
         synchronized (delayedTasks) {
             delayedTasks.add(new DelayedTask(dueTick, task));
         }
+    }
+
+    /**
+     * 上次 danger 评估的 server game time (GameTest 断言首次评估已放行 / 降频仍生效用);
+     * Long.MIN_VALUE 即本进程尚未评估过。
+     */
+    long lastEvalTick() {
+        return lastEvalTick;
     }
 
     /** 当前挂起的反应窗口延迟任务数 (GameTest 断言陷阱触发已入调度队列用; 非致死过滤/幽灵条目不入队则计数不变)。 */
@@ -148,7 +165,11 @@ public final class TrapSystem implements Subsystem {
         runDueDelayedTasks(gameTime);
 
         int evalInterval = MiningServices.config().dangerEvalIntervalTicks();
-        if (gameTime - lastEvalTick < evalInterval) {
+        // 与 DynamicTrapEngine.cooldownAllows 同一口径: lastEvalTick == Long.MIN_VALUE 表示"从未评估过"直接放行。
+        // 【关键】严禁去掉哨兵判直接写 gameTime - lastEvalTick < evalInterval: Long.MIN_VALUE 与任何现实正
+        // gameTime 相减整数溢出成大负数 -> 恒 < 周期 -> 首次永不放行 -> 时间戳永停哨兵 -> 三类动态陷阱永久死锁。
+        // 内层冷却已按此修过 (DynamicTrapEngine.cooldownAllows), 本外层门是同根因的漏网。
+        if (lastEvalTick != Long.MIN_VALUE && gameTime - lastEvalTick < evalInterval) {
             return; // DG-4 降频
         }
         lastEvalTick = gameTime;
@@ -160,6 +181,22 @@ public final class TrapSystem implements Subsystem {
             }
             dynamicEngine.evaluateInstance(serverLevel, state, server, gameTime);
         });
+    }
+
+    /** 玩家登出时回收矿山维度陷阱揭示缓存, 防止 revealed 表随在线历史无限增长。 */
+    @SubscribeEvent
+    public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.getServer();
+        if (server == null) {
+            return;
+        }
+        ServerLevel mining = server.getLevel(MiningConstants.MINING_LEVEL);
+        if (mining != null) {
+            TrapRegistry.get(mining).forgetPlayer(player.getUUID());
+        }
     }
 
     private void runDueDelayedTasks(long gameTime) {

@@ -27,6 +27,8 @@ import net.minecraftforge.energy.IEnergyStorage;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.util.List;
+
 /**
  * 线缆网络的 GameTest。拓扑/缓冲用直接放置/破坏线缆断言并网与拆网及全网共享缓冲; 热学用合成端点 (无需注册测试方块)
  * 驱动真实 settle 循环, 断言"持续满载->网温升->有效吞吐降->撤载冷却回升"这条过载降效闭环端到端成立。
@@ -640,7 +642,12 @@ public final class EnergyCableGameTests {
         helper.assertTrue(manager.discardedBufferFe() - baseline == 1_536L,
                 "随最后一根线缆消失的 1536 FE 必须精确记进弃电账，实得 "
                         + (manager.discardedBufferFe() - baseline));
-        helper.succeed();
+        // Forge may still hold the removed block entities in its next-tick load queue.
+        helper.runAfterDelay(2, () -> {
+            helper.assertTrue(manager.debugNetworkSize(aAbs) == 0 && manager.debugNetworkSize(cAbs) == 0,
+                    "延迟加载回调不可将已拆除的线缆重新并网");
+            helper.succeed();
+        });
     }
 
     /**
@@ -1207,5 +1214,181 @@ public final class EnergyCableGameTests {
         public boolean canReceive() {
             return true;
         }
+    }
+
+    /**
+     * power-06 回归: 模拟区块加载后 Forge 将新方块实体入队 freshBlockEntities，
+     * 同 tick 线缆被拆除为空气后，下一 tick 延迟执行的 onLoad 必须跳过，既不抛异常也不写入幽灵网络。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "energy_cable_discard")
+    public static void staleQueuedCableOnLoadAfterRemovalDoesNotRejoinNetwork(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos rel = new BlockPos(1, 1, 1);
+        BlockPos abs = helper.absolutePos(rel);
+        helper.setBlock(rel, Blocks.AIR);
+
+        BlockState copper = PowerRegistry.CABLES.get(ConductorMaterial.COPPER).get().defaultBlockState();
+        helper.setBlock(rel, copper);
+        BlockEntity raw = level.getBlockEntity(abs);
+        helper.assertTrue(raw instanceof EnergyCableBlockEntity, "放置铜缆后必须存在 EnergyCableBlockEntity");
+        EnergyCableBlockEntity stale = (EnergyCableBlockEntity) raw;
+
+        level.addFreshBlockEntities(List.of(stale));
+        helper.setBlock(rel, Blocks.AIR);
+
+        helper.runAfterDelay(2, () -> {
+            helper.assertTrue(manager.debugNetworkSize(abs) == 0,
+                    "已拆除线缆的延迟 onLoad 不得把坐标重新并入网络，实得大小 " + manager.debugNetworkSize(abs));
+            helper.succeed();
+        });
+    }
+
+    /**
+     * power-06 回归: 铜缆入队 freshBlockEntities 后同 tick 被替换为铁缆，
+     * 延迟 onLoad 发现 getBlockEntity(pos) != this 时必须跳过，不得用旧铜缆材质覆盖新铁缆网络容量。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = "energy_cable_discard")
+    public static void staleQueuedCableOnLoadAfterReplacementDoesNotOverwriteNewCable(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos rel = new BlockPos(1, 1, 1);
+        BlockPos abs = helper.absolutePos(rel);
+        helper.setBlock(rel, Blocks.AIR);
+
+        BlockState copper = PowerRegistry.CABLES.get(ConductorMaterial.COPPER).get().defaultBlockState();
+        BlockState iron = PowerRegistry.CABLES.get(ConductorMaterial.IRON).get().defaultBlockState();
+        helper.setBlock(rel, copper);
+        BlockEntity raw = level.getBlockEntity(abs);
+        helper.assertTrue(raw instanceof EnergyCableBlockEntity, "放置铜缆后必须存在 EnergyCableBlockEntity");
+        EnergyCableBlockEntity stale = (EnergyCableBlockEntity) raw;
+
+        level.addFreshBlockEntities(List.of(stale));
+        helper.setBlock(rel, iron);
+        helper.assertTrue(level.getBlockEntity(abs) != stale, "同刻替换为铁缆后方块实体实例必须已更换");
+
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertTrue(manager.debugNetworkSize(abs) == 1,
+                        "替换后的铁缆必须维持单节点网络，实得大小 " + manager.debugNetworkSize(abs));
+                EnergyNetworkSnapshot snap = manager.snapshotAt(abs).orElseThrow();
+                helper.assertTrue(snap.bufferCapacityFe() == 256,
+                        "旧铜缆延迟 onLoad 不得覆盖铁缆 256 FE 缓冲口径，实得 " + snap.bufferCapacityFe());
+            } finally {
+                helper.setBlock(rel, Blocks.AIR);
+            }
+            helper.succeed();
+        });
+    }
+
+    /** power-05: 邻格位于未加载区块时登记 pendingByChunk，区块加载回调唤醒标脏并入活跃集于下 tick 重扫。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY,
+            batch = "energy_cable_pending_chunk", timeoutTicks = 40)
+    public static void unloadedNeighbourChunkRegistersPendingAndChunkLoadWakesRescan(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos farCable = new BlockPos(16_000, 64, 15);
+        BlockPos unloadedNeighbour = farCable.south();
+        net.minecraft.world.level.ChunkPos targetChunk = new net.minecraft.world.level.ChunkPos(unloadedNeighbour);
+        helper.assertFalse(level.hasChunkAt(unloadedNeighbour),
+                "前提校验: 目标邻格区块应处于未加载状态 " + targetChunk);
+
+        manager.addCable(farCable, ConductorMaterial.IRON);
+        Runnable cleanup = () -> manager.removeCable(farCable);
+        helper.runAfterDelay(1, () -> {
+            try {
+                helper.assertFalse(manager.debugEndpointsDirtyAt(farCable), "首轮结算后 endpointsDirty 应清零");
+                helper.assertFalse(manager.debugNetworkActiveAt(farCable), "无端点网络首轮结算后应退出活跃集");
+                helper.assertTrue(manager.debugIsPendingChunk(targetChunk, farCable),
+                        "遇到未加载邻格时必须将邻格区块登记到 pendingByChunk");
+
+                manager.onChunkLoaded(targetChunk);
+                helper.assertFalse(manager.debugIsPendingChunk(targetChunk, farCable),
+                        "onChunkLoaded 消费后应从 pendingByChunk 移除该区块");
+                helper.assertTrue(manager.debugEndpointsDirtyAt(farCable),
+                        "onChunkLoaded 必须将等待网络置 endpointsDirty=true");
+                helper.assertTrue(manager.debugNetworkActiveAt(farCable),
+                        "onChunkLoaded 必须将等待网络重新加入 activeNetworks");
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertFalse(manager.debugEndpointsDirtyAt(farCable),
+                        "被唤醒网络在下一 tick 必须实际执行端点重扫");
+                helper.assertTrue(manager.debugIsPendingChunk(targetChunk, farCable),
+                        "若邻格区块仍未加载，重扫后应重新登记等待");
+            } finally {
+                cleanup.run();
+            }
+            helper.assertFalse(manager.debugIsPendingChunk(targetChunk, farCable),
+                    "拆除最后一根线缆后 pendingByChunk 不得残留旧网");
+            helper.succeed();
+        });
+    }
+
+    /** power-05: 合网吞并 other 与拆网移除旧网时必须同步摘净 pendingByChunk，防止旧网引用泄漏。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY,
+            batch = "energy_cable_pending_chunk", timeoutTicks = 40)
+    public static void mergeAndSplitPurgeStaleNetworksFromPendingChunkMap(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        EnergyNetworkManager manager = EnergyNetworkManager.get(level);
+        BlockPos cableA = new BlockPos(16_032, 64, 15);
+        BlockPos cableMid = new BlockPos(16_033, 64, 15);
+        BlockPos cableB = new BlockPos(16_034, 64, 15);
+        net.minecraft.world.level.ChunkPos targetChunk = new net.minecraft.world.level.ChunkPos(cableA.south());
+        helper.assertFalse(level.hasChunkAt(cableA.south()),
+                "前提校验: 邻格区块应未加载 " + targetChunk);
+
+        manager.addCable(cableA, ConductorMaterial.IRON);
+        manager.addCable(cableB, ConductorMaterial.IRON);
+        Runnable cleanup = () -> {
+            manager.removeCable(cableMid);
+            manager.removeCable(cableA);
+            manager.removeCable(cableB);
+        };
+        helper.runAfterDelay(1, () -> {
+            try {
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 2,
+                        "两张独立网络应各自登记等待邻格区块, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+                manager.addCable(cableMid, ConductorMaterial.IRON);
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 1,
+                        "合网吞并 other 后必须立即摘除被合并旧网, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+        helper.runAfterDelay(2, () -> {
+            try {
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 1,
+                        "合网重扫后应保持 1 张等待网络, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+                manager.removeCable(cableMid);
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 0,
+                        "拆网时必须立即摘净旧网 pendingByChunk 映射, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+        helper.runAfterDelay(3, () -> {
+            try {
+                helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 2,
+                        "拆网后的两个新分量重扫后应重新登记 2 张网络, 实得 "
+                                + manager.debugPendingNetworkCountForChunk(targetChunk));
+            } finally {
+                cleanup.run();
+            }
+            helper.assertTrue(manager.debugPendingNetworkCountForChunk(targetChunk) == 0,
+                    "全部线缆移除后 pendingByChunk 必须归零, 实得 "
+                            + manager.debugPendingNetworkCountForChunk(targetChunk));
+            helper.succeed();
+        });
     }
 }

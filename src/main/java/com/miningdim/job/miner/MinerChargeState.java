@@ -42,6 +42,12 @@ public final class MinerChargeState {
      */
     private long chainHeldUntilTick = Long.MIN_VALUE;
 
+    /**
+     * 上一次被受理的连锁预览请求的 server game time ({@link Long#MIN_VALUE} = 本 state 建立后尚未受理过)。
+     * 与 {@link #chainHeldUntilTick} 同为瞬态, 随整个 state 在死亡/登出/换维度被 remove, 故无需单独清零。
+     */
+    private long lastChainPreviewTick = Long.MIN_VALUE;
+
     /** 进行中的脱险读条起算 tick (Long.MIN_VALUE = 未在读条)。 */
     private long evacuateChannelStartTick = Long.MIN_VALUE;
     /** 读条打断判定用的起始位置。 */
@@ -221,6 +227,23 @@ public final class MinerChargeState {
     /** 连锁按住激活的失效 tick (测试/诊断用; 从未按住为 {@link Long#MIN_VALUE})。 */
     public long chainHeldUntilTick() {
         return chainHeldUntilTick;
+    }
+
+    // ---- 连锁预览受理闸 (每玩家最小间隔) ----
+
+    /**
+     * 距上次受理连锁预览是否已满 {@link MinerConstants#CHAIN_PREVIEW_MIN_REQUEST_INTERVAL_TICKS} tick。
+     *
+     * 写成 {@code now >= last + interval} 而非 {@code now - last >= interval}: 后者在 last 仍是
+     * {@link Long#MIN_VALUE} 时溢出成负数, 会把"从未受理过"误判成"还没到间隔", 首个请求即被吞掉。
+     */
+    public boolean chainPreviewReady(long now) {
+        return now >= lastChainPreviewTick + MinerConstants.CHAIN_PREVIEW_MIN_REQUEST_INTERVAL_TICKS;
+    }
+
+    /** 登记一次已受理的连锁预览请求 (在做世界读取之前调, 使被拒的请求同样占掉本 tick 的名额)。 */
+    public void markChainPreviewHandled(long now) {
+        this.lastChainPreviewTick = now;
     }
 
     // ---- 脱险读条 ----

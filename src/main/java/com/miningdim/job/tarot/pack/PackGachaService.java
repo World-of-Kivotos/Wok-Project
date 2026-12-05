@@ -62,10 +62,11 @@ public final class PackGachaService {
      * 计派生包个数 (几何收敛)。委派至显式参数重载 {@link #openAdvanced(ServerPlayer, RandomSource, int, double, double, int)}。
      */
     public OpenResult openAdvanced(ServerPlayer player, RandomSource rng) {
+        TarotConfig.ValidatedSnapshot snap = TarotConfig.snapshot();
         return openAdvanced(player, rng,
-                TarotConfig.ADVANCED_DRAW_COUNT.get(),
+                snap.advancedDrawCount(),
                 TarotConfig.ADVANCED_SSR_CHANCE.get(),
-                TarotConfig.ADVANCED_DERIVED_CHANCE.get(),
+                snap.advancedDerivedChance(),
                 TarotConfig.PITY_SSR_PACKS.get());
     }
 

@@ -445,7 +445,7 @@ public final class MarketFreshnessGameTests {
             stampWithRemaining(recent, now, -(24L * 60L));
             long recentId = insertListing(fx.dao, seller, recent, 1, now);
 
-            MarketRottenSweep.resetForTest();
+            MarketRottenSweep.reset();
             int closed = MarketRottenSweep.tick(fx.dao, helper.getLevel().getServer(), 1_000L, now);
             helper.assertTrue(closed == 1, "只该关掉烂满 30 天的那一单, 实得 " + closed);
             helper.assertTrue(MarketRottenSweep.STATUS_EXPIRED.equals(fx.dao.findListing(ancientId).status()),
@@ -453,9 +453,18 @@ public final class MarketFreshnessGameTests {
             helper.assertTrue("ACTIVE".equals(fx.dao.findListing(recentId).status()),
                     "刚烂一天的不许被关 (它还有撤单挽回的余地), 实得 " + fx.dao.findListing(recentId).status());
 
-            // 节流: 间隔没到就再跑一次, 什么都不做。
+            // 用确实可关闭的挂单区分节流和空扫描。
+            long nextId = insertListing(fx.dao, seller, ancient.copy(), 1, now);
             helper.assertTrue(MarketRottenSweep.tick(fx.dao, helper.getLevel().getServer(), 1_100L, now) == 0,
                     "没到巡检间隔不许再扫一遍");
+
+            // 只调用市场的停服钩子，避免向运行中的测试服广播关服事件。
+            // 新局从低 tick 和第一页开始。若沿用旧时间或旧游标，都会漏掉这笔挂单。
+            var server = helper.getLevel().getServer();
+            new MarketSubsystem().onServerStopped(new net.minecraftforge.event.server.ServerStoppedEvent(server));
+            helper.assertTrue(MarketRottenSweep.tick(fx.dao, server, 1L, now) == 1
+                            && MarketRottenSweep.STATUS_EXPIRED.equals(fx.dao.findListing(nextId).status()),
+                    "重进存档后首轮巡检应从头关闭到期挂单");
 
             // 登录通知的口径: 已腐烂的 ACTIVE 挂单算 1 条 (被关掉的那条不算 —— 它已经不是挂单了)。
             helper.assertTrue(MarketRottenSweep.rottenOfSeller(fx.dao, seller.getUUID(), now).size() == 1,
@@ -469,6 +478,7 @@ public final class MarketFreshnessGameTests {
             }
             helper.succeed();
         } finally {
+            MarketRottenSweep.reset();
             fx.close();
             FreshnessConfig.MODE.set(previousMode);
         }

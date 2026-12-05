@@ -10,7 +10,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -26,7 +25,7 @@ import org.slf4j.LoggerFactory;
  * 生命周期 (服务端单连接契合 SQLite 单写者):
  *  - {@link ServerStartingEvent}: 在统一库连接 ({@link MiningStore}, 已于 ServerAboutToStart 开好并完成 schema
  *    迁移) 上构 DAO 与 {@link MarketEngine}, 经 {@link MarketServices} 注入门面。
- *  - {@link ServerStoppingEvent}: {@link MarketServices#reset} 清引用防跨存档脏引用; 连接【不在此关闭】,
+ *  - {@link ServerStoppedEvent}: 清理市场引用和巡检状态，避免跨存档沿用; 连接【不在此关闭】,
  *    它是全服共享的, 归存储子系统在 ServerStopped 统一释放。
  *  - {@link PlayerEvent.PlayerLoggedInEvent}: {@link MarketEngine#settlePendingOnLogin} 结清离线期 pending_payout。
  *
@@ -40,7 +39,7 @@ public final class MarketSubsystem implements Subsystem {
     /** 本子系统建在统一连接上的 DAO; 连接的开关不归本子系统。 */
     private MarketDaoSqlite dao;
 
-    /** 服务端实例 (低频巡检要用它查"卖家在不在线"以决定要不要当场通知); ServerStopping 时清掉。 */
+    /** 服务端实例 (低频巡检要用它查"卖家在不在线"以决定要不要当场通知); ServerStopped 时清掉。 */
     private MinecraftServer server;
 
     @Override
@@ -73,6 +72,7 @@ public final class MarketSubsystem implements Subsystem {
     public void onServerStopped(ServerStoppedEvent event) {
         // 迁至 ServerStoppedEvent: 崩服路径同样清理，且关服登出钩子仍可访问门面 (server-lifecycle-statics-05)。
         MarketServices.reset();
+        MarketRottenSweep.reset();
         this.dao = null;
         this.server = null;
     }

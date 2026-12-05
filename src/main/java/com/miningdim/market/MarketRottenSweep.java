@@ -143,8 +143,8 @@ public final class MarketRottenSweep {
         return closed;
     }
 
-    /** 仅供用例复位巡检节流与游标 (生产代码不调)。 */
-    static void resetForTest() {
+    /** 关服时清空本局游标和计时，避免下一局沿用旧服的 tick。 */
+    static void reset() {
         cursor = 0;
         lastSweepTick = Long.MIN_VALUE;
     }

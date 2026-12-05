@@ -81,8 +81,7 @@ public final class FishingReloadAtomicityMinorGameTests {
                 List.of(earlier, catalog),
                 Runnable::run,
                 Runnable::run,
-                CompletableFuture.completedFuture(Unit.INSTANCE),
-                false);
+                CompletableFuture.completedFuture(Unit.INSTANCE));
 
         helper.assertTrue(instance.done().isCompletedExceptionally(),
                 "包含未知物品的钓鱼体型文件必须在 SimpleReloadInstance prepare 阶段令整次重载失败");

@@ -50,19 +50,17 @@ public final class TarotReloadPrepareMinorGameTests {
                 List.of(loader, failingSibling),
                 Runnable::run,
                 Runnable::run,
-                CompletableFuture.completedFuture(Unit.INSTANCE),
-                false);
+                CompletableFuture.completedFuture(Unit.INSTANCE));
         helper.assertTrue(failed.done().isCompletedExceptionally(), "同批监听器 prepare 失败时整次重载必须失败");
         helper.assertTrue(loader.dataFingerprint() == 0L && !loader.isLoaded(),
                 "后置监听器 prepare 失败时, TarotCardLoader 不得提前 apply 更新牌表或指纹");
 
         ReloadInstance succeeded = SimpleReloadInstance.of(
                 resources,
-                List.of(loader),
+                List.<PreparableReloadListener>of(loader),
                 Runnable::run,
                 Runnable::run,
-                CompletableFuture.completedFuture(Unit.INSTANCE),
-                false);
+                CompletableFuture.completedFuture(Unit.INSTANCE));
         helper.assertFalse(succeeded.done().isCompletedExceptionally(), "正常内置数据包重载应成功");
         helper.assertTrue(loader.isLoaded() && loader.dataFingerprint() != 0L,
                 "正常重载后 TarotCardLoader 应加载全部 22 张牌并生成非零 FNV-1a 指纹");

@@ -21,7 +21,10 @@ import java.util.List;
 import java.util.Map;
 
 /** 服务器数据包是图鉴目录的唯一来源；缺失的可选 MOD 不进入完成度分母 (prepare 阶段解析校验, apply 原子替换)。 */
-public final class FishingJournalCatalog extends SimplePreparableReloadListener<Map<ResourceLocation, FishingJournalEntry>> {
+public final class FishingJournalCatalog extends SimplePreparableReloadListener<FishingJournalCatalog.Prepared> {
+    public record Prepared(Map<ResourceLocation, FishingJournalEntry> entries) {
+    }
+
     public static final int MAX_ENTRIES = 512;
     public static final int MAX_TEXT_KEY = 128;
     public static final FishingJournalCatalog INSTANCE = new FishingJournalCatalog();
@@ -47,16 +50,16 @@ public final class FishingJournalCatalog extends SimplePreparableReloadListener<
     }
 
     @Override
-    protected Map<ResourceLocation, FishingJournalEntry> prepare(ResourceManager resources, ProfilerFiller profiler) {
+    protected Prepared prepare(ResourceManager resources, ProfilerFiller profiler) {
         Map<ResourceLocation, JsonElement> parsed = new HashMap<>();
         SimpleJsonResourceReloadListener.scanDirectory(resources, DIRECTORY, GSON, parsed);
         return parseAll(parsed);
     }
 
     @Override
-    protected void apply(Map<ResourceLocation, FishingJournalEntry> prepared,
+    protected void apply(Prepared prepared,
                          ResourceManager resources, ProfilerFiller profiler) {
-        entries = prepared;
+        entries = prepared.entries();
         LOGGER.info("Loaded {} fishing journal entries", entries.size());
     }
 
@@ -66,7 +69,7 @@ public final class FishingJournalCatalog extends SimplePreparableReloadListener<
         apply(parseAll(parsed), resources, profiler);
     }
 
-    private static Map<ResourceLocation, FishingJournalEntry> parseAll(Map<ResourceLocation, JsonElement> parsed) {
+    private static Prepared parseAll(Map<ResourceLocation, JsonElement> parsed) {
         Map<ResourceLocation, FishingJournalEntry> loaded = new LinkedHashMap<>();
         parsed.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(source -> {
             JsonObject root = GsonHelper.convertToJsonObject(source.getValue(), source.getKey().toString());
@@ -87,7 +90,7 @@ public final class FishingJournalCatalog extends SimplePreparableReloadListener<
                 }
             }
         });
-        return java.util.Collections.unmodifiableMap(loaded);
+        return new Prepared(java.util.Collections.unmodifiableMap(loaded));
     }
 
     static FishingJournalEntry parseEntry(JsonObject json) {

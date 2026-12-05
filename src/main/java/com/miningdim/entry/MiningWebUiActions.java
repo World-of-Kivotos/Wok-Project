@@ -283,9 +283,7 @@ public final class MiningWebUiActions {
      */
     static net.minecraft.network.chat.Component precheckEnterFailure(
             ServerPlayer sender, Difficulty difficulty, EntryGateway gateway) {
-        int minerLevel = JobServices.isRegistered()
-                ? JobServices.jobService().level(sender, JobId.MINER)
-                : 1;
+        int minerLevel = JobServices.jobService().level(sender, JobId.MINER);
         int requiredLevel = MinerLevelGate.minLevelFor(difficulty);
         if (!MinerLevelGate.canEnter(minerLevel, difficulty)) {
             return net.minecraft.network.chat.Component.translatable(

@@ -28,7 +28,10 @@ import java.util.Map;
  * 与图鉴目录同一套纪律: 可选 MOD 门控走 {@link FishingDataGate}; 物品不存在、重复或数值非法时整次拒绝发布,
  * 保留此前完整目录。没有档案的物品永远不做体型结算。
  */
-public final class FishSizeCatalog extends SimplePreparableReloadListener<Map<ResourceLocation, FishSizeProfile>> {
+public final class FishSizeCatalog extends SimplePreparableReloadListener<FishSizeCatalog.Prepared> {
+    public record Prepared(Map<ResourceLocation, FishSizeProfile> profiles) {
+    }
+
     public static final int MAX_ENTRIES = 512;
     public static final FishSizeCatalog INSTANCE = new FishSizeCatalog();
     private static final Logger LOGGER = LoggerFactory.getLogger("miningdim/fishing");
@@ -57,15 +60,15 @@ public final class FishSizeCatalog extends SimplePreparableReloadListener<Map<Re
     }
 
     @Override
-    protected Map<ResourceLocation, FishSizeProfile> prepare(ResourceManager resources, ProfilerFiller profiler) {
+    protected Prepared prepare(ResourceManager resources, ProfilerFiller profiler) {
         Map<ResourceLocation, JsonElement> parsed = new HashMap<>();
         SimpleJsonResourceReloadListener.scanDirectory(resources, DIRECTORY, GSON, parsed);
         return parseAll(parsed);
     }
 
     @Override
-    protected void apply(Map<ResourceLocation, FishSizeProfile> prepared, ResourceManager resources, ProfilerFiller profiler) {
-        profiles = prepared;
+    protected void apply(Prepared prepared, ResourceManager resources, ProfilerFiller profiler) {
+        profiles = prepared.profiles();
         LOGGER.info("Loaded {} fish size profiles", profiles.size());
     }
 
@@ -74,7 +77,7 @@ public final class FishSizeCatalog extends SimplePreparableReloadListener<Map<Re
         apply(parseAll(parsed), resources, profiler);
     }
 
-    private static Map<ResourceLocation, FishSizeProfile> parseAll(Map<ResourceLocation, JsonElement> parsed) {
+    private static Prepared parseAll(Map<ResourceLocation, JsonElement> parsed) {
         Map<ResourceLocation, FishSizeProfile> loaded = new LinkedHashMap<>();
         parsed.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(source -> {
             JsonObject root = GsonHelper.convertToJsonObject(source.getValue(), source.getKey().toString());
@@ -95,7 +98,7 @@ public final class FishSizeCatalog extends SimplePreparableReloadListener<Map<Re
                 }
             }
         });
-        return Collections.unmodifiableMap(loaded);
+        return new Prepared(Collections.unmodifiableMap(loaded));
     }
 
     static FishSizeProfile parseEntry(JsonObject json) {

@@ -2,6 +2,7 @@ package com.miningdim.power.generator;
 
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantment;
 
 /** 不可修复的单档燃料芯；注册耐久固定为该档允许的最大时长。 */
 public final class GeneratorFuelCoreItem extends Item {
@@ -24,6 +25,21 @@ public final class GeneratorFuelCoreItem extends Item {
 
     @Override
     public boolean isRepairable(ItemStack stack) {
+        return false;
+    }
+
+    @Override
+    public boolean isEnchantable(ItemStack stack) {
+        return false;
+    }
+
+    @Override
+    public boolean isBookEnchantable(ItemStack stack, ItemStack book) {
+        return false;
+    }
+
+    @Override
+    public boolean canApplyAtEnchantingTable(ItemStack stack, Enchantment enchantment) {
         return false;
     }
 }

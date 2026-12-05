@@ -41,7 +41,7 @@ public final class StackBreed {
             return;
         }
         int stackSize = StackData.getStackSize(animal);
-        if (stackSize <= 1 || !StackMerge.canStack(animal)) {
+        if (stackSize <= 1 || !StackMerge.canSettle(animal)) {
             return;
         }
         ItemStack held = event.getItemStack();

@@ -121,12 +121,22 @@ public final class TarotCraftService {
         return Result.BIG_SHATTER;
     }
 
-    /** Returns the complete four-way probability table for one source quality. */
+    private static final double PROB_EPS = 1.0e-9D;
+
+    /** Returns the complete four-way probability table for one source quality from the validated snapshot. */
     public static CraftChances chances(TarotQuality from) {
-        double success = successChance(from);
-        double reverse = reverseChance(from);
-        double shatter = shatterChance(from);
-        double bigShatter = Math.max(0.0D, 1.0D - success - reverse - shatter);
+        TarotConfig.ValidatedSnapshot snap = TarotConfig.snapshot();
+        return buildChances(from, successChance(snap, from), reverseChance(snap, from), shatterChance(snap, from));
+    }
+
+    /** 构造四结果概率分布; 概率和超过 1.0 直接抛出而非静默钳制。 */
+    public static CraftChances buildChances(TarotQuality from, double success, double reverse, double shatter) {
+        double sum = success + reverse + shatter;
+        if (!Double.isFinite(sum) || success < 0.0D || reverse < 0.0D || shatter < 0.0D || sum > 1.0D + PROB_EPS) {
+            throw new IllegalArgumentException(
+                    "Invalid tarot craft probability sum for " + from + ": " + sum);
+        }
+        double bigShatter = sum >= 1.0D ? 0.0D : (1.0D - sum);
         return new CraftChances(success, reverse, shatter, bigShatter);
     }
 
@@ -137,32 +147,32 @@ public final class TarotCraftService {
         return shards;
     }
 
-    private static double successChance(TarotQuality from) {
+    private static double successChance(TarotConfig.ValidatedSnapshot snap, TarotQuality from) {
         return switch (from) {
-            case R -> TarotConfig.CRAFT_R_SUCCESS.get();
-            case SR -> TarotConfig.CRAFT_SR_SUCCESS.get();
-            case SSR -> TarotConfig.CRAFT_SSR_SUCCESS.get();
-            case UR -> TarotConfig.CRAFT_UR_SUCCESS.get();
+            case R -> snap.craftRSuccess();
+            case SR -> snap.craftSrSuccess();
+            case SSR -> snap.craftSsrSuccess();
+            case UR -> snap.craftUrSuccess();
             case SHINY -> throw new IllegalArgumentException("Shiny cannot be a craft input quality");
         };
     }
 
-    private static double reverseChance(TarotQuality from) {
+    private static double reverseChance(TarotConfig.ValidatedSnapshot snap, TarotQuality from) {
         return switch (from) {
-            case R -> TarotConfig.CRAFT_R_REVERSE.get();
-            case SR -> TarotConfig.CRAFT_SR_REVERSE.get();
-            case SSR -> TarotConfig.CRAFT_SSR_REVERSE.get();
+            case R -> snap.craftRReverse();
+            case SR -> snap.craftSrReverse();
+            case SSR -> snap.craftSsrReverse();
             case UR -> 0.0D; // UR->闪耀 无逆转 (spec 第八章)。
             case SHINY -> throw new IllegalArgumentException("Shiny cannot be a craft input quality");
         };
     }
 
-    private static double shatterChance(TarotQuality from) {
+    private static double shatterChance(TarotConfig.ValidatedSnapshot snap, TarotQuality from) {
         return switch (from) {
-            case R -> TarotConfig.CRAFT_R_SHATTER.get();
-            case SR -> TarotConfig.CRAFT_SR_SHATTER.get();
-            case SSR -> TarotConfig.CRAFT_SSR_SHATTER.get();
-            case UR -> TarotConfig.CRAFT_UR_SHATTER.get();
+            case R -> snap.craftRShatter();
+            case SR -> snap.craftSrShatter();
+            case SSR -> snap.craftSsrShatter();
+            case UR -> snap.craftUrShatter();
             case SHINY -> throw new IllegalArgumentException("Shiny cannot be a craft input quality");
         };
     }

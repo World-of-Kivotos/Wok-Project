@@ -150,6 +150,30 @@ public final class Danger {
     }
 
     /**
+     * 按 {@link #compose} 反解使时间项与基础项之和不低于 {@code targetDanger} 的最小非负 {@code tWin}
+     * (18.5 离区重入保留 danger 用)。若 {@code targetDanger} 不高于基础项 ({@code wZone*zone + wOre*ore})、
+     * {@code wTime <= 0} 或 {@code timeSoftCapTicks <= 0}, 返回 0。
+     */
+    public static int invertTWinForDanger(Difficulty difficulty, float targetDanger,
+                                          float oreRichness01, IMiningConfig config) {
+        double wZone = config.dangerWeightZone();
+        double wTime = config.dangerWeightTime();
+        double wOre = config.dangerWeightOre();
+        double timeSoftCapTicks = config.dangerTimeSoftCap() * 20.0;
+        if (wTime <= 0.0 || timeSoftCapTicks <= 0.0) {
+            return 0;
+        }
+        double base = wZone * zoneTerm(difficulty) + wOre * oreTerm(oreRichness01);
+        double ratio = (targetDanger - base) / wTime;
+        if (ratio <= 0.0) {
+            return 0;
+        }
+        double clamped = Math.min(ratio, 1.0 - 1.0e-6);
+        double rawTicks = -timeSoftCapTicks * Math.log(1.0 - clamped) / K_TIME;
+        return Math.max(0, (int) Math.ceil(Math.min(rawTicks, Integer.MAX_VALUE)));
+    }
+
+    /**
      * 对一个玩家推进一次评估 (10.3 累积/衰减 + 10.2 合成 + 11.7 冻结钳制)。
      * 调用方负责按评估周期 (dangerEvalIntervalTicks) 节流, 并已确认玩家在该实例 region 内。
      *

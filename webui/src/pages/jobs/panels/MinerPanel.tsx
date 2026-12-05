@@ -17,7 +17,12 @@ import {
 import { MS_PER_TICK, tickDeadline } from '@/hooks/use-live-updates'
 import { callErrorText } from '../../../lib/errorText'
 import { useItemNames } from '../../../lib/i18n'
-import type { MinerScanResult, MinerStateResult, WebUiBlockPos } from '../../../lib/types'
+import type {
+  EconomyPriceAnchor,
+  MinerScanResult,
+  MinerStateResult,
+  WebUiBlockPos,
+} from '../../../lib/types'
 import { callMock, nowMs, useMockAction } from '../../../mock'
 import { formatCountdown, formatStatValue, toError, useLiveNow } from './shared'
 
@@ -116,6 +121,7 @@ function ScanResultView({
 
 export function MinerPanel(): ReactElement {
   const query = useMockAction('job.miner.state', EMPTY_PAYLOAD)
+  const priceTable = useMockAction('economy.priceTable', EMPTY_PAYLOAD)
   const now = useLiveNow()
 
   const [scanning, setScanning] = useState(false)
@@ -123,6 +129,8 @@ export function MinerPanel(): ReactElement {
   const [scan, setScan] = useState<ScanSnapshot | null>(null)
 
   const data: MinerStateResult | null = query.status === 'ready' ? query.data : null
+  const priceAnchors: readonly EconomyPriceAnchor[] =
+    priceTable.status === 'ready' ? priceTable.data.anchors : []
 
   /*
    * state 里那个剩余 tick 只在收到回执那一刻有意义, 故在 data 这个引用刚换新时折一次本地时刻。
@@ -140,6 +148,7 @@ export function MinerPanel(): ReactElement {
   const scanOreNames = useItemNames(
     scan === null || scan.result.oreDescriptionId === null ? [] : [scan.result.oreDescriptionId],
   )
+  const priceOreNames = useItemNames(priceAnchors.map((row) => row.descriptionId))
 
   if (query.status === 'loading') {
     return <LoadingBlock label="正在读取矿工档案" />
@@ -187,8 +196,56 @@ export function MinerPanel(): ReactElement {
             />
             <Stat label="挖掘疲劳" value={data.miningFatigueImmune ? '已免疫' : '未免疫'} />
           </div>
-          <p className="text-muted-foreground text-xs">三个开关暂不可在此调整, 这里只显示当前状态</p>
+          <p className="text-muted-foreground text-xs">开关请用矿工快捷键切换 (见按键设置)</p>
         </div>
+      </Panel>
+
+      <Panel title="高价矿收购价">
+        {priceTable.status === 'loading' ? (
+          <LoadingBlock label="正在读取高价矿收购价" />
+        ) : priceTable.status === 'error' ? (
+          <ErrorBlock message={callErrorText(priceTable.error)} onRetry={priceTable.reload} />
+        ) : priceAnchors.length === 0 ? (
+          <EmptyBlock title="暂无高价矿收购价" />
+        ) : (
+          <DataTable<EconomyPriceAnchor>
+            columns={[
+              {
+                header: '矿物',
+                key: 'ore',
+                render: (row) => {
+                  const label = priceOreNames[row.descriptionId] ?? row.descriptionId
+                  return (
+                    <span className="flex items-center gap-1.5">
+                      <ItemIcon itemId={row.itemId} label={label} />
+                      <span>{label}</span>
+                    </span>
+                  )
+                },
+              },
+              {
+                header: '锚价',
+                key: 'anchorPrice',
+                numeric: true,
+                render: (row) => `${String(Math.round(row.anchorPrice))} 信用点`,
+              },
+              {
+                header: '今日 / 软上限',
+                key: 'minedToday',
+                numeric: true,
+                render: (row) => `${String(row.minedToday)} / ${String(row.dailySoftCap)}`,
+              },
+              {
+                header: '下一颗到手价',
+                key: 'nextUnitNetCredit',
+                numeric: true,
+                render: (row) => `${String(Math.round(row.nextUnitNetCredit))} 信用点`,
+              },
+            ]}
+            rowKey={(row) => row.oreId}
+            rows={priceAnchors}
+          />
+        )}
       </Panel>
 
       <Panel title="被动数值">

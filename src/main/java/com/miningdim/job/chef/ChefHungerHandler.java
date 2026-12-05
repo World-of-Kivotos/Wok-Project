@@ -46,8 +46,8 @@ public final class ChefHungerHandler {
             return;
         }
         FoodData food = player.getFoodData();
-        // 仅在还有饱食可维持时回补饱和 (饱食=0 时回补无意义, 应直接吃东西)。
-        if (food.getFoodLevel() <= 0) {
+        // 仅在还有饱食可维持且饱食未满时回补饱和 (饱食=0 应直接进食; 饱食>=20 不再补, 避免触发原版满饱食快速回血)。
+        if (food.getFoodLevel() <= 0 || food.getFoodLevel() >= 20) {
             return;
         }
         float refill = satiation ? BASE_SATURATION_REFILL : BASE_SATURATION_REFILL * (reducePerMille / 1000.0F);

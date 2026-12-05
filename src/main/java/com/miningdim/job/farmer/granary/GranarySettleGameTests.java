@@ -66,6 +66,15 @@ public final class GranarySettleGameTests {
         helper.assertTrue(nearlyFull.grantedHours() == 4, "只按剩下的 4 小时额度记, 实际 " + nearlyFull.grantedHours());
         helper.assertTrue(nearlyFull.capReached(), "记满要报出来");
 
+        for (int invalid : new int[]{-1, 505}) {
+            try {
+                GranarySettle.settle(ENTRY, 0, ENTRY + 600L, invalid);
+                helper.fail("越界停表小时应被拒绝: " + invalid);
+            } catch (IllegalArgumentException expected) {
+                helper.assertTrue(expected.getMessage().contains("itemStopHours=" + invalid), "错误应包含越界值");
+            }
+        }
+
         // 额度用光: 什么也不记。
         GranarySettle.Result exhausted = GranarySettle.settle(ENTRY, 0, ENTRY + 600L, 504);
         helper.assertTrue(exhausted.grantedHours() == 0 && exhausted.capReached(),

@@ -8,6 +8,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -159,7 +160,7 @@ public final class TarotCombatHandlers {
             double cap = TarotCombatState.reflectPerHitCap(victim.getUUID(), now);
             double reflected = Math.min(amountAfterPremonition * reflectPct, cap);
             if (reflected > 0.0D && attacker.level() instanceof ServerLevel level) {
-                // 用 magic 源 (绕过攻击者护甲/抗性的近战格挡; 不递归触发本类吸血)。
+                // 故意用无主 magic 源 (绕过护甲/近战格挡, 且不递归触发本类吸血/反伤)。
                 attacker.hurt(level.damageSources().magic(), (float) reflected);
             }
         }
@@ -188,7 +189,8 @@ public final class TarotCombatHandlers {
                 event.setAmount(Math.max(0.0F, event.getAmount() - distributed));
                 float each = distributed / recipients.size();
                 for (ServerPlayer recipient : recipients) {
-                    recipient.setHealth(Math.max(0.0F, recipient.getHealth() - each));
+                    float nextHp = Math.max(0.0F, recipient.getHealth() - each);
+                    TarotEffectEngine.killOrSetHealth(recipient, nextHp, recipient.damageSources().magic());
                 }
             }
         }
@@ -229,6 +231,9 @@ public final class TarotCombatHandlers {
         }
         if (event.getEntity() == attacker) {
             return; // 自伤不吸血。
+        }
+        if (source.is(DamageTypes.INDIRECT_MAGIC) && source.getDirectEntity() == attacker) {
+            return; // 塔罗主动牌伤归属施法者但不新增吸血, 保持现行数值。
         }
         MinecraftServer server = attacker.getServer();
         if (server == null) {
@@ -277,8 +282,9 @@ public final class TarotCombatHandlers {
             ServerPlayer partnerPlayer = server.getPlayerList().getPlayer(partner);
             TarotCombatState.clearBond(player.getUUID()); // 双向解绑 (避免连死再反向触发)。
             if (partnerPlayer != null && delay > 0) {
-                // 延迟连死: 经调度器在 delay ticks 后对 partner setHealth(0); partner 此时已无绑定, 不会再连锁。
-                TarotRuntime.scheduler().scheduleOnce(partnerPlayer, delay, p -> p.setHealth(0.0F));
+                // 延迟连死: 经调度器在 delay ticks 后走 killOrSetHealth 触发死亡管线; partner 已无绑定, 不会再连锁。
+                TarotRuntime.scheduler().scheduleOnce(partnerPlayer, delay,
+                        p -> TarotEffectEngine.killOrSetHealth(p, 0.0F, p.damageSources().magic()));
             }
         }
     }

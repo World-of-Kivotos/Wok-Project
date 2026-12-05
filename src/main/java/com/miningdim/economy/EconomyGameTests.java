@@ -1,5 +1,6 @@
 package com.miningdim.economy;
 
+import com.google.gson.JsonObject;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.economy.EconomyConstants.HighValueOre;
 import com.miningdim.store.MiningDb;
@@ -8,6 +9,8 @@ import com.miningdim.store.MiningStoreException;
 import com.miningdim.store.StoreMeta;
 import com.miningdim.testutil.MockGameTestPlayers;
 import com.miningdim.testutil.TempStoreDb;
+import com.mojang.brigadier.CommandDispatcher;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -22,6 +25,10 @@ import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1345,6 +1352,412 @@ public final class EconomyGameTests {
             }
         }
         helper.succeed();
+    }
+
+    /** 18.4/18.5 (mine-instance-07): MiningAbuseSeam 在 ServerStopping 解绑后, 二次 ServerStarting 必须重新绑定 (防单人重进档失效)。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void miningAbuseSeamRebindsAcrossServerRestart(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        IEconomyService prevEconomy = EconomyServices.isRegistered() ? EconomyServices.economyService() : null;
+        com.miningdim.core.MiningAbuseSeam.Handler prevSeam = com.miningdim.core.MiningAbuseSeam.current();
+        try {
+            EconomySystem system = new EconomySystem();
+            system.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
+            helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isBound(), "首次 ServerStarting 后必须绑定");
+
+            system.onServerStopped(new net.minecraftforge.event.server.ServerStoppedEvent(server));
+            helper.assertFalse(com.miningdim.core.MiningAbuseSeam.isBound(), "ServerStopped 后必须解绑");
+
+            system.onServerStarting(new net.minecraftforge.event.server.ServerStartingEvent(server));
+            helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isBound(), "二次 ServerStarting (单人重进档) 必须重新绑定");
+
+            system.playerState(player.getUUID()).setAfkFrozen(true);
+            helper.assertTrue(com.miningdim.core.MiningAbuseSeam.isAfkFrozen(player),
+                    "重绑后 isAfkFrozen 必须读到同一 PlayerAbuseState");
+            com.miningdim.core.MiningAbuseSeam.recordInstanceLeave(player, 12L, 1_000L, 0.75f);
+            float retained = com.miningdim.core.MiningAbuseSeam.computeReentryDanger(player, 12L, 0.0f, 1_500L);
+            helper.assertTrue(retained >= 0.75f * (float) EconomyConstants.REENTRY_RETAIN_RATIO - 1.0e-4f,
+                    "重绑后冷却内同实例重入应保留 >= 0.8 * 0.75 = 0.60, 实得 " + retained);
+        } finally {
+            if (prevSeam != null) {
+                com.miningdim.core.MiningAbuseSeam.bind(prevSeam);
+            } else {
+                com.miningdim.core.MiningAbuseSeam.unbind();
+            }
+            if (prevEconomy != null) {
+                EconomyServices.registerEconomyService(prevEconomy);
+            } else {
+                EconomyServices.reset();
+            }
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * economy-market-01: 全部余额变更路径逐笔落 {@code economy_journal}，校验精确 delta / balance_after / reason，
+     * 并确认 {@code grantAzureDaily} 不经 {@code credit} 双记、幂等重放与 0 差额调账不产生多余流水。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void economyJournalRecordsExactDeltaBalanceAndReasonWithoutDoubleLogging(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        EconomyService service = new EconomyService(ledger, new AbuseGuard(), newStateResolver());
+        IEconomyService prev = EconomyServices.isRegistered() ? EconomyServices.economyService() : null;
+        EconomyServices.registerEconomyService(service);
+        var server = helper.getLevel().getServer();
+        ServerPlayer sender = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        boolean wasOp = server.getPlayerList().isOp(sender.getGameProfile());
+        try {
+            if (!wasOp) {
+                server.getPlayerList().op(sender.getGameProfile());
+            }
+            ServerPlayer target = server.getPlayerList().getPlayerByName(sender.getGameProfile().getName());
+            helper.assertTrue(target != null, "PlayerList 必须能按名字解析到 mock 玩家");
+
+            long grantedCredit = service.grantDaily(target, 1_000L,
+                    EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_KEY,
+                    EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_TIER);
+            helper.assertTrue(grantedCredit == 1_000L, "首档 grantDaily 应全额入账 1000, 实得 " + grantedCredit);
+
+            long grantedAzure = service.grantAzureDaily(target, 15L, 50L);
+            helper.assertTrue(grantedAzure == 15L, "grantAzureDaily 应入账 15, 实得 " + grantedAzure);
+            List<String> afterAzure = readJournalRows(ledger.connection(), target.getUUID());
+            helper.assertTrue(afterAzure.size() == 2,
+                    "grantAzureDaily 必须恰写 1 条流水 (禁止经 credit 双记), 实得 " + afterAzure);
+
+            helper.assertTrue(service.tryChargeDaily(target, Currency.CREDIT, 250L, "test_daily", 500L),
+                    "未超上限的 tryChargeDaily 应成功");
+            helper.assertFalse(service.tryChargeDaily(target, Currency.CREDIT, 300L, "test_daily", 500L),
+                    "超上限的 tryChargeDaily 应失败且不写流水");
+
+            UUID opId = UUID.randomUUID();
+            helper.assertTrue(service.tryChargeBundle(EconomyOperationDomain.CASE_OPENING, target, opId, 300L, 5L)
+                    == EconomyOperationStatus.CHARGED, "首次 tryChargeBundle 应返 CHARGED");
+            helper.assertTrue(service.tryChargeBundle(EconomyOperationDomain.CASE_OPENING, target, opId, 300L, 5L)
+                    == EconomyOperationStatus.CHARGED, "重放 tryChargeBundle 应返 CHARGED 且不写重复流水");
+
+            helper.assertTrue(service.refundBundle(EconomyOperationDomain.CASE_OPENING, target.getUUID(), opId)
+                    == EconomyOperationStatus.REFUNDED, "首次 refundBundle 应返 REFUNDED");
+            helper.assertTrue(service.refundBundle(EconomyOperationDomain.CASE_OPENING, target.getUUID(), opId)
+                    == EconomyOperationStatus.REFUNDED, "重放 refundBundle 应返 REFUNDED 且不写重复流水");
+
+            CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+            EconomyCommands.register(dispatcher);
+            try {
+                int grantRc = dispatcher.execute(
+                        "economy grant " + target.getGameProfile().getName() + " 120 7",
+                        server.createCommandSourceStack().withPermission(2));
+                helper.assertTrue(grantRc == 1, "/economy grant 应返回 1, 实为 " + grantRc);
+            } catch (Exception e) {
+                throw new AssertionError("执行 /economy grant 失败", e);
+            }
+
+            JsonObject setUp = new JsonObject();
+            setUp.addProperty("playerName", target.getGameProfile().getName());
+            setUp.addProperty("currency", Currency.CREDIT.name());
+            setUp.addProperty("amount", 1_000L);
+            EconomyAdminWebUiActions.SET.handle(sender, setUp);
+
+            JsonObject setDown = new JsonObject();
+            setDown.addProperty("playerName", target.getGameProfile().getName());
+            setDown.addProperty("currency", Currency.CREDIT.name());
+            setDown.addProperty("amount", 900L);
+            EconomyAdminWebUiActions.SET.handle(sender, setDown);
+
+            // 差额为 0 的调账不写流水。
+            EconomyAdminWebUiActions.SET.handle(sender, setDown);
+
+            List<String> expected = List.of(
+                    "CREDIT|1000|1000|faucet:" + EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_KEY,
+                    "AZURE|15|15|faucet:" + EconomyConstants.AZURE_DAILY_FAUCET_KEY,
+                    "CREDIT|-250|750|daily_charge:test_daily",
+                    "CREDIT|-300|450|bundle_charge:CASE_OPENING",
+                    "AZURE|-5|10|bundle_charge:CASE_OPENING",
+                    "CREDIT|300|750|bundle_refund:CASE_OPENING",
+                    "AZURE|5|15|bundle_refund:CASE_OPENING",
+                    "CREDIT|120|870|admin:grant",
+                    "AZURE|7|22|admin:grant",
+                    "CREDIT|130|1000|admin:set",
+                    "CREDIT|-100|900|admin:set");
+            List<String> actual = readJournalRows(ledger.connection(), target.getUUID());
+            helper.assertTrue(expected.equals(actual),
+                    "逐笔流水必须精确匹配, 预期=" + expected + ", 实得=" + actual);
+            helper.assertTrue(ledger.balance(target.getUUID(), Currency.CREDIT) == 900L
+                            && ledger.balance(target.getUUID(), Currency.AZURE) == 22L,
+                    "最终余额应为 900 CREDIT / 22 AZURE");
+        } finally {
+            if (!wasOp) {
+                server.getPlayerList().deop(sender.getGameProfile());
+            }
+            if (prev != null) {
+                EconomyServices.registerEconomyService(prev);
+            } else {
+                EconomyServices.reset();
+            }
+            MiningDb.close(ledger.connection());
+            MockGameTestPlayers.logout(sender);
+        }
+        helper.succeed();
+    }
+
+    /** economy-market-01: {@code inTransaction} 抛异常回滚时，{@code economy_journal} 不得留下幽灵流水。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void economyJournalRollsBackWithFailedInTransaction(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        EconomyService service = new EconomyService(ledger, new AbuseGuard(), newStateResolver());
+        ServerPlayer player = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            service.grant(player, Currency.CREDIT, 500L);
+            List<String> before = readJournalRows(ledger.connection(), player.getUUID());
+            helper.assertTrue(before.size() == 1, "基线应有 1 条流水");
+
+            boolean threw = false;
+            try {
+                service.inTransaction(() -> {
+                    service.grant(player, Currency.CREDIT, 200L);
+                    service.tryCharge(player, Currency.CREDIT, 100L);
+                    service.grantAzureDaily(player, 10L, 50L);
+                    throw new IllegalStateException("simulated failure inside transaction");
+                });
+            } catch (IllegalStateException expected) {
+                threw = true;
+            }
+            helper.assertTrue(threw, "事务内异常必须自然冒泡");
+            helper.assertTrue(ledger.balance(player.getUUID(), Currency.CREDIT) == 500L
+                            && ledger.balance(player.getUUID(), Currency.AZURE) == 0L,
+                    "回滚后钱包余额必须还原为 500 CREDIT / 0 AZURE");
+            List<String> after = readJournalRows(ledger.connection(), player.getUUID());
+            helper.assertTrue(before.equals(after),
+                    "回滚后不得留下任何幽灵流水, 预期=" + before + ", 实得=" + after);
+        } finally {
+            MiningDb.close(ledger.connection());
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * economy-market-01: {@link EconomyJournalQueries} 汇总等于钱包增量 ({@code M0_after - M0_before})，
+     * 按 UTC 0 点窗口精确过滤历史行，且 {@code /economy stats [days]} 命令可正常执行。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void economyJournalQueriesSummarizeReasonsAndFilterUtcWindow(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        EconomyService service = new EconomyService(ledger, new AbuseGuard(), newStateResolver());
+        IEconomyService prev = EconomyServices.isRegistered() ? EconomyServices.economyService() : null;
+        EconomyServices.registerEconomyService(service);
+        ServerPlayer p1 = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        ServerPlayer p2 = MockGameTestPlayers.makeMockServerPlayerWithChannel(helper);
+        try {
+            Connection conn = ledger.connection();
+            // 模拟 V9 老存档已有余额（不回填流水），验证 M0_after - M0_before == SUM(delta)。
+            UUID legacyUuid = UUID.randomUUID();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO wallets (player_id, credit, azure) VALUES (?, 5000, 100)")) {
+                ps.setString(1, legacyUuid.toString());
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                throw new AssertionError("插入老钱包行失败", e);
+            }
+            EconomyJournalQueries.MoneySupply m0Before = EconomyJournalQueries.queryMoneySupply(conn);
+            helper.assertTrue(m0Before.creditTotal() == 5_000L && m0Before.azureTotal() == 100L
+                    && m0Before.walletCount() == 1L, "初始 M0 应为 5000/100 (1 钱包)");
+
+            long today = service.currentDayStamp();
+            long twoDaysAgoMs = EconomyJournalQueries.utcWindowStartMillis(today, 3) + 1_000L;
+            long fiveDaysAgoMs = EconomyJournalQueries.utcWindowStartMillis(today, 6) + 1_000L;
+            insertBackdatedJournal(conn, legacyUuid, "CREDIT", 777L, 5_777L, "legacy:mid", twoDaysAgoMs);
+            insertBackdatedJournal(conn, legacyUuid, "CREDIT", 999L, 6_776L, "legacy:old", fiveDaysAgoMs);
+
+            service.grantDaily(p1, 1_200L,
+                    EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_KEY,
+                    EconomyConstants.GLOBAL_DAILY_CREDIT_FAUCET_TIER);
+            service.tryCharge(p1, Currency.CREDIT, 350L);
+            service.grantAzureDaily(p2, 25L, 50L);
+            service.grantBundleWithReason(p2, 400L, 10L, "admin:grant");
+
+            EconomyJournalQueries.StatsSnapshot day1 = EconomyJournalQueries.queryStats(conn, today, 1);
+            helper.assertTrue(day1.supply().creditTotal() == 6_250L && day1.supply().azureTotal() == 135L
+                    && day1.supply().walletCount() == 3L, "最新 M0 应为 6250/135 (3 钱包), 实得 " + day1.supply());
+
+            long sumCreditDay1 = day1.byReason().stream()
+                    .filter(r -> "CREDIT".equals(r.currency())).mapToLong(EconomyJournalQueries.ReasonSummary::netDelta).sum();
+            long sumAzureDay1 = day1.byReason().stream()
+                    .filter(r -> "AZURE".equals(r.currency())).mapToLong(EconomyJournalQueries.ReasonSummary::netDelta).sum();
+            helper.assertTrue(sumCreditDay1 == day1.supply().creditTotal() - m0Before.creditTotal(),
+                    "今日 CREDIT 流水汇总 (" + sumCreditDay1 + ") 必须等于 M0 增量 "
+                            + (day1.supply().creditTotal() - m0Before.creditTotal()));
+            helper.assertTrue(sumAzureDay1 == day1.supply().azureTotal() - m0Before.azureTotal(),
+                    "今日 AZURE 流水汇总 (" + sumAzureDay1 + ") 必须等于 M0 增量 "
+                            + (day1.supply().azureTotal() - m0Before.azureTotal()));
+            helper.assertTrue(day1.byReason().stream().noneMatch(r -> r.reason().startsWith("legacy:")),
+                    "days=1 窗口不得包含前日与五日前历史行, 实得 " + day1.byReason());
+
+            EconomyJournalQueries.StatsSnapshot day3 = EconomyJournalQueries.queryStats(conn, today, 3);
+            helper.assertTrue(day3.byReason().stream().anyMatch(r -> "legacy:mid".equals(r.reason()) && r.netDelta() == 777L),
+                    "days=3 窗口必须包含两天前历史行, 实得 " + day3.byReason());
+            helper.assertTrue(day3.byReason().stream().noneMatch(r -> "legacy:old".equals(r.reason())),
+                    "days=3 窗口不得包含五日前历史行, 实得 " + day3.byReason());
+
+            CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+            EconomyCommands.register(dispatcher);
+            var server = helper.getLevel().getServer();
+            try {
+                int rcDefault = dispatcher.execute("economy stats",
+                        server.createCommandSourceStack().withPermission(2));
+                int rcThree = dispatcher.execute("economy stats 3",
+                        server.createCommandSourceStack().withPermission(2));
+                helper.assertTrue(rcDefault == 1 && rcThree == 1,
+                        "/economy stats [days] 应返回 1, 实得 " + rcDefault + " / " + rcThree);
+            } catch (Exception e) {
+                throw new AssertionError("执行 /economy stats 失败", e);
+            }
+        } finally {
+            if (prev != null) {
+                EconomyServices.registerEconomyService(prev);
+            } else {
+                EconomyServices.reset();
+            }
+            MiningDb.close(ledger.connection());
+            MockGameTestPlayers.logout(p1);
+            MockGameTestPlayers.logout(p2);
+        }
+        helper.succeed();
+    }
+
+    /** economy-market-10: /economy grant 允许单币为 0、拒绝双 0, 并支持 /economy balance 查询。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void economyGrantAllowsSingleCurrencyRejectsBothZeroAndSupportsBalance(GameTestHelper helper) {
+        SqliteEconomyLedger ledger = SqliteEconomyLedger.openInMemory();
+        EconomyService service = new EconomyService(ledger, new AbuseGuard(), id -> new PlayerAbuseState());
+        IEconomyService prev = EconomyServices.isRegistered() ? EconomyServices.economyService() : null;
+        EconomyServices.registerEconomyService(service);
+        UUID id = UUID.randomUUID();
+        String name = "ecmd_" + id.toString().substring(0, 6);
+        ServerPlayer target = MockGameTestPlayers.makeMockServerPlayerWithChannel(
+                helper, new com.mojang.authlib.GameProfile(id, name));
+        try {
+            CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+            EconomyCommands.register(dispatcher);
+            CommandSourceStack op = helper.getLevel().getServer().createCommandSourceStack().withPermission(2);
+
+            int rcCreditOnly = dispatcher.execute("economy grant " + name + " 100 0", op);
+            helper.assertTrue(rcCreditOnly == 1, "单发信用点应返回 1, 实得 " + rcCreditOnly);
+            helper.assertTrue(service.creditBalance(target) == 100L && service.heartstoneBalance(target) == 0L,
+                    "单发信用点 100 0 后应为 100/0, 实得 " + service.creditBalance(target) + "/"
+                            + service.heartstoneBalance(target));
+
+            int rcAzureOnly = dispatcher.execute("economy grant " + name + " 0 5", op);
+            helper.assertTrue(rcAzureOnly == 1, "单发青辉石应返回 1, 实得 " + rcAzureOnly);
+            helper.assertTrue(service.creditBalance(target) == 100L && service.heartstoneBalance(target) == 5L,
+                    "单发青辉石 0 5 后应为 100/5, 实得 " + service.creditBalance(target) + "/"
+                            + service.heartstoneBalance(target));
+
+            int rcBothZero = dispatcher.execute("economy grant " + name + " 0 0", op);
+            helper.assertTrue(rcBothZero == 0, "双 0 发放必须被拒绝返回 0, 实得 " + rcBothZero);
+            helper.assertTrue(service.creditBalance(target) == 100L && service.heartstoneBalance(target) == 5L,
+                    "双 0 拒绝后余额不得变化");
+
+            int rcBal = dispatcher.execute("economy balance " + name, op);
+            helper.assertTrue(rcBal == 1, "/economy balance 应返回 1, 实得 " + rcBal);
+            List<String> rows = readJournalRows(ledger.connection(), id);
+            helper.assertTrue(rows.size() == 2
+                            && rows.get(0).equals("CREDIT|100|100|admin:grant")
+                            && rows.get(1).equals("AZURE|5|5|admin:grant"),
+                    "单币发放应各自记录 admin:grant 流水, 实得 " + rows);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+            throw new AssertionError("执行 /economy 命令抛语法异常", e);
+        } finally {
+            if (prev != null) {
+                EconomyServices.registerEconomyService(prev);
+            } else {
+                EconomyServices.reset();
+            }
+            MiningDb.close(ledger.connection());
+            MockGameTestPlayers.logout(target);
+        }
+        helper.succeed();
+    }
+
+    /** economy-market-12: 计入 70 颗钻石后重建 EconomySystem 与 NBT 往返, 第 71 颗收购价仍按 500*0.97^7 衰减。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void playerAbuseStatePersistsDailyOreCountAcrossEconomySystemRebuild(GameTestHelper helper) {
+        net.minecraft.server.level.ServerLevel overworld = helper.getLevel().getServer().overworld();
+        UUID playerId = UUID.randomUUID();
+        PlayerAbuseStateData data = PlayerAbuseStateData.get(overworld);
+        try {
+            EconomySystem first = new EconomySystem();
+            first.bindPersistentStates(overworld);
+            long today = first.abuseGuard().currentPlayerDayStamp();
+            PlayerAbuseState s1 = first.playerState(playerId);
+            s1.rolloverIfNewDay(today);
+            s1.addDailyOreCount(HighValueOre.DIAMOND, 70);
+            s1.setAfkFrozen(true);
+            helper.assertTrue(data.isDirty(), "修改 PlayerAbuseState 必须自动标脏 SavedData");
+
+            // 验证磁盘 NBT 序列化/反序列化往返 + 老存档空 NBT 兼容。
+            net.minecraft.nbt.CompoundTag serialized = data.save(new net.minecraft.nbt.CompoundTag());
+            PlayerAbuseStateData reloaded = PlayerAbuseStateData.load(serialized);
+            PlayerAbuseState loadedState = reloaded.stateOf(playerId);
+            helper.assertTrue(loadedState.dailyOreCount(HighValueOre.DIAMOND) == 70
+                            && loadedState.dayStamp() == today
+                            && loadedState.afkFrozen(),
+                    "SavedData NBT 往返后钻石计数/日戳/AFK 态必须完整保留");
+            PlayerAbuseStateData legacy = PlayerAbuseStateData.load(new net.minecraft.nbt.CompoundTag());
+            helper.assertTrue(legacy.stateOf(playerId).dailyOreCount(HighValueOre.DIAMOND) == 0
+                            && legacy.stateOf(playerId).dayStamp() == Long.MIN_VALUE,
+                    "老存档缺键时必须回落干净初始态 (dayStamp=MIN_VALUE)");
+
+            // 重建第二个 EconomySystem 绑定同一主世界持久层, 验证第 71 颗钻石收购价延续衰减。
+            EconomySystem rebuilt = new EconomySystem();
+            rebuilt.bindPersistentStates(overworld);
+            PlayerAbuseState s2 = rebuilt.playerState(playerId);
+            int count71 = s2.addDailyOreCount(HighValueOre.DIAMOND, 1);
+            helper.assertTrue(count71 == 71, "重建后累计钻石应为 71, 实得 " + count71);
+            double price71 = rebuilt.abuseGuard().buyPrice(
+                    HighValueOre.DIAMOND, count71, ShopPriceTable.oreBasePrice(HighValueOre.DIAMOND));
+            double expected = 500.0D * Math.pow(0.97D, 7);
+            helper.assertTrue(Math.abs(price71 - expected) < 1e-6D,
+                    "第 71 颗钻石 buyPrice 应为 " + expected + ", 实得 " + price71);
+        } finally {
+            data.remove(playerId);
+        }
+        helper.succeed();
+    }
+
+    private static List<String> readJournalRows(Connection conn, UUID playerId) {
+        List<String> rows = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT currency, delta, balance_after, reason FROM economy_journal "
+                        + "WHERE player_id=? ORDER BY id ASC")) {
+            ps.setString(1, playerId.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(rs.getString(1) + "|" + rs.getLong(2) + "|" + rs.getLong(3) + "|" + rs.getString(4));
+                }
+            }
+        } catch (SQLException e) {
+            throw new AssertionError("读取 economy_journal 失败", e);
+        }
+        return rows;
+    }
+
+    private static void insertBackdatedJournal(Connection conn, UUID playerId, String currency,
+                                               long delta, long balanceAfter, String reason, long createdAt) {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO economy_journal (player_id, currency, delta, balance_after, reason, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, playerId.toString());
+            ps.setString(2, currency);
+            ps.setLong(3, delta);
+            ps.setLong(4, balanceAfter);
+            ps.setString(5, reason);
+            ps.setLong(6, createdAt);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new AssertionError("写入回溯测试流水失败", e);
+        }
     }
 
     /**

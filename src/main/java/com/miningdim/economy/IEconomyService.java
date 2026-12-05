@@ -247,4 +247,16 @@ public interface IEconomyService {
     default long currentDayStamp() {
         throw new UnsupportedOperationException("This economy service does not track a day stamp");
     }
+
+    /**
+     * 玩家当前是否处于矿区死亡再入冷却或死亡实例再入锁内 (18.6 death.reentryCooldownTicks / lockInstanceTicks)。
+     *
+     * @param player           请求进入矿区的玩家 (服务端权威)
+     * @param targetInstanceId 拟进入的实例 id (-1 表示尚未分配具体实例, 仅查全局死亡再入冷却)
+     * @param nowTick          当前服务端 gameTime (与 {@link EconomySystem#onDeath} 口径一致)
+     * @return true=仍处于冷却或实例锁内, 应拒绝入场
+     */
+    default boolean isDeathReentryBlocked(ServerPlayer player, long targetInstanceId, long nowTick) {
+        return false;
+    }
 }

@@ -61,6 +61,35 @@ public final class QuestPlacedBlocks {
         return RECENT.remove(keyOf(level, pos)) != null;
     }
 
+    /**
+     * 活塞推拉后按两阶段原子迁移放置标记 (quest-marriage-02):
+     * 先一次性摘除所有被推动与被破坏源坐标的标记, 再写入所有被推动标记的新坐标,
+     * 避免同轴连推多块相邻矿石时前一块的新标记被后一块的摘除误删。
+     */
+    public static void migrateMoved(Level level,
+                                    java.util.List<BlockPos> toPush,
+                                    java.util.List<BlockPos> toDestroy,
+                                    net.minecraft.core.Direction moveDirection) {
+        java.util.List<BlockPos> shifted = null;
+        for (BlockPos raw : toPush) {
+            BlockPos src = raw.immutable();
+            if (RECENT.remove(keyOf(level, src)) != null) {
+                if (shifted == null) {
+                    shifted = new java.util.ArrayList<>();
+                }
+                shifted.add(src.relative(moveDirection));
+            }
+        }
+        for (BlockPos raw : toDestroy) {
+            RECENT.remove(keyOf(level, raw.immutable()));
+        }
+        if (shifted != null) {
+            for (BlockPos dest : shifted) {
+                RECENT.put(keyOf(level, dest), Boolean.TRUE);
+            }
+        }
+    }
+
     /** 当前记录条数 (诊断与测试用)。 */
     public static int trackedCount() {
         return RECENT.size();

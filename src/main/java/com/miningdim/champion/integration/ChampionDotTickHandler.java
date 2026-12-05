@@ -12,9 +12,12 @@ import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.slf4j.Logger;
@@ -225,6 +228,9 @@ public final class ChampionDotTickHandler {
      * 二次放大); 致死 (total ≥ health) 走 {@code hurt} 触发原版死亡。致死前清 i-frame 保致死伤害不被无敌帧吞, 用
      * DoT 专属源 (magic, 无视护甲、与冠军近战源区分) 走入伤链触发 {@code actuallyHurt -> health<=0 -> die()}。
      *
+     * 死亡保护边界: 若该次 hurt 内原版不死图腾被消耗 (双手图腾总数减少), 本秒致死已被合法抵消, 不再补刀;
+     * 不持图腾的目标行为不变 (伤害被吞仍走 genericKill 兜底)。
+     *
      * public static: 供本子系统 GameTest (champion 包) 直接对低血 mock 玩家断言"持续 DoT 致死真触发死亡"。判别信号取
      * {@code Pose.DYING} (仅 die() 置位; setHealth(0) 不改 pose, 也不触发 die()) —— 删本致死分支退回纯 setHealth 则
      * 玩家停在 0 血 STANDING 不进 DYING, 测试的 Pose.DYING 断言必挂 (isDeadOrDying/isAlive 仅看 health 不可判别)。
@@ -244,13 +250,40 @@ public final class ChampionDotTickHandler {
         DamageSource dotSource = player.level().damageSources().magic();
         // lethalAmount 取当前血量 + 护盾 (吸收) + 1, 保 actuallyHurt 后 health<=0 必触发 die() (含吸收盾耗尽)。
         float lethalAmount = (float) (health + player.getAbsorptionAmount() + 1.0D);
+        int totemsBefore = countHeldTotems(player);
         player.hurt(dotSource, lethalAmount);
+        if (countHeldTotems(player) < totemsBefore) {
+            // 不死图腾已在上一句 hurt 内被原版消耗并把玩家复活到 1 血 (LivingEntity.hurt 先 actuallyHurt 把血扣到 0,
+            // 再进 checkTotemDeathProtection 先 shrink(1) 后 setHealth(1))。这是【致死伤害已足额落地 + 死亡被合法抵消】,
+            // 不是下面兜底要救的【伤害被吞】; 若照补 genericKill, 该源在 bypasses_invulnerability 标签内, 会在
+            // checkTotemDeathProtection 首句就被判定为不允许图腾救命, 玩家白烧保命道具仍死。
+            // 同时图腾救命不派发 LivingDeathEvent, CleanupHandler#onDeath 不会跑, 必须立刻清 DoT 源与缓冲
+            // (不动 CONTROL/RETALIATION), 避免下 1 秒 1 HP 玩家被残留 DoT 再次烧死。
+            ChampionEffectRegistries.clearDot(player.getUUID());
+            return;
+        }
         // 兜底: DoT 是红线4钳后【权威】量, 必须能致死。magic 不在 bypasses_invulnerability 标签内, 会被 spawn 保护/
         // 抗性 V/创造无敌 等吞掉致死伤 (player.hurt 返 false, 玩家卡在正数血量不死)。若 magic 未致死, 用 vanilla /kill
         // 同款 genericKill (在 bypasses_invulnerability 标签内, 穿透一切保护) 强制触发 die(), 保证持续 DoT 真能致死。
         if (player.isAlive() && player.getHealth() > 0.0F) {
             player.hurt(player.level().damageSources().genericKill(), Float.MAX_VALUE);
         }
+    }
+
+    /**
+     * 玩家双手持有的不死图腾总数。取双手而非全背包: 原版 {@code LivingEntity.checkTotemDeathProtection}
+     * 只遍历 {@link InteractionHand} 两格, 并对首个命中格 shrink(1) —— 故该总数在 hurt 前后减少就是
+     * 【图腾本次真的触发了】的硬信号, 比拿残血 1.0F 或回复/吸收效果反推可靠。
+     */
+    private static int countHeldTotems(ServerPlayer player) {
+        int totems = 0;
+        for (InteractionHand hand : InteractionHand.values()) {
+            ItemStack stack = player.getItemInHand(hand);
+            if (stack.is(Items.TOTEM_OF_UNDYING)) {
+                totems += stack.getCount();
+            }
+        }
+        return totems;
     }
 
     /** DoT 累加器源键 (冠军 UUID + 词条复合串): 同源同秒累加, 区分多冠军同时上同类 DoT。 */

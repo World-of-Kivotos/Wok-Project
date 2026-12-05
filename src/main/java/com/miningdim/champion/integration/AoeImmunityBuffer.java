@@ -153,8 +153,8 @@ public final class AoeImmunityBuffer {
         event.setCanceled(true);
 
         // 诊断 (真服首验, 仅 10 格内有玩家的冠军; 拦截本就低频=仅 2s 窗内): 打一行被掐掉的冠军伤害来源。
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("aoe-buffer-block victim={} champion={} src={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("aoe-buffer-block victim={} champion={} src={}",
                     victim.getName().getString(), champion.getType().getDescriptionId(), source.getMsgId());
         }
     }

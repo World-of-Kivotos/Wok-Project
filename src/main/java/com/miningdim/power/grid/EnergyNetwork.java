@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -97,6 +98,9 @@ final class EnergyNetwork {
 
     /** Dijkstra 结果缓存: 线缆坐标 -> 到锚点的代表线路。仅 {@link #topologyDirty} 时重建。 */
     final Map<BlockPos, EndpointRouteResistance> routesByCable = new HashMap<>();
+
+    /** 上次端点扫描时遇到未加载邻格的区块键 (ChunkPos.asLong), 仅由 manager 同步增删防泄漏。 */
+    final Set<Long> pendingChunks = new HashSet<>();
 
     /** 瞬态缓冲容量 = 一次额定吞吐 (线缆不是电池)。 */
     int bufferCap() {

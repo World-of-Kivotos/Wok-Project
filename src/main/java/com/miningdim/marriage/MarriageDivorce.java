@@ -378,19 +378,50 @@ public final class MarriageDivorce {
     }
 
     /**
-     * 回收某玩家背包内属于该 marriageId 的结婚戒指 NBT (spec 第六章: 离婚回收戒指 NBT)。把盖了本关系 marriageId 的
-     * 结婚戒指换回空白订婚戒指 (NBT 清除身份盖章, 不再白嫖已解除关系的福利; 戒指物归还玩家, 不没收)。
+     * 回收某玩家主背包与副手内属于该 marriageId 的结婚戒指 NBT (spec 第六章, quest-marriage-06)。
+     * 把盖了本关系 marriageId 的结婚戒指换回空白订婚戒指 (物归玩家, 不没收)。
      */
-    private void recycleRings(ServerPlayer player, long marriageId) {
-        var items = player.getInventory().items;
-        for (int i = 0; i < items.size(); i++) {
-            ItemStack stack = items.get(i);
+    static void recycleRings(ServerPlayer player, long marriageId) {
+        boolean changed = replaceMatchingWeddingRings(player.getInventory().items,
+                ringMarriageId -> ringMarriageId == marriageId);
+        changed |= replaceMatchingWeddingRings(player.getInventory().offhand,
+                ringMarriageId -> ringMarriageId == marriageId);
+        if (changed) {
+            player.getInventory().setChanged();
+        }
+    }
+
+    /**
+     * 兜底回收主背包与副手中 {@code MarriageId} 已不在 {@link MarriageRegistry} 或不再包含本玩家的孤立旧婚戒
+     * (覆盖离线离婚后指针已被早期版本清空的存量玩家; 未盖章创造戒指 marriageId=-1 不受影响)。
+     */
+    static void recycleOrphanRings(ServerPlayer player, MarriageRegistry registry) {
+        UUID selfId = player.getUUID();
+        java.util.function.LongPredicate isOrphan = ringMarriageId -> {
+            if (ringMarriageId == IMiningPlayerData.NO_MARRIAGE) {
+                return false;
+            }
+            MarriageState state = registry.byId(ringMarriageId);
+            return state == null || !state.involves(selfId);
+        };
+        boolean changed = replaceMatchingWeddingRings(player.getInventory().items, isOrphan);
+        changed |= replaceMatchingWeddingRings(player.getInventory().offhand, isOrphan);
+        if (changed) {
+            player.getInventory().setChanged();
+        }
+    }
+
+    private static boolean replaceMatchingWeddingRings(NonNullList<ItemStack> slots,
+                                                       java.util.function.LongPredicate predicate) {
+        boolean changed = false;
+        for (int i = 0; i < slots.size(); i++) {
+            ItemStack stack = slots.get(i);
             if (stack.getItem() instanceof RingItem ring && !ring.isEngagement()
-                    && RingItem.marriageId(stack) == marriageId) {
-                // 结婚戒指 -> 空白订婚戒指 (清盖章; 物归玩家)。
-                player.getInventory().setItem(i,
-                        RingItem.createEngagement(com.miningdim.registry.ModItems.ENGAGEMENT_RING.get()));
+                    && predicate.test(RingItem.marriageId(stack))) {
+                slots.set(i, RingItem.createEngagement(com.miningdim.registry.ModItems.ENGAGEMENT_RING.get()));
+                changed = true;
             }
         }
+        return changed;
     }
 }

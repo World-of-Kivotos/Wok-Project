@@ -146,6 +146,21 @@ public final class ChampionEffectRegistries {
     }
 
     /**
+     * 仅清某玩家的 DoT 两条目 (秒窗缓冲与在册活跃源), 不动控制与反伤聚合器。
+     * 供不死图腾救命路径调用: 图腾触发不派发 {@link LivingDeathEvent}, {@link CleanupHandler#onDeath}
+     * 不会运行; 若保留活跃源, 残血 1 HP 玩家会在下 1 秒被残留 DoT 再次烧死。
+     *
+     * @param playerId 受 DoT 玩家 UUID (null 静默返回)
+     */
+    public static void clearDot(UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
+        DOT.remove(playerId);
+        DOT_SOURCES.remove(playerId);
+    }
+
+    /**
      * DoT 自然耗尽即时回收: 无活跃源且累加器无 pending 时释放该玩家 DoT 两条目 (源模型 + 秒窗缓冲), 使
      * {@link #hasDot}/{@link #hasAnyDot} 归假 —— DoT tick handler 不再空转迭代该玩家、也不再对其空放火粒子。
      * 修 bug: 旧实现源过期 {@link PlayerDotSources#pruneExpired} 只清对象内部条目、不删注册表 Map 键, 致

@@ -3,6 +3,7 @@ package com.miningdim.job.munitions.menu;
 import com.miningdim.job.munitions.ModMunitionsBlocks;
 import com.miningdim.job.munitions.ModMunitionsMenus;
 import com.miningdim.job.munitions.MunitionsCaliber;
+import com.miningdim.job.munitions.MunitionsConfig;
 import com.miningdim.job.munitions.block.MunitionsBenchBlock;
 import com.miningdim.job.munitions.block.MunitionsBenchBlockEntity;
 import com.miningdim.menu.AbstractMiningMenu;
@@ -339,5 +340,60 @@ public final class MunitionsBenchMenu extends AbstractMiningMenu {
         return MunitionsBenchBlockEntity.unpackKfeToFe(
                 data.get(MunitionsBenchBlockEntity.DATA_ENERGY_CAPACITY_KFE_LO),
                 data.get(MunitionsBenchBlockEntity.DATA_ENERGY_CAPACITY_KFE_HI));
+    }
+
+    /** 最近一次结算是否因工费信用点不足阻断 (瞬态标志, job-munitions-04)。 */
+    public boolean isFeeBlocked() {
+        return data.get(MunitionsBenchBlockEntity.DATA_FEE_BLOCKED) != 0;
+    }
+
+    private boolean isConfigSynced() {
+        return data.get(MunitionsBenchBlockEntity.DATA_REFINE_UNLOCK_LEVEL) > 0;
+    }
+
+    /** 服务端实时每 10 发工费 (单位 0.1 信用点, 双 15 位半字无损过线)。 */
+    public int workFeePerTenRounds() {
+        if (!isConfigSynced()) {
+            return MunitionsConfig.WORK_FEE_PER_TEN_ROUNDS.get();
+        }
+        return MunitionsBenchBlockEntity.unpackHalves15(
+                data.get(MunitionsBenchBlockEntity.DATA_WORK_FEE_PER_TEN_LO),
+                data.get(MunitionsBenchBlockEntity.DATA_WORK_FEE_PER_TEN_HI));
+    }
+
+    /** 服务端实时提炼解锁等级。 */
+    public int refineUnlockLevel() {
+        int raw = data.get(MunitionsBenchBlockEntity.DATA_REFINE_UNLOCK_LEVEL);
+        return raw > 0 ? raw : MunitionsConfig.REFINE_UNLOCK_LEVEL.get();
+    }
+
+    /** 服务端实时直造单批基础发数。 */
+    public int directRoundsPerBatch() {
+        int raw = data.get(MunitionsBenchBlockEntity.DATA_DIRECT_ROUNDS_PER_BATCH);
+        return raw > 0 ? raw : MunitionsConfig.DIRECT_ROUNDS_PER_BATCH.get();
+    }
+
+    /** 服务端实时提炼单批基础发数。 */
+    public int refinedRoundsPerBatch() {
+        int raw = data.get(MunitionsBenchBlockEntity.DATA_REFINED_ROUNDS_PER_BATCH);
+        return raw > 0 ? raw : MunitionsConfig.REFINED_ROUNDS_PER_BATCH.get();
+    }
+
+    /** 服务端实时四料槽单批消耗 (0=底火, 1=弹壳, 2=弹头, 3=发射药)。 */
+    public int recipeMaterialCost(int slotIndex) {
+        if (!isConfigSynced()) {
+            return switch (slotIndex) {
+                case 0 -> MunitionsConfig.RECIPE_PRIMER_COST.get();
+                case 1 -> MunitionsConfig.RECIPE_CASING_COST.get();
+                case 2 -> MunitionsConfig.RECIPE_BULLET_HEAD_COST.get();
+                default -> MunitionsConfig.RECIPE_PROPELLANT_COST.get();
+            };
+        }
+        return switch (slotIndex) {
+            case 0 -> data.get(MunitionsBenchBlockEntity.DATA_RECIPE_PRIMER_COST);
+            case 1 -> data.get(MunitionsBenchBlockEntity.DATA_RECIPE_CASING_COST);
+            case 2 -> data.get(MunitionsBenchBlockEntity.DATA_RECIPE_BULLET_HEAD_COST);
+            default -> data.get(MunitionsBenchBlockEntity.DATA_RECIPE_PROPELLANT_COST);
+        };
     }
 }

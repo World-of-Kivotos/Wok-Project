@@ -9,6 +9,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.material.PushReaction;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.registries.DeferredRegister;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -40,7 +41,7 @@ public final class WineCellarRegistry {
     public static final RegistryObject<Block> WINE_CELLAR =
             BLOCKS.register("wine_cellar",
                     () -> new WineCellarBlock(BlockBehaviour.Properties.copy(Blocks.BARREL)
-                            .noOcclusion().lightLevel(state -> 12)));
+                            .noOcclusion().lightLevel(state -> 12).pushReaction(PushReaction.BLOCK)));
 
     /** 酒窖箱方块物品 (创造栏 / 掉落用; 与方块同 id)。 */
     public static final RegistryObject<Item> WINE_CELLAR_ITEM =

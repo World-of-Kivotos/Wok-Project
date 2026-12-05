@@ -5,6 +5,7 @@ import net.minecraftforge.common.ForgeConfigSpec;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** 插板护甲的服务端平衡配置。四张矩阵均按 I轻、I中、I重、II轻……VI重排列。 */
 public final class PlateArmorConfig {
@@ -54,17 +55,26 @@ public final class PlateArmorConfig {
     private final Map<PlateArmorConstructionMaterial, MaterialProfile> materialProfiles =
             new EnumMap<>(PlateArmorConstructionMaterial.class);
 
+    /** 四张矩阵的固定元素个数 (6 档位 x 3 构型 = 18)。 */
+    private static final int MATRIX_SIZE = PlateArmorTier.values().length * PlateArmorWeight.values().length;
+
     private PlateArmorConfig(ForgeConfigSpec.Builder builder) {
         builder.push("plateArmor");
         builder.comment("All 18-value matrices use order I-light, I-medium, I-heavy, then II-light ... VI-heavy.");
+        // 使用整表 define 而非 defineList: Forge 的 defineList 纠错会删除越界元素导致矩阵缩水为 17 项,
+        // 整表校验失败时直接回落 18 元默认表并由 Forge 自动打 WARN (hot-reload-config-datapack-02)。
         ballisticProtection = builder.comment("R: protection applied to tacz:bullet and tacz:bullet_void normal ballistic segments.")
-                .defineList("ballisticProtectionR", DEFAULT_R, PlateArmorConfig::isRate);
+                .<List<? extends Double>>define("ballisticProtectionR", DEFAULT_R,
+                        value -> isFixedList(value, MATRIX_SIZE, PlateArmorConfig::isRate));
         armorPiercingBuffer = builder.comment("Q: buffer applied only to tacz:bullet_ignore_armor and tacz:bullet_void_ignore_armor.")
-                .defineList("armorPiercingBufferQ", DEFAULT_Q, PlateArmorConfig::isRate);
+                .<List<? extends Double>>define("armorPiercingBufferQ", DEFAULT_Q,
+                        value -> isFixedList(value, MATRIX_SIZE, PlateArmorConfig::isRate));
         generalProtection = builder.comment("G: protection of the covered portion of eligible non-TaCZ combat damage.")
-                .defineList("generalProtectionG", DEFAULT_G, PlateArmorConfig::isRate);
+                .<List<? extends Double>>define("generalProtectionG", DEFAULT_G,
+                        value -> isFixedList(value, MATRIX_SIZE, PlateArmorConfig::isRate));
         pressureCapacity = builder.comment("T: per-hit covered damage capacity for eligible non-TaCZ combat damage.")
-                .defineList("pressureCapacityT", DEFAULT_T, PlateArmorConfig::isNonNegative);
+                .<List<? extends Double>>define("pressureCapacityT", DEFAULT_T,
+                        value -> isFixedList(value, MATRIX_SIZE, PlateArmorConfig::isNonNegative));
 
         builder.push("power");
         energyCapacity = builder.comment(
@@ -229,6 +239,18 @@ public final class PlateArmorConfig {
             throw new IllegalStateException("plateArmor." + name + " contains a non-finite number at index " + index);
         }
         return number.doubleValue();
+    }
+
+    private static boolean isFixedList(Object value, int expectedSize, Predicate<Object> elementValidator) {
+        if (!(value instanceof List<?> list) || list.size() != expectedSize) {
+            return false;
+        }
+        for (Object element : list) {
+            if (!elementValidator.test(element)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isRate(Object value) {

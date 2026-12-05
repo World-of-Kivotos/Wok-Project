@@ -110,7 +110,6 @@ public final class WineCellarBlockEntity extends BlockEntity implements MenuProv
     }
 
     public void depositFuel() {
-        if (isLocked()) return;
         ItemStack stack = inventory.getStackInSlot(FUEL_SLOT);
         fuelReserve += stack.getCount();
         inventory.setStackInSlot(FUEL_SLOT, ItemStack.EMPTY);
@@ -118,7 +117,6 @@ public final class WineCellarBlockEntity extends BlockEntity implements MenuProv
     }
 
     public void withdrawFuel() {
-        if (isLocked()) return;
         ItemStack stack = inventory.getStackInSlot(FUEL_SLOT);
         int count = Math.min(fuelReserve, 64 - stack.getCount());
         if (count == 0) return;
@@ -130,7 +128,6 @@ public final class WineCellarBlockEntity extends BlockEntity implements MenuProv
     }
 
     public int drainFuelReserve() {
-        if (isLocked()) return 0;
         int count = fuelReserve;
         fuelReserve = 0;
         setChanged();
@@ -381,9 +378,8 @@ public final class WineCellarBlockEntity extends BlockEntity implements MenuProv
         if (tag != null) handleUpdateTag(tag);
     }
 
-    /** 管理指令或结构替换可以跳过挖掘检查。原始内容随世界存入原版指令存储，供管理员恢复。 */
+    /** 管理指令或结构替换可以跳过挖掘检查。原始内容随世界存入原版指令存储，供管理员恢复。调用方已保证 {@link #isLocked()}。 */
     void archiveRemovedSave(ServerLevel level) {
-        if (lockedSave == null) return;
         ResourceLocation key = new ResourceLocation("miningdim", "locked_wine_cellar/" + UUID.randomUUID());
         level.getServer().getCommandStorage().set(key, lockedSave.copy());
         LOGGER.error("Removed locked wine cellar in {} at {}. Recovery NBT: /data get storage {}",

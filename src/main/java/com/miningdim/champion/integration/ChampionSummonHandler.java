@@ -176,9 +176,9 @@ public final class ChampionSummonHandler {
             state.lastCastTick = nowTick;
             LOGGER.info("skill-summon cast owner={} ownerStar={} summonStar={} requested={} spawned={} aliveNow={}",
                     owner.getUUID(), champ.star(), summonStar, count, spawned, alive + spawned);
-        } else if (ChampionDiagnostics.shouldTrace(owner)) {
+        } else if (ChampionDiagnostics.shouldTrace(LOGGER, owner)) {
             // 全位置失败会逐周期重试 (不消 CD), 封闭空间下 1 行/秒 —— 非低频事件, 须经诊断门控防刷屏 (对抗审查)。
-            LOGGER.info("skill-summon cast-allfail owner={} ownerStar={} summonStar={} requested={} (no standable spot)",
+            LOGGER.debug("skill-summon cast-allfail owner={} ownerStar={} summonStar={} requested={} (no standable spot)",
                     owner.getUUID(), champ.star(), summonStar, count);
         }
     }
@@ -272,7 +272,7 @@ public final class ChampionSummonHandler {
 
         // 盖章 (自然升格/命令召唤共用入口): 词条剥离技能/支援后写 capability + 接管基础血量。
         StarRank rank = StarRank.ofStar(summonStar);
-        List<AffixSelection> rolled = AffixRoller.roll(rank, rng);
+        List<AffixSelection> rolled = rollSummonAffixes(owner, rank, rng);
         Map<AffixDef, AffixQuality> summonAffixes = new EnumMap<>(AffixDef.class);
         for (AffixSelection sel : ChampionSummonPlan.retainSummonableAffixes(rolled)) {
             summonAffixes.put(sel.affix(), sel.quality());
@@ -287,6 +287,11 @@ public final class ChampionSummonHandler {
         state.lastNearTick.put(sid, nowTick);
         emitSummonSpawnEffects(level, sx, sy, sz);
         return true;
+    }
+
+    /** 按主人实体类型的体型词条白名单资格抽取召唤物词条 (spec 9A.4)。同包可见供 GameTest 直接验证。 */
+    static List<AffixSelection> rollSummonAffixes(Mob owner, StarRank rank, RandomSource rng) {
+        return AffixRoller.roll(rank, rng, ChampionPromoter.sizeEligibleOf(owner));
     }
 
     /** 主人死亡: 名下全部召唤物 discard + 消散粒子 + 摘状态。非 owner (无状态) 的死亡直接早退。 */

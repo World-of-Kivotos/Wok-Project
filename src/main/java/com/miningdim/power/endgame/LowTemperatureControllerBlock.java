@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkHooks;
 import org.jetbrains.annotations.Nullable;
 
@@ -49,6 +50,7 @@ public final class LowTemperatureControllerBlock extends Block implements Entity
             return InteractionResult.SUCCESS;
         }
         if (level instanceof ServerLevel && player instanceof ServerPlayer serverPlayer
+                && !(serverPlayer instanceof FakePlayer)
                 && level.getBlockEntity(pos) instanceof LowTemperatureControllerBlockEntity controller) {
             NetworkHooks.openScreen(serverPlayer, controller, buffer -> buffer.writeBlockPos(pos));
         }

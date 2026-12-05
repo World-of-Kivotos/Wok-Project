@@ -45,17 +45,16 @@ public final class FarmerCropBlock extends CropBlock {
     }
 
     /**
-     * 单次随机刻按档位目标间隔推进成长, 期望成熟时间命中下方耕地档位的目标间隔 (表B)。
+     * 单次随机刻按档位目标间隔推进成长, 平均成熟等待命中下方耕地档位的目标间隔 (表B)。
      *
-     * 推导: 原版随机刻在 randomTickSpeed=N 时, 每个作物方块平均每 R = 4096/N 游戏刻被随机刻一次。本法把
-     * "命中目标成熟 tick" 化为一个守恒量: 每次被随机刻时推进的期望阶数 E = 1 / expectedRandomTicksPerStage,
-     * 其中 expectedRandomTicksPerStage = (每阶段期望 tick) / R, 每阶段期望 tick = growthIntervalTicks / maxAge。
-     * 代入可得 期望成熟 tick = maxAge × R × expectedRandomTicksPerStage = growthIntervalTicks (与档位线性, 表B 意图)。
+     * 推导: 原版随机刻在 randomTickSpeed=N 时, 每个作物方块平均每 R = 4096/N 游戏刻被随机刻一次。每次被随机刻
+     * 推进的期望阶数为 E ({@link #expectedStagesPerRandomTick}), 由 Wald 恒等式,
+     * 平均成熟等待 = (首次到达 maxAge 所需随机刻次数的期望) × R。
      *
-     * 高档地 (6/5/4min) 的每阶段期望 tick 小于 R, 即 expectedRandomTicksPerStage < 1, 此时单次随机刻应推进
-     * 多于一阶 (E > 1)。旧实现把推进概率钳到 1.0 且每刻最多推进一阶, 令这三档全退化为 "每随机刻推进恰一阶" =
-     * maxAge × R ≈ 7.96min, 三档塌缩同值, 破坏表B 吞吐差异。修复: E >= 1 时取整数部分 + 小数部分作概率多推一阶,
-     * 使每刻期望推进阶数严格等于 E ({@link #expectedStagesPerRandomTick}); E < 1 时退化为单阶概率推进 (与旧 >=1 分支同义)。
+     * 高档地 (6/5/4min) 的每阶段期望 tick 小于 R, 此时单次随机刻应推进多于一阶 (E > 1)。旧实现把推进概率钳到
+     * 1.0 且每刻最多推进一阶, 令这三档全退化为 "每随机刻推进恰一阶" = maxAge × R ≈ 7.96min, 三档塌缩同值,
+     * 破坏表B 吞吐差异。现行实现取整数部分 + 小数部分作概率多推一阶, 使单刻期望推进阶数严格等于 E;
+     * E < 1 时退化为单阶概率推进。E 的标定见 {@link #expectedStagesPerRandomTick} (须按首次到达而非名义式反解)。
      */
     @Override
     public void randomTick(BlockState state, ServerLevel level, BlockPos pos, RandomSource random) {
@@ -76,17 +75,29 @@ public final class FarmerCropBlock extends CropBlock {
         if (adv <= 0) {
             return; // 本刻未推进 (E < 1 时按概率落空)。
         }
+        // 跨过成熟那刻推进的余数按设计丢弃 (age 无处承载余数), 该损耗已计入 expectedStagesPerRandomTick 的标定。
         int next = Math.min(age + adv, getMaxAge());
         // 单次 setBlock 推进到新阶 (与原版 randomTick 的成长通知同语义: flag 2 触发观察者/比较器更新)。
         // 真正跨到成熟那阶时, 新状态即 maxAge, 后续破坏由 FarmerSystem.onCropHarvested 统一结算 (本类不发成熟事件)。
         level.setBlock(pos, getStateForAge(next), 2);
     }
 
+    /** 二分标定 E 的迭代次数: 区间每轮减半, 64 轮后残差已落到 double 末位, 定次数保证无死循环。 */
+    private static final int CALIBRATION_BISECTION_STEPS = 64;
+
     /**
-     * 单次随机刻推进的期望成长阶数 E (表B 守恒量, 纯函数供 randomTick 与 GameTest 共用)。
+     * 单次随机刻推进的期望成长阶数 E (纯函数供 randomTick 与 GameTest 共用)。
      *
-     * E = 1 / expectedRandomTicksPerStage, expectedRandomTicksPerStage = (growthIntervalTicks / maxAge) / (4096 / randomTickSpeed)。
-     * 期望成熟 tick = maxAge / E × (4096 / randomTickSpeed) = growthIntervalTicks, 故 E 越大成熟越快 (高档地 E > 1, 单刻推进多阶)。
+     * 表B / 表1 公布的成长间隔是"一株从种下到首次成熟的平均等待", 所以 E 必须按首次到达 maxAge 反解, 而不是按
+     * 名义式 E = maxAge × R / growthIntervalTicks: 名义式只保证未截断的每刻平均推进量, 而 {@link #randomTick}
+     * 会把跨过成熟那刻的余数丢掉 (age 封顶 maxAge), 高档地单刻推进多阶时最后一刻必然浪费一截进度。默认
+     * randomTickSpeed=3 下名义式的超凡地需 4.0005 次随机刻 = 4.5516 分钟, 公布值是 4 分钟, 吞吐少 12.1%
+     * (高级 6.2115 对 6, 极品 5.2727 对 5)。
+     *
+     * 解法: 令 F(E) = 首次到达 maxAge 的期望随机刻次数 ({@link #expectedRandomTicksToMaturity}, 对 E 单调不增),
+     * 二分求 F(E) = growthIntervalTicks / R 的解 E。由 Wald 恒等式, 平均成熟等待 = F(E) × R = growthIntervalTicks。
+     * 二分下界取名义式的解 (丢弃余数只会拉长等待, 故 F(名义式解) >= 目标次数), 上界取 maxAge (一刻直接推满,
+     * F = 1, 不大于目标次数 —— 最快档 4800 tick 也大于 randomTickSpeed >= 1 时的 R <= 4096, 目标次数恒 >= 1)。
      *
      * @param tier           下方耕地档位 (提供 growthIntervalTicks)
      * @param randomTickSpeed 当前 randomTickSpeed gamerule (> 0)
@@ -100,9 +111,41 @@ public final class FarmerCropBlock extends CropBlock {
             throw new IllegalArgumentException("maxAge must be > 0, got " + maxAge);
         }
         double avgTicksBetweenRandomTicks = 4096.0D / randomTickSpeed;
-        double ticksPerStage = (double) tier.growthIntervalTicks() / maxAge;
-        double expectedRandomTicksPerStage = ticksPerStage / avgTicksBetweenRandomTicks;
-        return 1.0D / expectedRandomTicksPerStage;
+        double targetRandomTicks = tier.growthIntervalTicks() / avgTicksBetweenRandomTicks;
+        double low = maxAge / targetRandomTicks;
+        double high = maxAge;
+        for (int i = 0; i < CALIBRATION_BISECTION_STEPS; i++) {
+            double mid = 0.5D * (low + high);
+            if (expectedRandomTicksToMaturity(mid, maxAge) > targetRandomTicks) {
+                low = mid; // 仍偏慢: 需要更大的 E
+            } else {
+                high = mid;
+            }
+        }
+        return 0.5D * (low + high);
+    }
+
+    /**
+     * 给定单刻期望推进阶数 E, 从 age 0 首次到达 maxAge 所需随机刻次数的期望 F(E) (含被截断丢弃的余数)。
+     *
+     * 采样分布与 {@link #sampleStageAdvance} 同构: 单刻必推 w = floor(E) 阶, 再以 frac = E - w 的概率多推一阶。
+     * 按剩余阶数 r 递推 F(r) = 1 + (1 - frac)·F(r - w) + frac·F(r - w - 1), r <= 0 时 F = 0 (已成熟)。
+     * w = 0 时该式退化为 F(r) = F(r - 1) + 1 / frac, 即每阶独立几何等待, 无余数可丢, 与名义式重合。
+     */
+    private static double expectedRandomTicksToMaturity(double expectedStagesPerRandomTick, int maxAge) {
+        int whole = (int) expectedStagesPerRandomTick;
+        double frac = expectedStagesPerRandomTick - whole;
+        double[] ticksForRemaining = new double[maxAge + 1];
+        for (int remaining = 1; remaining <= maxAge; remaining++) {
+            if (whole == 0) {
+                ticksForRemaining[remaining] = ticksForRemaining[remaining - 1] + 1.0D / frac;
+            } else {
+                ticksForRemaining[remaining] = 1.0D
+                        + (1.0D - frac) * ticksForRemaining[Math.max(remaining - whole, 0)]
+                        + frac * ticksForRemaining[Math.max(remaining - whole - 1, 0)];
+            }
+        }
+        return ticksForRemaining[maxAge];
     }
 
     /**

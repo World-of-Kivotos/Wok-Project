@@ -173,6 +173,40 @@ public final class ChunkTicketManager implements IChunkTicketService {
     }
 
     /**
+     * 释放某实例内指定区块集合的 ticket, 保留该实例其余区块 (含同实例其它并发入场者或在场玩家窗口)。
+     * 仍严格按 {@link InstanceTickets#forced} 记录的实际 ticking 标志撤票 (F031); 若该实例票集归空则移除表项。
+     */
+    @Override
+    public void releaseChunks(long instanceId, Set<Long> chunks) {
+        if (chunks == null || chunks.isEmpty()) {
+            return;
+        }
+        InstanceTickets t = byInstance.get(instanceId);
+        if (t == null) {
+            return;
+        }
+        int released = 0;
+        for (long key : chunks) {
+            Boolean held = t.forced.remove(key);
+            if (held == null) {
+                continue;
+            }
+            int cx = ChunkPos.getX(key);
+            int cz = ChunkPos.getZ(key);
+            boolean wasTicking = Boolean.TRUE.equals(held);
+            ForgeChunkManager.forceChunk(miningLevel, MiningConstants.MODID, t.owner, cx, cz, false, wasTicking);
+            released++;
+        }
+        if (t.forced.isEmpty()) {
+            byInstance.remove(instanceId);
+        }
+        if (released > 0) {
+            LOGGER.debug("[miningdim] released {} ticket(s) for instance {} ({} remaining)",
+                    released, instanceId, t.forced.size());
+        }
+    }
+
+    /**
      * 空置 TTL 到期或实例销毁: 释放某实例持有的全部 ticket (设计文档 19.1 卸载释放 / R5 销毁强制 add=false)。
      * 释放后区块走原版卸载流程。本管理器随之丢弃该实例窗口记录。
      */

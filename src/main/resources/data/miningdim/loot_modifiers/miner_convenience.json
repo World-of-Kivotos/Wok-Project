@@ -1,0 +1,12 @@
+{
+  "type": "miningdim:miner_convenience",
+  "conditions": [
+    {
+      "condition": "minecraft:entity_properties",
+      "entity": "this",
+      "predicate": {
+        "type": "minecraft:player"
+      }
+    }
+  ]
+}

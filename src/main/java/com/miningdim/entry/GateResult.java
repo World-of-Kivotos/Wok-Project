@@ -10,7 +10,8 @@ public enum GateResult {
     LEVEL_TOO_LOW("message.miningdim.gate.level_too_low"),
     INSUFFICIENT_FUNDS("message.miningdim.gate.insufficient_funds"),
     MISSING_ADVANCEMENT("message.miningdim.gate.missing_advancement"),
-    NO_TICKET("message.miningdim.gate.no_ticket");
+    NO_TICKET("message.miningdim.gate.no_ticket"),
+    DEATH_REENTRY_COOLDOWN("message.miningdim.gate.death_reentry_cooldown");
 
     private final String reasonKey;
 

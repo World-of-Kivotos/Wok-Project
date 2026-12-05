@@ -11,6 +11,7 @@ import com.miningdim.economy.EconomyConstants;
 import com.miningdim.economy.EconomyServices;
 import com.miningdim.job.JobId;
 import com.miningdim.job.JobServices;
+import com.miningdim.job.agent.AgentBountyConfig;
 import com.miningdim.job.agent.AgentBountyService;
 import com.miningdim.job.agent.AgentBountySavedData;
 import com.miningdim.job.agent.AgentEnhancedReward;
@@ -144,7 +145,8 @@ public final class AgentRewardHandler {
             }
             grantAgentKillXp(player, star, entry.getValue(), fixedPoolRaw);
             xpGranted++;
-            if (AgentBountySavedData.get(player.server.overworld()).isActiveAgent(player.getUUID())) {
+            if (AgentBountyConfig.enhancedEnabled()
+                    && AgentBountySavedData.get(player.server.overworld()).isActiveAgent(player.getUUID())) {
                 grantAgentKillBonus(player, star);
                 bonusGranted++;
             }
@@ -173,7 +175,10 @@ public final class AgentRewardHandler {
      *
      * 设计哲学符合: 加强奖励是 PVE 经济 faucet, 走主闸衰减不破每日天花板; 只 CREDIT 不含青辉石 (青辉石仅周常悬赏出)。
      */
-    private void grantAgentKillBonus(ServerPlayer player, int star) {
+    void grantAgentKillBonus(ServerPlayer player, int star) {
+        if (!AgentBountyConfig.enhancedEnabled()) {
+            return;
+        }
         int level = JobServices.jobService().level(player, JobId.AGENT);
         long bonusRaw = AgentEnhancedReward.extraCreditRaw(level, star);
         if (bonusRaw <= 0L) {

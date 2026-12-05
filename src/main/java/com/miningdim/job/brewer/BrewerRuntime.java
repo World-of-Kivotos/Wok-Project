@@ -5,8 +5,9 @@ package com.miningdim.job.brewer;
  * 永久层 ({@link BrewEffectEngine#applyOnDrink}) 与酿酒台发茅台加成经验 (station 包) 需取金酒 maxHP 管理器 /
  * 永久特殊施加器, 但这些是有状态运行期对象, 不宜每处 new。
  *
- * 由 {@link BrewerSystem} 在 register 内 {@link #init} 一次性装配 (服务端单进程), 本包/子包类经 getter 取用;
- * 未 init 即取用抛 IllegalStateException (装配缺陷暴露, 异常纪律)。{@link #reset} 在 ServerStopping 清引用。
+ * 由 {@link BrewerSystem} 在 register 内 {@link #init} 一次性装配 (进程级 final 实例), 本包/子包类经 getter 取用;
+ * 未 init 即取用抛 IllegalStateException (装配缺陷暴露, 异常纪律)。{@link #reset} 仅保留给测试隔离,
+ * 停服不清空进程级绑定, 避免单人/局域网同进程二次进档时闪耀酒无法固化永久层。
  */
 public final class BrewerRuntime {
 

@@ -4,11 +4,19 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.miningdim.core.MiningConstants;
+import com.miningdim.power.PowerMachineRegistry;
 import com.miningdim.power.PowerRegistry;
+import com.miningdim.power.mineral.PowerMineralRegistry;
+import com.miningdim.power.rubber.PowerRubberRegistry;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
+import net.minecraftforge.registries.DeferredRegister;
+import net.minecraftforge.registries.RegistryObject;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -104,6 +112,35 @@ public final class PowerCableAssetGameTests {
         helper.assertTrue(PowerRegistry.TUNGSTEN_HEAT_RESISTANT_CABLE.getId().getPath().equals(tungsten),
                 "钨耐热线注册 ID 必须与特殊线缆档案一致");
         verifyCableAssets(helper, tungsten);
+        helper.succeed();
+    }
+
+    /**
+     * 期望集合取自四个电力方块 DeferredRegister 的实际注册项, 不读 mineable/pickaxe.json —— 照抄那份 json 的
+     * 断言与缺陷同源, 漏登记的方块永远测不出来。
+     *
+     * 判据来自平台而非本仓库约定: 凡属性带 requiresCorrectToolForDrops (电力方块普遍 copy 自 IRON_BLOCK) 的方块,
+     * Forge 的 DiggerItem.isCorrectToolForDrops 先要求 state 命中镐类标签才认工具正确; 标签缺失时正确等级的镐
+     * 也判为错误工具, 破坏走空掉落, 战利品表齐备也救不回来。故"要求正确工具"必须蕴含"在镐类标签内"。
+     */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void everyToolGatedPowerBlockIsPickaxeMineable(GameTestHelper helper) {
+        int toolGated = 0;
+        for (DeferredRegister<Block> registry : List.of(PowerRegistry.BLOCKS, PowerMachineRegistry.BLOCKS,
+                PowerMineralRegistry.BLOCKS, PowerRubberRegistry.BLOCKS)) {
+            for (RegistryObject<Block> entry : registry.getEntries()) {
+                BlockState state = entry.get().defaultBlockState();
+                if (!state.requiresCorrectToolForDrops()) {
+                    continue;
+                }
+                toolGated++;
+                helper.assertTrue(state.is(BlockTags.MINEABLE_WITH_PICKAXE),
+                        entry.getId() + " 要求正确工具却不在 mineable/pickaxe 标签内, 生存破坏必定丢失本体");
+            }
+        }
+        int minimumToolGated = PowerRegistry.REGISTERED_MATERIALS.size() + 1;
+        helper.assertTrue(toolGated >= minimumToolGated,
+                "受工具门约束的电力方块至少应有十二档线缆加钨耐热线, 实得 " + toolGated);
         helper.succeed();
     }
 

@@ -24,6 +24,7 @@ import { handshake, isMockActive } from '@/lib/bridge'
 import { useBrand } from '@/lib/brand'
 import type { LoginGateCode } from '@/lib/login-gate'
 import { clearLoginGate, currentLoginGate, LOGIN_CHECK_UNAVAILABLE, useLoginGate } from '@/lib/login-gate'
+import { panelLockText } from '@/lib/panels'
 import { usePanelVisible } from '@/lib/panel-visibility'
 import { prefetchQuery } from '@/lib/query-cache'
 import { invalidateAll } from '@/lib/refresh'
@@ -102,7 +103,7 @@ interface ShellNavEntry {
 const SHELL_NAV_ENTRIES: readonly ShellNavEntry[] = [
   { icon: HomeIcon, id: 'home', label: '首页', opOnly: false, route: ROUTE_HOME },
   { icon: StoreIcon, id: 'market', label: '跳蚤市场', opOnly: false, route: ROUTE_MARKET },
-  { icon: ShoppingCartIcon, id: 'shop', label: '系统商店', opOnly: false, route: ROUTE_SHOP },
+  { hubGated: true, icon: ShoppingCartIcon, id: 'shop', label: '系统商店', opOnly: false, route: ROUTE_SHOP },
   { icon: BriefcaseIcon, id: 'jobs', label: '职业', opOnly: false, route: ROUTE_JOBS },
   { icon: PickaxeIcon, id: 'mining', label: '矿洞', opOnly: false, route: ROUTE_MINING },
   { icon: ClipboardListIcon, id: 'quests', label: '任务', opOnly: false, route: ROUTE_QUESTS },
@@ -468,6 +469,10 @@ export function TabletShell({ children, onClose }: TabletShellProps): ReactEleme
   // 受门控的入口同一口径: hub.panels 未就绪或失败一律不显示, 就绪后只显示列出且可进入的那些。
   const hubGateOpen = (id: string): boolean =>
     hubPanels.status === 'ready' && hubPanels.data.panels.some((panel) => panel.panelId === id && panel.enabled)
+  const panelStateOf = (id: string) =>
+    hubPanels.status === 'ready'
+      ? hubPanels.data.panels.find((panel) => panel.panelId === id)
+      : undefined
   const visibleEntries = SHELL_NAV_ENTRIES.filter(
     (entry) => (!entry.opOnly || isOp) && (entry.hubGated !== true || hubGateOpen(entry.id)),
   )
@@ -501,29 +506,46 @@ export function TabletShell({ children, onClose }: TabletShellProps): ReactEleme
         </div>
 
         {visibleEntries.map((entry) => {
-          const active = isNavActive(entry, match.path)
+          const panelState = entry.hubGated === true ? undefined : panelStateOf(entry.id)
+          const locked = panelState !== undefined && !panelState.enabled
+          const lockReason = locked
+            ? panelLockText(panelState.lockCode ?? 'DISABLED')
+            : undefined
+          const active = !locked && isNavActive(entry, match.path)
           const Icon = entry.icon
           return (
             <button
               aria-current={active ? 'page' : undefined}
               className={`relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                active ? 'font-medium text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
+                locked
+                  ? 'cursor-not-allowed text-muted-foreground opacity-55'
+                  : active
+                    ? 'font-medium text-foreground'
+                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
               }`}
               data-slot="nav-item"
+              disabled={locked}
               key={entry.id}
               onClick={() => {
-                navigate(entry.route)
+                if (!locked) {
+                  navigate(entry.route)
+                }
               }}
               /*
                 悬停即预取那一页的首屏数据 (见 NAV_PREFETCH)。onFocus 一并接上, 键盘 Tab 过来的人应当享受
                 同样的手感 —— 且两者都幂等 (新鲜的键直接跳过), 反复触发不会重复发请求。
               */
               onFocus={() => {
-                prefetchRoute(entry.route)
+                if (!locked) {
+                  prefetchRoute(entry.route)
+                }
               }}
               onMouseEnter={() => {
-                prefetchRoute(entry.route)
+                if (!locked) {
+                  prefetchRoute(entry.route)
+                }
               }}
+              title={lockReason}
               type="button"
             >
               {/*
@@ -539,7 +561,13 @@ export function TabletShell({ children, onClose }: TabletShellProps): ReactEleme
                 />
               ) : null}
               <Icon aria-hidden="true" className={`relative size-4 shrink-0 ${active ? 'text-brand' : ''}`} />
-              <span className="relative truncate">{entry.label}</span>
+              <span className="relative flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{entry.label}</span>
+                {lockReason === undefined ? null : (
+                  <span className="truncate text-[11px] text-muted-foreground">{lockReason}</span>
+                )}
+              </span>
+              {locked ? <LockIcon aria-hidden="true" className="relative size-3.5 shrink-0" /> : null}
             </button>
           )
         })}

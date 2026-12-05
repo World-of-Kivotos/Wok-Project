@@ -42,9 +42,9 @@ public final class WebUiHubStatusGameTests {
     private static final String EMPTY = "empty";
     private static final String BATCH = "webui";
 
-    /** 面板 id 的期望全集与顺序。写死在测试里而不是引用被测常量, 否则改错了域两边一起改还是绿的。 */
+    /** 面板 id 的期望全集与顺序 (webui-frontend-03 起 shop 纳入 GATED 且未登记门, 默认下发 11 条)。 */
     private static final String[] EXPECTED_PANEL_IDS = {
-            "home", "market", "shop", "jobs", "mining",
+            "home", "market", "jobs", "mining",
             "quests", "achievementShop", "codex", "marriage", "case", "settings", "admin"};
 
     /** 单个面板允许出现的全部键 (lockCode 仅锁上时出现)。多一个键都是往服务端搬前端的活。 */
@@ -71,6 +71,8 @@ public final class WebUiHubStatusGameTests {
                 "默认启用任务系统时 hub.panels 必须包含可进入的 quests 行");
         helper.assertTrue(findPanel(panels, "champion") == null,
                 "精英怪图鉴的稳定 id 是 codex 而不是 champion (对齐 ROUTE_CODEX)");
+        helper.assertTrue(findPanel(panels, "shop") == null,
+                "未接线的系统商店 shop 必须受门控隐藏 (webui-frontend-03)");
         helper.succeed();
     }
 

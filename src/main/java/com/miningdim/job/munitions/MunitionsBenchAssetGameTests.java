@@ -396,4 +396,29 @@ public final class MunitionsBenchAssetGameTests {
     private static double[] triple(JsonArray array) {
         return new double[]{array.get(0).getAsDouble(), array.get(1).getAsDouble(), array.get(2).getAsDouble()};
     }
+
+    /** automation-create-bypass-01: 六档军火台全部状态须为 PushReaction.BLOCK 且带 create:non_breakable/non_movable 标签。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void everyBenchStateBlocksPistonPushAndCarriesCreateProtectionTags(GameTestHelper helper) {
+        net.minecraft.tags.TagKey<Block> nonBreakable = net.minecraft.tags.TagKey.create(
+                net.minecraft.core.registries.Registries.BLOCK, new ResourceLocation("create", "non_breakable"));
+        net.minecraft.tags.TagKey<Block> nonMovable = net.minecraft.tags.TagKey.create(
+                net.minecraft.core.registries.Registries.BLOCK, new ResourceLocation("create", "non_movable"));
+        Block[] benches = ModMunitionsBlocks.allBenchBlocks();
+        helper.assertTrue(benches.length == 6, "应注册 6 档军火台, 实得 " + benches.length);
+        for (Block block : benches) {
+            List<BlockState> states = block.getStateDefinition().getPossibleStates();
+            helper.assertTrue(states.size() == 32,
+                    block + " 应有 32 种方块状态, 实得 " + states.size());
+            for (BlockState state : states) {
+                helper.assertTrue(state.getPistonPushReaction() == net.minecraft.world.level.material.PushReaction.BLOCK,
+                        state + " 的 PistonPushReaction 必须为 BLOCK, 实得 " + state.getPistonPushReaction());
+                helper.assertTrue(state.is(nonBreakable),
+                        state + " 必须属于 create:non_breakable 标签");
+                helper.assertTrue(state.is(nonMovable),
+                        state + " 必须属于 create:non_movable 标签");
+            }
+        }
+        helper.succeed();
+    }
 }

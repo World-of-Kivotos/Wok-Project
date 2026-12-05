@@ -752,4 +752,45 @@ public final class GeneratorGameTests {
                 .mapToInt(ItemStack::getCount)
                 .sum();
     }
+
+    /** power-02: 任意从属格的 EntityPlaceEvent 被拒时，必须撤回锚点、不落任何子格并退还生存玩家物品。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void subordinatePlacementRejectionRollsBackAnchorAndRefundsItem(GameTestHelper helper) {
+        GeneratorMultiblockBlock block = PowerRegistry.INDUSTRIAL_GENERATOR.get();
+        Item item = PowerRegistry.INDUSTRIAL_GENERATOR_ITEM.get();
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        BlockPos anchorAbs = helper.absolutePos(ANCHOR_REL);
+        BlockPos forbiddenPart = GeneratorMultiblockBlock.partPos(
+                anchorAbs, Direction.NORTH, GeneratorMultiblockBlock.Part.X2_Z1_Y1);
+        boolean[] rejected = {false};
+        java.util.function.Consumer<BlockEvent.EntityPlaceEvent> listener = event -> {
+            if (event.getLevel() == helper.getLevel() && event.getPos().equals(forbiddenPart)) {
+                rejected[0] = true;
+                event.setCanceled(true);
+            }
+        };
+        try {
+            MinecraftForge.EVENT_BUS.addListener(listener);
+            player.setGameMode(GameType.SURVIVAL);
+            player.setYRot(0.0F);
+            movePlayerClearOfFootprint(helper, player);
+            clearFootprint(helper, Direction.NORTH);
+
+            ForgeHooks.onPlaceItemIntoWorld(useOnContext(helper, player, item, ANCHOR_REL));
+
+            helper.assertTrue(rejected[0], "补格前必须对从属格 X2_Z1_Y1 派发 EntityPlaceEvent");
+            assertStructureRemoved(helper, block, Direction.NORTH);
+            helper.assertTrue(helper.getLevel().getBlockEntity(anchorAbs) == null,
+                    "被拒放置撤回锚点后不得残留控制器方块实体");
+            ItemStack held = player.getMainHandItem();
+            helper.assertTrue(held.is(item) && held.getCount() == 1,
+                    "生存玩家从属格被拒后必须原样保留 1 个发电机物品, 实得 " + held);
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(listener);
+            clearFootprint(helper, Direction.NORTH);
+            helper.setBlock(ANCHOR_REL.below(), Blocks.AIR);
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
 }

@@ -2,31 +2,45 @@ package com.miningdim.power.generator;
 
 import com.miningdim.core.MiningConstants;
 import com.miningdim.power.GeneratorMultiblockBlock;
+import com.miningdim.power.PowerGeneratorConfig;
 import com.miningdim.power.PowerRegistry;
 import com.miningdim.power.cable.ConductorMaterial;
 import com.miningdim.power.grid.VoltageClass;
+import com.miningdim.testutil.ConfigBaseline;
 import com.miningdim.testutil.EntityBaseline;
+import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.gametest.framework.BeforeBatch;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Chicken;
+import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.inventory.ContainerData;
 import net.minecraft.world.inventory.SimpleContainerData;
+import net.minecraft.world.item.EnchantedBookItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.EnchantmentInstance;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.energy.IEnergyStorage;
+import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
+
+import java.util.function.Consumer;
 
 @GameTestHolder(MiningConstants.MODID)
 @PrefixGameTestTemplate(false)
@@ -34,6 +48,7 @@ public final class GeneratorRuntimeGameTests {
 
     private static final String EMPTY = "empty";
     private static final String BATCH = "power_generator_runtime";
+    private static final String CONFIG_BATCH = "power_generator_config_migration";
     /**
      * 全库共用的 empty 模板只有 1x1x1, 框架开跑前只清本格 x[-2,+3] / z[-3,+3], 同排用例相距 5 格。
      * 发电机占锚点 x 加减 1、z 到 z+1、y 到 y+1: 锚点放这里时整机落在 x 1..3、z 1..2, 连同接在后部端口外的
@@ -588,5 +603,435 @@ public final class GeneratorRuntimeGameTests {
                 helper.setBlock(relative, Blocks.AIR);
             }
         }
+    }
+
+    /** power-02: ExplosionEvent.Detonate 清空方块与实体后，仅移除发电机本体，邻块/欠压线缆/火点/玩家血量均不变。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void meltdownDetonateFilterCancelsBlocksCablesFiresAndDamage(GameTestHelper helper) {
+        BlockPos anchorRelative = new BlockPos(12, 12, 12);
+        int radius = GeneratorSpec.MEDIUM.runtime().scatterRadius();
+        BlockPos anchor = helper.absolutePos(anchorRelative);
+        BlockPos lowCableRelative = anchorRelative.east(4);
+        BlockPos lowCableAbs = helper.absolutePos(lowCableRelative);
+        ServerPlayer victim = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        boolean[] sawDetonate = {false};
+        boolean[] sawCable = {false};
+        boolean[] sawVictim = {false};
+        Consumer<ExplosionEvent.Detonate> listener = event -> {
+            if (event.getLevel() == helper.getLevel()
+                    && event.getExplosion().getPosition().distanceToSqr(Vec3.atCenterOf(anchor)) < 0.01D) {
+                sawDetonate[0] = true;
+                sawCable[0] = event.getAffectedBlocks().contains(lowCableAbs);
+                sawVictim[0] = event.getAffectedEntities().contains(victim);
+                event.getAffectedBlocks().clear();
+                event.getAffectedEntities().clear();
+            }
+        };
+        try {
+            MinecraftForge.EVENT_BUS.addListener(listener);
+            for (BlockPos relative : BlockPos.betweenClosed(anchorRelative.offset(-3, -1, -3),
+                    anchorRelative.offset(3, 1, 3))) {
+                helper.setBlock(relative, relative.getY() == anchorRelative.getY() - 1 ? Blocks.DIRT : Blocks.GLASS);
+            }
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.MODERN_GENERATOR.get(),
+                    anchorRelative);
+            helper.setBlock(lowCableRelative, PowerRegistry.CABLES.get(ConductorMaterial.IRON).get());
+            int glassBefore = countBlocksInRadius(helper, anchorRelative, Blocks.GLASS, radius);
+            int dirtBefore = countBlocksInRadius(helper, anchorRelative, Blocks.DIRT, radius);
+
+            victim.setGameMode(GameType.SURVIVAL);
+            Vec3 center = Vec3.atCenterOf(anchor);
+            victim.teleportTo(center.x, center.y, center.z);
+            float healthBefore = victim.getHealth();
+
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE,
+                    fuelCore(GeneratorSpec.MEDIUM));
+            CompoundTag meltdown = controller.saveWithoutMetadata();
+            meltdown.putInt("storedFe", GeneratorSpec.MEDIUM.runtime().bufferCapacityFe());
+            meltdown.putDouble("temperature", GeneratorSpec.MEDIUM.runtime().meltdownTemperatureC()
+                    - GeneratorSpec.MEDIUM.runtime().maxRejectedTemperatureRiseCPerTick());
+            controller.load(meltdown);
+            controller.serverTick();
+
+            helper.assertTrue(sawDetonate[0] && sawCable[0] && sawVictim[0],
+                    "熔毁必须派发 ExplosionEvent.Detonate 并同时包含欠压线缆与范围内玩家");
+            helper.assertTrue(controller.state() == GeneratorState.MELTDOWN
+                            && helper.getLevel().getBlockState(anchor).isAir(),
+                    "即使 Detonate 清空受影响列表，熔毁发电机本体仍必须移除");
+            helper.assertTrue(countBlocksInRadius(helper, anchorRelative, Blocks.GLASS, radius) == glassBefore
+                            && countBlocksInRadius(helper, anchorRelative, Blocks.DIRT, radius) == dirtBefore,
+                    "Detonate 清空后不得破坏任何邻近方块");
+            helper.assertTrue(helper.getBlockState(lowCableRelative)
+                            .is(PowerRegistry.CABLES.get(ConductorMaterial.IRON).get()),
+                    "Detonate 清空后不得烧毁欠压线缆");
+            helper.assertTrue(countBlocksInRadius(helper, anchorRelative, Blocks.FIRE, radius) == 0,
+                    "Detonate 清空后不得在被保护坐标点火");
+            helper.assertTrue(Math.abs(victim.getHealth() - healthBefore) < 0.0001F,
+                    "Detonate 剔除玩家后不得造成伤害, 期望 " + healthBefore + " 实得 " + victim.getHealth());
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(listener);
+            dismantle(helper, anchorRelative);
+            clearSphere(helper, anchorRelative, radius);
+            MockGameTestPlayers.logout(victim);
+        }
+        helper.succeed();
+    }
+
+    /** power-02: ExplosionEvent.Start 被取消时，仅移除发电机本体，不破坏方块、不点火、不伤人。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void meltdownStartCancellationPreservesWorldAndRemovesGenerator(GameTestHelper helper) {
+        BlockPos anchorRelative = new BlockPos(12, 12, 12);
+        int radius = GeneratorSpec.LOW.runtime().scatterRadius();
+        BlockPos anchor = helper.absolutePos(anchorRelative);
+        ServerPlayer victim = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        boolean[] sawStart = {false};
+        Consumer<ExplosionEvent.Start> listener = event -> {
+            if (event.getLevel() == helper.getLevel()
+                    && event.getExplosion().getPosition().distanceToSqr(Vec3.atCenterOf(anchor)) < 0.01D) {
+                sawStart[0] = true;
+                event.setCanceled(true);
+            }
+        };
+        try {
+            MinecraftForge.EVENT_BUS.addListener(listener);
+            BlockPos sampleGlass = anchorRelative.east(2);
+            helper.setBlock(sampleGlass, Blocks.GLASS);
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    anchorRelative);
+            victim.setGameMode(GameType.SURVIVAL);
+            Vec3 center = Vec3.atCenterOf(anchor);
+            victim.teleportTo(center.x, center.y, center.z);
+            float healthBefore = victim.getHealth();
+
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE,
+                    fuelCore(GeneratorSpec.LOW));
+            CompoundTag meltdown = controller.saveWithoutMetadata();
+            meltdown.putInt("storedFe", GeneratorSpec.LOW.runtime().bufferCapacityFe());
+            meltdown.putDouble("temperature", GeneratorSpec.LOW.runtime().meltdownTemperatureC()
+                    - GeneratorSpec.LOW.runtime().maxRejectedTemperatureRiseCPerTick());
+            controller.load(meltdown);
+            controller.serverTick();
+
+            helper.assertTrue(sawStart[0], "熔毁必须先派发 ExplosionEvent.Start");
+            helper.assertTrue(controller.state() == GeneratorState.MELTDOWN
+                            && helper.getLevel().getBlockState(anchor).isAir(),
+                    "Start 取消后发电机本体仍必须移除");
+            helper.assertTrue(helper.getBlockState(sampleGlass).is(Blocks.GLASS),
+                    "Start 取消后不得破坏周围方块");
+            helper.assertTrue(countBlocksInRadius(helper, anchorRelative, Blocks.FIRE, radius) == 0,
+                    "Start 取消后不得点火");
+            helper.assertTrue(Math.abs(victim.getHealth() - healthBefore) < 0.0001F,
+                    "Start 取消后不得伤害范围内玩家");
+        } finally {
+            MinecraftForge.EVENT_BUS.unregister(listener);
+            dismantle(helper, anchorRelative);
+            clearSphere(helper, anchorRelative, radius);
+            MockGameTestPlayers.logout(victim);
+        }
+        helper.succeed();
+    }
+
+    /** power-03: 强行带耐久 III 的燃料芯运行 20*30 tick 后损耗必须精确等于 30，达上限后清槽转 IDLE。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void unbreakingFuelCoreConsumesExactOneDurabilityPerTwentyTicks(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.enchant(Enchantments.UNBREAKING, 3);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+
+            int cycles = 30;
+            for (int tick = 0; tick < cycles * 20; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.fuelCore().getDamageValue() == cycles,
+                    "耐久 III 燃料芯运行 " + (cycles * 20) + " tick 必须精确损耗 " + cycles
+                            + ", 实得 " + controller.fuelCore().getDamageValue());
+
+            controller.fuelCore().setDamageValue(controller.fuelCore().getMaxDamage() - 1);
+            for (int tick = 0; tick < 20; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.fuelCore().isEmpty() && controller.state() == GeneratorState.IDLE,
+                    "燃料芯达到最大耐久后必须清槽并转 IDLE");
+        } finally {
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** power-03: 燃料芯拒绝附魔台/附魔书，并在真实 AnvilMenu 中阻止双残芯合并与打耐久/经验修补书。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void fuelCoreRejectsEnchantingAndAnvilMergeOrBooks(GameTestHelper helper) {
+        ItemStack probe = fuelCore(GeneratorSpec.LOW);
+        ItemStack unbreakingBook = EnchantedBookItem.createForEnchantment(
+                new EnchantmentInstance(Enchantments.UNBREAKING, 3));
+        ItemStack mendingBook = EnchantedBookItem.createForEnchantment(
+                new EnchantmentInstance(Enchantments.MENDING, 1));
+        helper.assertFalse(probe.isEnchantable(), "燃料芯 isEnchantable 必须为 false");
+        helper.assertFalse(probe.canApplyAtEnchantingTable(Enchantments.UNBREAKING),
+                "燃料芯不得在附魔台接受耐久附魔");
+        helper.assertFalse(probe.canApplyAtEnchantingTable(Enchantments.MENDING),
+                "燃料芯不得在附魔台接受经验修补附魔");
+        helper.assertFalse(probe.isBookEnchantable(unbreakingBook), "燃料芯 isBookEnchantable(耐久书) 必须为 false");
+        helper.assertFalse(probe.isBookEnchantable(mendingBook), "燃料芯 isBookEnchantable(经验修补书) 必须为 false");
+
+        ServerPlayer player = MockGameTestPlayers.makeMockSurvivalServerPlayerWithChannel(helper);
+        try {
+            player.setGameMode(GameType.SURVIVAL);
+            AnvilMenu menu = new AnvilMenu(0, player.getInventory());
+
+            ItemStack left = fuelCore(GeneratorSpec.LOW);
+            left.setDamageValue(100);
+            ItemStack right = fuelCore(GeneratorSpec.LOW);
+            right.setDamageValue(100);
+            menu.getSlot(0).set(left);
+            menu.getSlot(1).set(right);
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧两枚同档残芯合并结果槽必须为空, 实得 " + menu.getSlot(2).getItem());
+
+            menu.getSlot(1).set(unbreakingBook.copy());
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧燃料芯加耐久书结果槽必须为空, 实得 " + menu.getSlot(2).getItem());
+
+            menu.getSlot(1).set(mendingBook.copy());
+            menu.createResult();
+            helper.assertTrue(menu.getSlot(2).getItem().isEmpty(),
+                    "铁砧燃料芯加经验修补书结果槽必须为空, 实得 " + menu.getSlot(2).getItem());
+        } finally {
+            player.closeContainer();
+            MockGameTestPlayers.logout(player);
+        }
+        helper.succeed();
+    }
+
+    @BeforeBatch(batch = CONFIG_BATCH)
+    public static void resetGeneratorConfigBaseline(ServerLevel level) {
+        ConfigBaseline.resetToDefaults(
+                PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+    }
+
+    /** power-08: 下调 peakFePerTick 后重载满缓冲 LOW 控制器 NBT，钳制 storedFe/rejection 且保留燃料芯与保险丝。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = CONFIG_BATCH)
+    public static void loadClampsOverCapStoredFeAndRejectionWithoutLosingCoreOrFuse(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.setDamageValue(10);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_NICHROME_FUSE,
+                    new ItemStack(PowerRegistry.NICHROME_FUSE.get()));
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+
+            CompoundTag saved = controller.saveWithoutMetadata();
+            saved.putInt("storedFe", 38_400);
+            saved.putInt("bufferRejectionFe", 192);
+
+            PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK.set(100);
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            BlockState anchorState = helper.getLevel().getBlockState(anchor);
+            GeneratorBlockEntity reloaded = new GeneratorBlockEntity(anchor, anchorState);
+            reloaded.load(saved);
+
+            helper.assertTrue(reloaded.storedFe() == 20_000,
+                    "storedFe 应钳至新缓冲上限 20000, 实得 " + reloaded.storedFe());
+            helper.assertTrue(reloaded.bufferRejectionFe() == 100,
+                    "bufferRejectionFe 应钳至新峰值 100, 实得 " + reloaded.bufferRejectionFe());
+            helper.assertTrue(reloaded.state() == GeneratorState.RUNNING,
+                    "仅下调峰值后活芯控制器应保持 RUNNING, 实得 " + reloaded.state());
+            helper.assertTrue(reloaded.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && reloaded.fuelCore().getDamageValue() == 10,
+                    "重载后燃料芯与耐久必须完整保留");
+            helper.assertTrue(reloaded.nichromeFuse().is(PowerRegistry.NICHROME_FUSE.get()),
+                    "重载后镍铬保险丝必须完整保留");
+
+            CompoundTag badCore = saved.copy();
+            badCore.put("fuelCore", fuelCore(GeneratorSpec.MEDIUM).save(new CompoundTag()));
+            boolean threwWrongCore = false;
+            try {
+                new GeneratorBlockEntity(anchor, anchorState).load(badCore);
+            } catch (IllegalStateException expected) {
+                threwWrongCore = true;
+            }
+            helper.assertTrue(threwWrongCore, "错档燃料芯结构性错误仍必须抛 IllegalStateException");
+        } finally {
+            ConfigBaseline.resetToDefaults(
+                    PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                    PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** power-08: 下调 fuelCoreDurability 使旧芯 damage >= 新上限时，重载保留物品并转 IDLE，二次重载同样通过。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = CONFIG_BATCH)
+    public static void loadPreservesFuelCoreDepletedByLoweredDurabilityAndSwitchesToIdle(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.setDamageValue(100);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_NICHROME_FUSE,
+                    new ItemStack(PowerRegistry.NICHROME_FUSE.get()));
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+            CompoundTag runningTag = controller.saveWithoutMetadata();
+            runningTag.putInt("reactionTickRemainder", 7);
+
+            PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY.set(80);
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            BlockState anchorState = helper.getLevel().getBlockState(anchor);
+            GeneratorBlockEntity reloaded = new GeneratorBlockEntity(anchor, anchorState);
+            reloaded.load(runningTag);
+
+            helper.assertTrue(reloaded.state() == GeneratorState.IDLE && reloaded.reactionTickRemainder() == 0,
+                    "超新耐久上限的燃料芯加载后必须转 IDLE 且余数清零, 实得 "
+                            + reloaded.state() + "/" + reloaded.reactionTickRemainder());
+            helper.assertTrue(reloaded.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && reloaded.fuelCore().getDamageValue() == 100,
+                    "超新耐久上限的燃料芯必须原样保留在槽内");
+            helper.assertTrue(reloaded.nichromeFuse().is(PowerRegistry.NICHROME_FUSE.get()),
+                    "保险丝必须原样保留在槽内");
+
+            CompoundTag idleDepletedTag = reloaded.saveWithoutMetadata();
+            GeneratorBlockEntity reloadedTwice = new GeneratorBlockEntity(anchor, anchorState);
+            reloadedTwice.load(idleDepletedTag);
+            helper.assertTrue(reloadedTwice.state() == GeneratorState.IDLE
+                            && reloadedTwice.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get()),
+                    "IDLE 带耗尽芯二次 save/load 不得抛异常或丢失燃料芯");
+
+            ConfigBaseline.resetToDefaults(PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            CompoundTag idleActiveTag = runningTag.copy();
+            idleActiveTag.putString("state", GeneratorState.IDLE.name());
+            boolean threwIdleActive = false;
+            try {
+                new GeneratorBlockEntity(anchor, anchorState).load(idleActiveTag);
+            } catch (IllegalStateException expected) {
+                threwIdleActive = true;
+            }
+            helper.assertTrue(threwIdleActive, "IDLE 携带未耗尽活芯的结构错误仍必须抛 IllegalStateException");
+        } finally {
+            ConfigBaseline.resetToDefaults(
+                    PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                    PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** hot-reload-config-datapack-01 + power-08: 运行期热下调峰值与芯耐久后连续 tick 不崩且保留存电与物品，存档往返正常。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = CONFIG_BATCH)
+    public static void hotLoweredPeakAndDurabilitySurviveRunningTicksAndRoundTrip(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            core.setDamageValue(100);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_NICHROME_FUSE,
+                    new ItemStack(PowerRegistry.NICHROME_FUSE.get()));
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+            primeFullBuffer(controller);
+
+            PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK.set(100);
+            for (int tick = 0; tick < 5; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.state() == GeneratorState.RUNNING
+                            && controller.storedFe() == 38_400
+                            && controller.bufferRejectionFe() == 100,
+                    "运行期下调峰值后不得抛异常或删存电, 实得 state=" + controller.state()
+                            + " storedFe=" + controller.storedFe()
+                            + " rejection=" + controller.bufferRejectionFe());
+
+            PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY.set(80);
+            for (int tick = 0; tick < 2; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.state() == GeneratorState.IDLE
+                            && controller.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && controller.fuelCore().getDamageValue() == 100,
+                    "运行期下调芯耐久后应平滑转 IDLE 并保留原芯");
+
+            CompoundTag saved = controller.saveWithoutMetadata();
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            GeneratorBlockEntity reloaded = new GeneratorBlockEntity(anchor, helper.getLevel().getBlockState(anchor));
+            reloaded.load(saved);
+            helper.assertTrue(reloaded.storedFe() == 20_000
+                            && reloaded.state() == GeneratorState.IDLE
+                            && reloaded.fuelCore().is(PowerRegistry.INDUSTRIAL_FUEL_CORE.get())
+                            && reloaded.nichromeFuse().is(PowerRegistry.NICHROME_FUSE.get()),
+                    "热下调后 save/load 往返必须钳制存电并完整保留燃料芯与保险丝");
+        } finally {
+            ConfigBaseline.resetToDefaults(
+                    PowerGeneratorConfig.INDUSTRIAL_PEAK_FE_PER_TICK,
+                    PowerGeneratorConfig.INDUSTRIAL_FUEL_CORE_DURABILITY);
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
+    }
+
+    /** power-04: 取放燃料芯或运行期燃料失效暂停不得清零 20 tick 反应余数，防 19 tick 循环取放免扣耐久。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void removingAndReinsertingFuelCorePreservesReactionTickRemainder(GameTestHelper helper) {
+        try {
+            GeneratorBlockEntity controller = placeGenerator(helper, PowerRegistry.INDUSTRIAL_GENERATOR.get(),
+                    ANCHOR_RELATIVE);
+            ItemStack core = fuelCore(GeneratorSpec.LOW);
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, core);
+            for (int tick = 0; tick < 19; tick++) {
+                controller.serverTick();
+            }
+            helper.assertTrue(controller.fuelCore().getDamageValue() == 0
+                            && controller.reactionTickRemainder() == 19,
+                    "运行 19 tick 后耐久应仍为 0 且余数为 19, 实得 dmg="
+                            + controller.fuelCore().getDamageValue()
+                            + " rem=" + controller.reactionTickRemainder());
+
+            ItemStack pulled = controller.inventory().getStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE).copy();
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, ItemStack.EMPTY);
+            helper.assertTrue(controller.state() == GeneratorState.IDLE
+                            && controller.reactionTickRemainder() == 19,
+                    "取出燃料芯进入 IDLE 后余数必须保留 19, 实得 state="
+                            + controller.state() + " rem=" + controller.reactionTickRemainder());
+            controller.serverTick();
+            helper.assertTrue(controller.reactionTickRemainder() == 19,
+                    "IDLE 空转 tick 不得重置余数, 实得 " + controller.reactionTickRemainder());
+
+            CompoundTag savedIdle = controller.saveWithoutMetadata();
+            BlockPos anchor = helper.absolutePos(ANCHOR_RELATIVE);
+            GeneratorBlockEntity reloadedIdle = new GeneratorBlockEntity(anchor,
+                    helper.getLevel().getBlockState(anchor));
+            reloadedIdle.load(savedIdle);
+            helper.assertTrue(reloadedIdle.state() == GeneratorState.IDLE
+                            && reloadedIdle.reactionTickRemainder() == 19,
+                    "无芯 IDLE 存档重载后必须保留余数 19, 实得 " + reloadedIdle.reactionTickRemainder());
+
+            controller.inventory().setStackInSlot(GeneratorBlockEntity.SLOT_FUEL_CORE, pulled);
+            helper.assertTrue(controller.state() == GeneratorState.RUNNING,
+                    "放回燃料芯后应立即恢复 RUNNING");
+            controller.serverTick();
+            helper.assertTrue(controller.fuelCore().getDamageValue() == 1
+                            && controller.reactionTickRemainder() == 0,
+                    "放回后再运行 1 tick (累计 20 tick) 必须扣 1 点耐久并归零余数, 实得 dmg="
+                            + controller.fuelCore().getDamageValue()
+                            + " rem=" + controller.reactionTickRemainder());
+
+            // 同步锁死 tickRunning 的燃料失效分支 (不经 onContentsChanged): 原地耗尽耐久后暂停同样保留余数。
+            for (int tick = 0; tick < 11; tick++) {
+                controller.serverTick();
+            }
+            controller.fuelCore().setDamageValue(controller.fuelCore().getMaxDamage());
+            controller.serverTick();
+            helper.assertTrue(controller.state() == GeneratorState.IDLE
+                            && controller.reactionTickRemainder() == 11,
+                    "tickRunning 燃料失效暂停时也必须保留余数 11, 实得 state="
+                            + controller.state() + " rem=" + controller.reactionTickRemainder());
+        } finally {
+            dismantle(helper, ANCHOR_RELATIVE);
+        }
+        helper.succeed();
     }
 }

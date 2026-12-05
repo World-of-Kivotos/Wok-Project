@@ -417,11 +417,80 @@ public final class OreFishGameTests {
         return player;
     }
 
+    /** job-fisher-04: 运行期热重载权重合计超过 10000 (12000) 时不抛异常且保留旧快照；开服 validate 仍抛异常；合法重载正常生效。 */
+    @GameTest(template = "empty", batch = "ore_fish_reload")
+    public static void invalidReloadExceedingTenThousandRetainsPreviousWeightSnapshot(GameTestHelper helper) {
+        resetCatchWeightsToDefaults();
+        Map<OreFishType, Integer> original = new java.util.EnumMap<>(OreFishType.class);
+        for (OreFishType type : OreFishType.values()) {
+            original.put(type, OreFishingConfig.CATCH_WEIGHTS.get(type).get());
+        }
+        int[] sampleRolls = {0, 1999, 2000, 2799, 2800, 2999, 3000, 3099, 3100, 3119, 3120, 9999};
+        OreFishType[] beforeSamples = new OreFishType[sampleRolls.length];
+        for (int i = 0; i < sampleRolls.length; i++) {
+            beforeSamples[i] = OreFishCatchHandler.typeForRoll(sampleRolls[i]);
+        }
+
+        try {
+            // 构造合计 12000 的非法热重载配置。
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.DIAMOND).set(0);
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.EMERALD).set(0);
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.DARK_GOLD).set(0);
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.IRON).set(7000);
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.GOLD).set(5000);
+
+            boolean acceptedInvalid = OreFishingConfig.reload();
+            helper.assertFalse(acceptedInvalid,
+                    "job-fisher-04: 权重合计 12000 时 reload() 必须返回 false 拒绝生效且不抛异常");
+            for (OreFishType type : OreFishType.values()) {
+                int expected = DOCUMENTED_CATCH_WEIGHTS.get(type);
+                helper.assertTrue(OreFishingConfig.catchWeight(type) == expected,
+                        "非法热重载后 " + type.id() + " 快照权重必须保持 " + expected
+                                + ", 实得 " + OreFishingConfig.catchWeight(type));
+            }
+            for (int i = 0; i < sampleRolls.length; i++) {
+                OreFishType actual = OreFishCatchHandler.typeForRoll(sampleRolls[i]);
+                helper.assertTrue(actual == beforeSamples[i],
+                        "非法热重载后 roll=" + sampleRolls[i] + " 必须保持 " + beforeSamples[i]
+                                + ", 实得 " + actual);
+            }
+
+            // 开服加载路径 validate() 仍必须抛异常拒绝启动。
+            boolean loadRejected = false;
+            try {
+                OreFishingConfig.validate();
+            } catch (IllegalArgumentException ex) {
+                loadRejected = ex.getMessage() != null && ex.getMessage().contains("12000");
+            }
+            helper.assertTrue(loadRejected,
+                    "开服 Loading 校验 validate() 遇合计 12000 仍必须抛出含合计值的 IllegalArgumentException");
+
+            // 修正为合法合计 5000 后 reload() 必须原子切换快照。
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.IRON).set(4000);
+            OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.GOLD).set(1000);
+            helper.assertTrue(OreFishingConfig.reload(),
+                    "合法热重载 (合计 5000) 必须返回 true 并生效");
+            helper.assertTrue(OreFishingConfig.catchWeight(OreFishType.IRON) == 4000
+                            && OreFishingConfig.catchWeight(OreFishType.GOLD) == 1000
+                            && OreFishCatchHandler.typeForRoll(3999) == OreFishType.IRON
+                            && OreFishCatchHandler.typeForRoll(4000) == OreFishType.GOLD
+                            && OreFishCatchHandler.typeForRoll(5000) == null,
+                    "合法热重载后 catchWeight 与 typeForRoll 必须反映新快照 (4000/1000)");
+            helper.succeed();
+        } finally {
+            restoreCatchWeights(original);
+        }
+    }
+
     /** CATCH_WEIGHTS 是包级可见, fish_size 批 (另一个包) 的 BeforeBatch 经这里归位。 */
     public static void resetCatchWeightsToDefaults() {
         for (OreFishType type : OreFishType.values()) {
+            OreFishingConfig.CATCH_WEIGHTS.get(type).set(0);
+        }
+        for (OreFishType type : OreFishType.values()) {
             ConfigBaseline.resetToDefaults(OreFishingConfig.CATCH_WEIGHTS.get(type));
         }
+        OreFishingConfig.validate();
     }
 
     public static Map<OreFishType, Integer> forceIronOnlyCatchWeight() {
@@ -437,12 +506,17 @@ public final class OreFishGameTests {
             }
         }
         OreFishingConfig.CATCH_WEIGHTS.get(OreFishType.IRON).set(10_000);
+        OreFishingConfig.validate();
         return original;
     }
 
     public static void restoreCatchWeights(Map<OreFishType, Integer> original) {
         for (OreFishType type : OreFishType.values()) {
+            OreFishingConfig.CATCH_WEIGHTS.get(type).set(0);
+        }
+        for (OreFishType type : OreFishType.values()) {
             OreFishingConfig.CATCH_WEIGHTS.get(type).set(original.get(type));
         }
+        OreFishingConfig.validate();
     }
 }

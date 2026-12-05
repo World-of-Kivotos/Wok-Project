@@ -7,6 +7,7 @@ import com.miningdim.core.MiningConstants;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
+import net.minecraft.server.packs.resources.SimplePreparableReloadListener;
 import net.minecraft.util.GsonHelper;
 import net.minecraft.util.profiling.ProfilerFiller;
 import org.slf4j.Logger;
@@ -14,11 +15,13 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-/** 加载 data/miningdim/gunsmith/components/*.json 的组件平衡规则。 */
-public final class GunsmithComponentRuleLoader extends SimpleJsonResourceReloadListener {
+/** 加载 data/miningdim/gunsmith/components/*.json 的组件平衡规则 (prepare 阶段解析校验, apply 原子替换)。 */
+public final class GunsmithComponentRuleLoader
+        extends SimplePreparableReloadListener<EnumMap<GunsmithPartVariant, GunsmithComponentRule>> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("miningdim/gunsmith");
     private static final Gson GSON = new GsonBuilder().create();
@@ -34,20 +37,35 @@ public final class GunsmithComponentRuleLoader extends SimpleJsonResourceReloadL
             .collect(Collectors.toUnmodifiableMap(GunsmithPartVariant::id, variant -> variant));
 
     public GunsmithComponentRuleLoader() {
-        super(GSON, DIRECTORY);
     }
 
     @Override
-    protected void apply(Map<ResourceLocation, JsonElement> parsed,
+    protected EnumMap<GunsmithPartVariant, GunsmithComponentRule> prepare(
+            ResourceManager manager, ProfilerFiller profiler) {
+        Map<ResourceLocation, JsonElement> parsed = new HashMap<>();
+        SimpleJsonResourceReloadListener.scanDirectory(manager, DIRECTORY, GSON, parsed);
+        return parseAll(parsed);
+    }
+
+    @Override
+    protected void apply(EnumMap<GunsmithPartVariant, GunsmithComponentRule> prepared,
                          ResourceManager manager, ProfilerFiller profiler) {
+        GunsmithComponentRules.install(prepared);
+        LOGGER.info("[miningdim] loaded {} gunsmith component rules", prepared.size());
+    }
+
+    void apply(Map<ResourceLocation, JsonElement> parsed, ResourceManager manager, ProfilerFiller profiler) {
+        apply(parseAll(parsed), manager, profiler);
+    }
+
+    private static EnumMap<GunsmithPartVariant, GunsmithComponentRule> parseAll(
+            Map<ResourceLocation, JsonElement> parsed) {
         EnumMap<GunsmithPartVariant, GunsmithComponentRule> loaded =
                 new EnumMap<>(GunsmithPartVariant.class);
         loaded.put(GunsmithPartVariant.BASE, GunsmithComponentRule.identity());
 
         for (Map.Entry<ResourceLocation, JsonElement> entry : parsed.entrySet()) {
             ResourceLocation file = entry.getKey();
-            // vanilla 扫描的是所有 namespace 下的同名目录, 而覆盖内置规则本来就要求沿用 miningdim 的 id。
-            // 第三方 datapack 在自己 namespace 下多放一个文件不该让服务端整包加载失败。
             if (!MiningConstants.MODID.equals(file.getNamespace())) {
                 LOGGER.warn("[miningdim] ignoring gunsmith component rule outside the {} namespace: {}",
                         MiningConstants.MODID, file);
@@ -73,16 +91,11 @@ public final class GunsmithComponentRuleLoader extends SimpleJsonResourceReloadL
             if (loaded.containsKey(variant)) {
                 continue;
             }
-            // ResourceManager 对同一个 id 只返回优先级最高的那一份: datapack 一旦覆盖了某个文件而其 JSON
-            // 有语法错误, vanilla 的 scanDirectory 只会 LOGGER.error 后丢弃该 id, jar 内置副本也拿不回来。
-            // 此处退回内置规则并指名真因 —— 直接抛异常会让开服期整包加载失败(专用服直接退出),
-            // 报错还写成"缺少数据包规则", 与真因(解析失败)完全对不上。
             LOGGER.error("[miningdim] gunsmith component rule {} is missing from the datapack snapshot"
                     + " (most likely a JSON parse failure in an override file, see the preceding"
                     + " \"Couldn't parse data file\" line); falling back to the built-in rule", variant.id());
             loaded.put(variant, builtIn.get(variant));
         }
-        GunsmithComponentRules.install(loaded);
-        LOGGER.info("[miningdim] loaded {} gunsmith component rules", loaded.size());
+        return loaded;
     }
 }

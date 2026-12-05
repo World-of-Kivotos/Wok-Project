@@ -1,10 +1,15 @@
 package com.miningdim.power.rubber;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.miningdim.core.MiningConstants;
 import com.miningdim.testutil.MockGameTestPlayers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -17,6 +22,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.levelgen.placement.BlockPredicateFilter;
+import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.storage.ServerLevelData;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -24,6 +32,10 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /** 橡胶树干绝对时间冷却与物品化重放回归。 */
@@ -190,5 +202,55 @@ public final class RubberGameTests {
 
     private static ResourceLocation id(String path) {
         return new ResourceLocation(MiningConstants.MODID, path);
+    }
+
+    /** power-10: 橡胶树 placed feature 必须用 OCEAN_FLOOR 并带树苗 would_survive 过滤，防长在丛林树冠上。 */
+    @GameTest(templateNamespace = MiningConstants.MODID, template = EMPTY, batch = BATCH)
+    public static void rubberTreePlacedFeatureUsesOceanFloorAndSaplingWouldSurviveFilter(GameTestHelper helper) {
+        String resourcePath = "data/miningdim/worldgen/placed_feature/rubber_tree_placed.json";
+        JsonObject root;
+        try (InputStream stream = RubberGameTests.class.getClassLoader().getResourceAsStream(resourcePath)) {
+            helper.assertTrue(stream != null, "缺少生成的橡胶树放置规则资源: " + resourcePath);
+            root = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8)).getAsJsonObject();
+        } catch (IOException e) {
+            throw new IllegalStateException("读取橡胶树放置规则失败: " + resourcePath, e);
+        }
+
+        JsonArray placement = root.getAsJsonArray("placement");
+        helper.assertTrue(placement != null && !placement.isEmpty(), "placement 数组不得为空");
+
+        boolean hasOceanFloor = false;
+        boolean hasWouldSurviveSapling = false;
+        for (JsonElement element : placement) {
+            JsonObject entry = element.getAsJsonObject();
+            String type = entry.get("type").getAsString();
+            if ("minecraft:heightmap".equals(type)
+                    && entry.has("heightmap")
+                    && "OCEAN_FLOOR".equals(entry.get("heightmap").getAsString())) {
+                hasOceanFloor = true;
+            }
+            if ("minecraft:block_predicate_filter".equals(type) && entry.has("predicate")) {
+                JsonObject predicate = entry.getAsJsonObject("predicate");
+                if ("minecraft:would_survive".equals(predicate.get("type").getAsString())
+                        && predicate.has("state")
+                        && "miningdim:rubber_tree_sapling".equals(
+                                predicate.getAsJsonObject("state").get("Name").getAsString())) {
+                    hasWouldSurviveSapling = true;
+                }
+            }
+        }
+        helper.assertTrue(hasOceanFloor,
+                "橡胶树放置规则 heightmap 必须为 OCEAN_FLOOR (避免落在树冠顶), 实得 " + placement);
+        helper.assertTrue(hasWouldSurviveSapling,
+                "橡胶树放置规则必须包含 minecraft:would_survive (miningdim:rubber_tree_sapling) 过滤, 实得 " + placement);
+
+        PlacedFeature loaded = helper.getLevel().registryAccess()
+                .registryOrThrow(Registries.PLACED_FEATURE)
+                .get(id("rubber_tree_placed"));
+        helper.assertTrue(loaded != null, "服务端注册表必须成功加载 miningdim:rubber_tree_placed");
+        helper.assertTrue(loaded.placement().stream().anyMatch(HeightmapPlacement.class::isInstance)
+                        && loaded.placement().stream().anyMatch(BlockPredicateFilter.class::isInstance),
+                "已加载 PlacedFeature 必须包含 HeightmapPlacement 与 BlockPredicateFilter");
+        helper.succeed();
     }
 }

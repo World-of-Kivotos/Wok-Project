@@ -115,7 +115,7 @@ public final class ChampionDeathMarkHandler {
     }
 
     /** 对一只实体 (若是持本词条冠军且已有采样账) 推进标记生命周期。 */
-    private void applyDeathMarkTick(LivingEntity champion, long nowTick) {
+    void applyDeathMarkTick(LivingEntity champion, long nowTick) {
         MiningChampionData champ = MiningChampions.get(champion).orElse(null);
         if (champ == null || !champ.isChampion()) {
             return; // 非本工程冠军。
@@ -173,10 +173,10 @@ public final class ChampionDeathMarkHandler {
         // 进行中: 每秒刷 actionbar (剩余秒 + 进度%) + 门控进度诊断。
         int remainSec = ChampionDeathMarkMath.remainingSeconds(nowTick, state.markTick);
         int pct = ChampionDeathMarkMath.progressPercent(state.progress, state.threshold);
-        marked.displayClientMessage(Component.literal(
-                "命定之死 剩余 " + remainSec + "s  进度 " + pct + "%"), true);
-        if (ChampionDiagnostics.shouldTrace(champion)) {
-            LOGGER.info("skill-deathmark champion={} player={} remaining={}t progress={}/{} pct={}",
+        marked.displayClientMessage(
+                Component.translatable("message.miningdim.champion.death_mark.progress", remainSec, pct), true);
+        if (ChampionDiagnostics.shouldTrace(LOGGER, champion)) {
+            LOGGER.debug("skill-deathmark champion={} player={} remaining={}t progress={}/{} pct={}",
                     championName(champion), marked.getGameProfile().getName(),
                     ChampionDeathMarkMath.remainingTicks(nowTick, state.markTick),
                     String.format("%.1f", state.progress), String.format("%.1f", state.threshold), pct);
@@ -312,9 +312,10 @@ public final class ChampionDeathMarkHandler {
     /** 标记瞬间表现: 高亮目标 8s + actionbar 预警 (窗口秒/阈值) + 全场施放音 (WITHER_SPAWN 0.5)。 */
     private void onMarkStart(LivingEntity champion, ServerPlayer target, Candidate candidate, double threshold) {
         target.addEffect(new MobEffectInstance(MobEffects.GLOWING, (int) ChampionDeathMarkMath.WINDOW_TICKS));
-        target.displayClientMessage(Component.literal(
-                "命定之死: " + ChampionDeathMarkMath.WINDOW_SECONDS + "s 内输出 "
-                        + (long) Math.ceil(threshold) + " 伤害!"), true);
+        target.displayClientMessage(Component.translatable(
+                "message.miningdim.champion.death_mark.start",
+                ChampionDeathMarkMath.WINDOW_SECONDS,
+                (long) Math.ceil(threshold)), true);
         if (champion.level() instanceof ServerLevel level) {
             level.playSound(null, champion.getX(), champion.getY(), champion.getZ(),
                     SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 0.5F, 1.0F);
@@ -329,7 +330,7 @@ public final class ChampionDeathMarkHandler {
     /** 达标解除表现: 撤高亮 (防残留误导"仍被标记") + actionbar 解除提示 + 成功音 (PLAYER_LEVELUP)。 */
     private void onMarkCleared(LivingEntity champion, ServerPlayer target, DeathMarkState state) {
         target.removeEffect(MobEffects.GLOWING);
-        target.displayClientMessage(Component.literal("命定之死 已解除"), true);
+        target.displayClientMessage(Component.translatable("message.miningdim.champion.death_mark.cleared"), true);
         if (champion.level() instanceof ServerLevel level) {
             level.playSound(null, target.getX(), target.getY(), target.getZ(),
                     SoundEvents.PLAYER_LEVELUP, SoundSource.PLAYERS, 1.0F, 1.0F);

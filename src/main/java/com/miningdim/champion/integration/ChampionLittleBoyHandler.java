@@ -35,7 +35,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -125,24 +124,27 @@ public final class ChampionLittleBoyHandler {
      * 每 tick 推进在册蓄力: 实体消失/死亡 -&gt; 摘除 (自然终止无引爆); 打断达标 -&gt; 失败大爆; 蓄力满 -&gt; 引爆;
      * 蓄力中 -&gt; 逐 tick 光柱 + 周期警告/不祥音。
      */
-    private void advanceCharges(MinecraftServer server, long nowTick) {
-        Iterator<Map.Entry<UUID, ChargeState>> it = chargingByChampion.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, ChargeState> entry = it.next();
-            ChargeState state = entry.getValue();
-            LivingEntity champion = resolve(server, state.dimension, entry.getKey());
+    void advanceCharges(MinecraftServer server, long nowTick) {
+        // 遍历键快照 + 双参条件摘除: detonate 调 player.hurt 可能触发同步反伤致死冠军并在 onChampionDeath 内 remove,
+        // 原先即使只有单条目也会在紧随其后的 it.remove() 抛 ConcurrentModificationException (champion-active-skills-01)。
+        for (UUID championId : List.copyOf(chargingByChampion.keySet())) {
+            ChargeState state = chargingByChampion.get(championId);
+            if (state == null) {
+                continue;
+            }
+            LivingEntity champion = resolve(server, state.dimension, championId);
             if (champion == null || !champion.isAlive() || !(champion.level() instanceof ServerLevel level)) {
-                it.remove(); // 蓄力期死亡/despawn/区块卸载: 自然终止, 无引爆 (removeAffix 已在起手落定)。
+                chargingByChampion.remove(championId, state); // 蓄力期死亡/despawn/区块卸载: 自然终止, 无引爆 (removeAffix 已在起手落定)。
                 continue;
             }
             if (ChampionLittleBoyPlan.isInterrupted(state.accumulatedPlayerDamage, state.interruptThreshold)) {
                 onInterrupted(champion, level, state);
-                it.remove();
+                chargingByChampion.remove(championId, state);
                 continue;
             }
             if (nowTick >= state.chargeEndTick) {
                 detonate(champion, level, state);
-                it.remove();
+                chargingByChampion.remove(championId, state);
                 continue;
             }
             // 蓄力中: 光柱每 tick, 警告/不祥音周期。
@@ -171,7 +173,7 @@ public final class ChampionLittleBoyHandler {
     }
 
     /** 对一只实体 (若是装配小男孩且到达背水血线的本工程冠军) 起手蓄力。 */
-    private void maybeIgnite(LivingEntity entity, ServerLevel level, long nowTick) {
+    void maybeIgnite(LivingEntity entity, ServerLevel level, long nowTick) {
         if (chargingByChampion.containsKey(entity.getUUID())) {
             return; // 已在蓄力 (防御; 起手摘词条后本不会再检出)。
         }
@@ -235,11 +237,26 @@ public final class ChampionLittleBoyHandler {
             return;
         }
         state.accumulatedPlayerDamage += amount;
-        if (ChampionDiagnostics.shouldTrace(event.getEntity())) {
-            LOGGER.info("skill-littleboy champion={} charge-hit +{} accum={} threshold={}",
+        if (ChampionDiagnostics.shouldTrace(LOGGER, event.getEntity())) {
+            LOGGER.debug("skill-littleboy champion={} charge-hit +{} accum={} threshold={}",
                     event.getEntity().getType().getDescriptionId(), String.format("%.1f", amount),
                     String.format("%.1f", state.accumulatedPlayerDamage), String.format("%.1f", state.interruptThreshold));
         }
+    }
+
+    void seedChargingForTest(LivingEntity champion, ServerLevel level,
+                             AffixQuality quality, long chargeEndTick, double interruptThreshold) {
+        chargingByChampion.put(champion.getUUID(),
+                new ChargeState(level.dimension(), chargeEndTick, quality, interruptThreshold));
+    }
+
+    boolean hasTrackedState(UUID championId) {
+        return chargingByChampion.containsKey(championId);
+    }
+
+    double trackedThresholdForTest(UUID championId) {
+        ChargeState state = chargingByChampion.get(championId);
+        return state == null ? -1.0D : state.interruptThreshold;
     }
 
     /** 蓄力期冠军死亡: 摘状态自然终止 (无引爆; removeAffix 已在起手落定, 死亡不复活词条)。 */
@@ -258,7 +275,7 @@ public final class ChampionLittleBoyHandler {
                 40, 1.2D, 1.0D, 1.2D, 0.05D);
         level.playSound(null, champion.getX(), champion.getY(), champion.getZ(),
                 SoundEvents.FIRE_EXTINGUISH, SoundSource.HOSTILE, 1.0F, 0.8F);
-        Component msg = Component.literal("小男孩已被打断!");
+        Component msg = Component.translatable("message.miningdim.champion.little_boy.interrupted");
         for (ServerPlayer player : alivePlayersWithin(level, champion, NEARBY_PLAYER_RADIUS)) {
             player.displayClientMessage(msg, true);
         }
@@ -286,7 +303,7 @@ public final class ChampionLittleBoyHandler {
                 24, ChampionLittleBoyPlan.BLAST_RADIUS * 0.4D, 1.0D, ChampionLittleBoyPlan.BLAST_RADIUS * 0.4D, 0.0D);
         level.playSound(null, cx, cy, cz, SoundEvents.GENERIC_EXPLODE, SoundSource.HOSTILE, 4.0F, 0.9F);
 
-        boolean trace = ChampionDiagnostics.shouldTrace(champion);
+        boolean trace = ChampionDiagnostics.shouldTrace(LOGGER, champion);
         int hitCount = 0;
         for (ServerPlayer player : alivePlayersWithin(level, champion, ChampionLittleBoyPlan.BLAST_RADIUS)) {
             double distance = Math.sqrt(player.distanceToSqr(champion));
@@ -296,7 +313,7 @@ public final class ChampionLittleBoyHandler {
             AoeImmunityBuffer.grantIfNotBuffered(player);
             hitCount++;
             if (trace) {
-                LOGGER.info("skill-littleboy champion={} DETONATE hit player={} dist={} dmg={}",
+                LOGGER.debug("skill-littleboy champion={} DETONATE hit player={} dist={} dmg={}",
                         champion.getType().getDescriptionId(), player.getGameProfile().getName(),
                         String.format("%.1f", distance), String.format("%.1f", damage));
             }
@@ -320,8 +337,8 @@ public final class ChampionLittleBoyHandler {
     private void warnNearbyPlayers(ServerLevel level, LivingEntity champion, ChargeState state, long nowTick) {
         long remainTicks = Math.max(0L, state.chargeEndTick - nowTick);
         int remainSec = (int) Math.ceil(remainTicks / (double) ChampionLittleBoyPlan.TICKS_PER_SECOND);
-        Component msg = Component.literal("小男孩充能中: 打出 " + (long) Math.ceil(state.interruptThreshold)
-                + " 伤害可打断! (剩余 " + remainSec + "s)");
+        Component msg = Component.translatable("message.miningdim.champion.little_boy.charging",
+                (long) Math.ceil(state.interruptThreshold), remainSec);
         for (ServerPlayer player : alivePlayersWithin(level, champion, NEARBY_PLAYER_RADIUS)) {
             player.displayClientMessage(msg, true);
         }
@@ -344,12 +361,13 @@ public final class ChampionLittleBoyHandler {
         return champion.getHealth() / max;
     }
 
-    /** 半径内存活服务端玩家 (3D 距离 &lt;= radius): 起手玩家计数 + 蓄力警告 + 引爆结算共用。 */
+    /** 半径内存活非旁观/非创造服务端玩家 (3D 距离 &lt;= radius): 起手玩家计数 + 蓄力警告 + 引爆结算共用。 */
     private static List<ServerPlayer> alivePlayersWithin(ServerLevel level, LivingEntity center, double radius) {
         List<ServerPlayer> result = new ArrayList<>();
         double radiusSq = radius * radius;
         for (ServerPlayer player : level.players()) {
-            if (player.isAlive() && player.distanceToSqr(center) <= radiusSq) {
+            if (player.isAlive() && !player.isSpectator() && !player.isCreative()
+                    && player.distanceToSqr(center) <= radiusSq) {
                 result.add(player);
             }
         }

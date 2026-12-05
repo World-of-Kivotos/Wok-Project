@@ -191,6 +191,7 @@ public final class MiningServerConfig {
         DANGER_WEIGHT_ZONE = b.comment("zoneDifficulty weight in danger = wZone*zone + wTime*time + wOre*ore")
                 .defineInRange("weightZoneDifficulty", 1.0, 0.0, 10.0);
         DANGER_WEIGHT_TIME = b.defineInRange("weightTimeSpent", 0.5, 0.0, 10.0);
+        // 暂无 IOreService 富集度门面, 保留已注册配置键不删, 运行期 oreTerm 恒按 0 计。
         DANGER_WEIGHT_ORE = b.defineInRange("weightOreRichness", 0.3, 0.0, 10.0);
         DANGER_TIME_SOFT_CAP = b.comment("timeSpent soft-cap convergence point in seconds: t' = cap*(1-e^(-t/cap))")
                 .defineInRange("timeSoftCap", 60.0, 1.0, 600.0);
@@ -273,27 +274,28 @@ public final class MiningServerConfig {
         MARRIAGE_WEDDING_COST = b.comment("Total credit cost of a wedding ceremony; split in half, each partner pays half (anti alt-marriage)")
                 .defineInRange("weddingCost", 20000, 0, 10_000_000);
         // 共享背包 (spec ch.4): 等级按婚龄阶梯解锁, 容量随级增; 容器恒 54 格, 等级只控暴露子集 (升级不丢物)。
+        // 整表定长校验 (hot-reload-config-datapack-02): 避免 defineList 删除越界元素导致 5 档等级错位。
         MARRIAGE_BACKPACK_UNLOCK_DAYS = b.comment(
                         "Married days required to unlock each shared-backpack level (i-th entry unlocks level i+1; level 1 = 0 days)")
-                .defineList("backpackUnlockDays",
+                .<List<? extends Integer>>define("backpackUnlockDays",
                         java.util.List.of(0, 3, 7, 14, 30),
-                        o -> o instanceof Integer i && i >= 0);
+                        v -> isFixedIntList(v, 5, i -> i >= 0));
         MARRIAGE_BACKPACK_SLOTS = b.comment(
                         "Visible slot count exposed at each shared-backpack level 1..5 (container is always 54; level only gates the visible subset)")
-                .defineList("backpackSlots",
+                .<List<? extends Integer>>define("backpackSlots",
                         java.util.List.of(9, 18, 27, 45, 54),
-                        o -> o instanceof Integer i && i >= 0 && i <= 54);
+                        v -> isFixedIntList(v, 5, i -> i >= 0 && i <= 54));
         // 传送 (spec ch.5): 等级只缩短蓄力 T / CD, 绝不取消"双方不动 + 受伤/移动/潜行打断"。
         MARRIAGE_TELEPORT_CHARGE_SECONDS = b.comment(
                         "Channel time in seconds before teleport completes, per level 1..5 (higher level = shorter; never removes the both-still / interruptible rule)")
-                .defineList("teleportChargeSeconds",
+                .<List<? extends Integer>>define("teleportChargeSeconds",
                         java.util.List.of(8, 7, 6, 5, 4),
-                        o -> o instanceof Integer i && i >= 1 && i <= 600);
+                        v -> isFixedIntList(v, 5, i -> i >= 1 && i <= 600));
         MARRIAGE_TELEPORT_COOLDOWN_SECONDS = b.comment(
                         "Cooldown in seconds after a successful teleport, per level 1..5")
-                .defineList("teleportCooldownSeconds",
+                .<List<? extends Integer>>define("teleportCooldownSeconds",
                         java.util.List.of(300, 240, 180, 120, 60),
-                        o -> o instanceof Integer i && i >= 0 && i <= 86400);
+                        v -> isFixedIntList(v, 5, i -> i >= 0 && i <= 86400));
         // 离婚 (spec ch.6): 成本 (发起方付) + 再婚冷却 (随离婚次数递增)。
         MARRIAGE_DIVORCE_COST = b.comment("Credit cost to file a divorce, paid by the initiator")
                 .defineInRange("divorceCost", 10000, 0, 10_000_000);
@@ -358,6 +360,18 @@ public final class MiningServerConfig {
         b.pop();
 
         SPEC = b.build();
+    }
+
+    private static boolean isFixedIntList(Object value, int expectedSize, java.util.function.IntPredicate elementCheck) {
+        if (!(value instanceof List<?> list) || list.size() != expectedSize) {
+            return false;
+        }
+        for (Object element : list) {
+            if (!(element instanceof Integer i) || !elementCheck.test(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private MiningServerConfig() {
